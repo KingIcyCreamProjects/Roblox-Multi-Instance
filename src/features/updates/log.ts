@@ -16,6 +16,33 @@ export type Update = {
 
 export const UPDATES: Update[] = [
   {
+    version: "1.1.0",
+    date: "2026-12-02",
+    title: "Account sync, and moves into the same server",
+    summary:
+      "Keep your account list the same on your computers, and move a running account between them straight into the server it was playing in.",
+    added: [
+      {
+        text: "Sync accounts with paired computers: add, edit or remove an account on one and the others follow within about 15 seconds. Off until you switch it on, on each computer. Saved passwords never leave the computer.",
+        to: "remote.syncAccounts",
+      },
+    ],
+    improved: [
+      "Run here and Run on put the account back into the server it was playing in (the same game when Roblox hides the server), instead of its saved destination.",
+      {
+        text: "Run here and Run on work with account sync alone. Remote access is only needed to see the other computer's screen.",
+        to: "devices",
+      },
+    ],
+    fixed: [
+      "Removing a pairing takes effect right away, also for a Run here or Run on still waiting on that computer.",
+      "On macOS, RMI no longer risks a crash when a window or the screen encoder goes away mid-read.",
+      "On Linux, Settings hides the remote access options Linux can't host, and says to install passt when running several accounts needs it.",
+      "Importing from Roblox Account Manager trims oversized favorites and extra fields instead of failing, and no longer freezes the app while it reads.",
+      "Many smaller fixes from a full review of the app: stricter link and file path checks, and a locked vault is respected in more places.",
+    ],
+  },
+  {
     version: "1.0.4",
     date: "2026-11-25",
     title: "Run on another computer",
