@@ -65,9 +65,10 @@ function PwLine({
   const [pw, setPw] = useState<string | null>(null);
   const [show, setShow] = useState(false);
   const fail = (e: unknown) => onMsg(errMessage(e), true);
+  // hidden again: forgotten too, the next Show fetches it fresh
   const reveal = () =>
     show
-      ? setShow(false)
+      ? (setShow(false), setPw(null))
       : void (pw ? Promise.resolve(pw) : call(get).then((p) => (setPw(p), p))).then(
           () => setShow(true),
           fail,

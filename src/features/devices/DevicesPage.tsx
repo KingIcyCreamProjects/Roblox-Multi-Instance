@@ -30,6 +30,7 @@ function statusKey(p: RemotePeer): MsgKey {
   if (!p.online) return "dev.offline";
   if (!p.rmi) return cantHost(p) ? "dev.cantHost" : "dev.noRmi";
   if (!p.paired) return "dev.unpaired";
+  if (p.screen === false) return "dev.pairedSync";
   return p.busy ? "dev.inUse" : "dev.paired";
 }
 
@@ -120,17 +121,22 @@ function PairSheet({
     >
       {paired && peer ? (
         <div className="flex justify-end gap-2 pt-1">
-          <Button onClick={close}>{t("dev.done")}</Button>
-          <Button
-            autoFocus
-            variant="primary"
-            onClick={() => {
-              close();
-              onConnect(peer);
-            }}
-          >
-            {t("dev.connect")}
+          <Button autoFocus={peer.screen === false} onClick={close}>
+            {t("dev.done")}
           </Button>
+          {/* a computer that listens only for account sync has no screen to connect to */}
+          {peer.screen !== false && (
+            <Button
+              autoFocus
+              variant="primary"
+              onClick={() => {
+                close();
+                onConnect(peer);
+              }}
+            >
+              {t("dev.connect")}
+            </Button>
+          )}
         </div>
       ) : (
         <form onSubmit={submit} className="flex flex-col gap-3">
@@ -190,7 +196,11 @@ export function DevicesPage() {
   const [refocus, setRefocus] = useState<string | null>(null);
   useEffect(() => {
     if (!refocus) return;
-    document.querySelector<HTMLElement>(`[data-row-act="${refocus}"]`)?.focus();
+    // a row left without a button (offline, removed): Refresh, never the page body
+    (
+      document.querySelector<HTMLElement>(`[data-row-act="${refocus}"]`) ??
+      document.querySelector<HTMLElement>("[data-dev-refresh]")
+    )?.focus();
     setRefocus(null);
   }, [refocus]);
   /** a Refresh the user asked for (the 10 s polls leave the button alone) */
@@ -245,6 +255,7 @@ export function DevicesPage() {
           <Button
             sm
             variant="ghost"
+            data-dev-refresh
             disabled={refreshing}
             onClick={() => {
               setRefreshing(true);
@@ -379,33 +390,33 @@ export function DevicesPage() {
                           : t("elsewhere.runAllHere")}
                       </Button>
                     )}
-                    {p.paired ? (
-                      <Button
-                        sm
-                        variant="primary"
-                        aria-label={t("dev.connectNamed", { name: label(p) })}
-                        data-connect={p.ip}
-                        disabled={!p.rmi || !!connecting || !!conn}
-                        onClick={() => connect(p)}
-                      >
-                        {connecting === p.ip ? t("dev.connecting") : t("dev.connect")}
-                      </Button>
-                    ) : (
-                      p.rmi && (
-                        <Button
-                          sm
-                          variant="primary"
-                          aria-label={t("dev.pairTitle", { name: label(p) })}
-                          data-row-act={p.ip}
-                          onClick={() => {
-                            setMsg(null); // an old "Pair again" must not outlive the new pairing
-                            setPairing(p);
-                          }}
-                        >
-                          {t("dev.pair")}
-                        </Button>
-                      )
-                    )}
+                    {p.paired
+                      ? p.screen !== false && (
+                          <Button
+                            sm
+                            variant="primary"
+                            aria-label={t("dev.connectNamed", { name: label(p) })}
+                            data-connect={p.ip}
+                            disabled={!p.rmi || !!connecting || !!conn}
+                            onClick={() => connect(p)}
+                          >
+                            {connecting === p.ip ? t("dev.connecting") : t("dev.connect")}
+                          </Button>
+                        )
+                      : p.rmi && (
+                          <Button
+                            sm
+                            variant="primary"
+                            aria-label={t("dev.pairTitle", { name: label(p) })}
+                            data-row-act={p.ip}
+                            onClick={() => {
+                              setMsg(null); // an old "Pair again" must not outlive the new pairing
+                              setPairing(p);
+                            }}
+                          >
+                            {t("dev.pair")}
+                          </Button>
+                        )}
                   </div>
                 </>
               )}

@@ -53,7 +53,9 @@ test("runHere asks the other computer, then plays only the released accounts", a
   mockRemote.elsewhere = [away(1000), away(1001)];
   const orig = ipc.call;
   vi.spyOn(ipc, "call").mockImplementation((cmd, args) =>
-    cmd === "remote_run_here" ? Promise.resolve([1000]) : orig(cmd, args as never),
+    cmd === "remote_run_here"
+      ? Promise.resolve({ released: [1000], spots: [] })
+      : orig(cmd, args as never),
   );
   const [a, b] = await accounts();
   await runHere([a, b]);
@@ -146,6 +148,37 @@ test("runHere launches into each account's saved destination, not the Play bar",
       accountIds: [a.id],
       bar: { destination: "", server: "", mode: "any", home: true },
       useBarForAll: false,
+      each: {},
+    }),
+  );
+});
+
+test("runHere lands each account in the server it was in there, else that game", async () => {
+  mockRemote.elsewhere = [away(1000), away(1001), away(1003)];
+  const job = "0a1b2c3d-1111-4222-8333-444455556666";
+  const orig = ipc.call;
+  vi.spyOn(ipc, "call").mockImplementation((cmd, args) =>
+    cmd === "remote_run_here"
+      ? Promise.resolve({
+          released: [1000, 1001, 1003],
+          spots: [
+            { userId: 1000, placeId: 5, jobId: job },
+            { userId: 1001, placeId: 6 },
+          ],
+        })
+      : orig(cmd, args as never),
+  );
+  const [a, b, , c] = await accounts();
+  await runHere([a, b, c]);
+  await waitFor(() =>
+    expect(ipc.call).toHaveBeenCalledWith("launch_start", {
+      accountIds: [a.id, b.id, c.id],
+      bar: { destination: "", server: "", mode: "any", home: true },
+      useBarForAll: false,
+      each: {
+        [a.id]: { destination: "5", server: job, mode: "specific" },
+        [b.id]: { destination: "6", server: "", mode: "any" },
+      },
     }),
   );
 });
@@ -157,7 +190,7 @@ test("runHere still launches when a batch started while the other computer close
     if (cmd !== "remote_run_here") return orig(cmd, args as never);
     // an auto-relaunch batch shows on the Play button meanwhile
     useLaunch.setState({ batch: { id: "b9", ids: ["acc-5"], done: null } });
-    return Promise.resolve([1000]);
+    return Promise.resolve({ released: [1000], spots: [] });
   });
   const [a] = await accounts();
   await runHere([a]);

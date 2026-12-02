@@ -19,11 +19,15 @@ pub fn nav_ok(u: &tauri::Url) -> bool {
     u.as_str() == "about:blank" || url_ok(u)
 }
 
-/// Only https `roblox.com` and its subdomains.
+/// Only https `roblox.com` and its subdomains, on the default port, with no user or password
+/// in the link.
 pub fn url_ok(u: &tauri::Url) -> bool {
     u.scheme() == "https"
         && u.host_str()
             .is_some_and(|h| h == "roblox.com" || h.ends_with(".roblox.com"))
+        && u.port().is_none()
+        && u.username().is_empty()
+        && u.password().is_none()
 }
 
 #[tauri::command]

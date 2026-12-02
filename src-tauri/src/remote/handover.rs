@@ -1,11 +1,12 @@
 //! Run here: a running account moves from one of the owner's paired computers to this one.
 //! The other computer closes its client for good (auto-relaunch stays off it), then the UI
-//! launches it here with the normal Play. Accounts match by Roblox user id; no cookie or
-//! secret crosses the network.
-//! Run on: the other way round. The paired computer launches it first (a refusal closes
-//! nothing), then it closes everywhere else.
+//! launches it here with the normal Play, into the server it was in (`spots`). Accounts match
+//! by Roblox user id; no cookie or secret crosses the network.
+//! Run on: the other way round. The paired computer launches it first, into that server too
+//! (a refusal closes nothing), then it closes everywhere else.
 
 use crate::launch::launcher::Host;
+use crate::roblox::api::presence;
 use crate::AppState;
 use serde::Serialize;
 use std::time::{Duration, Instant};
@@ -18,8 +19,8 @@ pub trait Local: Send + Sync {
     /// Close these accounts' clients for good. Returns the ids with no client left here
     /// (ids that were not running count as released). `None` while the vault is locked.
     fn release(&self, ids: &[u64]) -> Option<Vec<u64>>;
-    /// Start launching these accounts here, each into its own destination (like Play; no
-    /// destination opens Roblox's home screen). Returns the ids whose client started (ids
+    /// Start launching these accounts here, each into the server it plays in now, else its
+    /// own destination (like Play; no destination opens Roblox's home screen). Returns the ids whose client started (ids
     /// not saved or signed in here are left out). `None` while the vault is locked.
     fn launch(&self, ids: &[u64]) -> Option<Vec<u64>>;
     /// Accounts can be launched here (Roblox or Sober installed).
@@ -31,6 +32,19 @@ pub trait Local: Send + Sync {
     }
     /// Automated launches and relaunches of these held accounts again.
     fn unhold(&self, _held: &[Held]) {}
+    /// Account sync: this computer's digest. `None` while locked or sync is off here.
+    fn accounts_digest(&self) -> Option<String> {
+        None
+    }
+    /// Account sync: merge the accounts of the paired computer `from`; this computer's set
+    /// afterwards and its digest. `None` while locked or sync is off here.
+    fn accounts_merge(
+        &self,
+        _w: &crate::accounts::mirror::Wire,
+        _from: &str,
+    ) -> Option<(crate::accounts::mirror::Wire, String)> {
+        None
+    }
 }
 
 /// A held account: (user id, account id, username).
@@ -57,6 +71,18 @@ impl Local for AppLocal {
     }
     fn unhold(&self, held: &[Held]) {
         unhold(self.0.state::<AppState>().inner(), held)
+    }
+    fn accounts_digest(&self) -> Option<String> {
+        crate::accounts::mirror::local_digest(self.0.state::<AppState>().inner())
+    }
+    fn accounts_merge(
+        &self,
+        w: &crate::accounts::mirror::Wire,
+        from: &str,
+    ) -> Option<(crate::accounts::mirror::Wire, String)> {
+        let st = self.0.state::<AppState>();
+        let start = crate::commands::Gen::now(&st.lock_gen);
+        crate::accounts::mirror::merge_into(&self.0, w, from, start)
     }
 }
 
@@ -151,6 +177,18 @@ pub(crate) fn launch_saved<H: Host>(h: &H, ids: &[u64], within: Duration) -> Opt
     if accs.is_empty() || !can_launch(st) {
         return Some(Vec::new());
     }
+    let t0 = Instant::now();
+    // the server each still plays in over there (it closes there only after this launch)
+    let each = tokio::runtime::Handle::try_current()
+        .map(|rt| rt.block_on(spots(st, ids)))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| {
+            let a = accs.iter().find(|a| a.0 == s.user_id)?;
+            Some((a.1.clone(), s.bar()))
+        })
+        .collect();
+    let within = within.saturating_sub(t0.elapsed());
     let bar = crate::launch::resolve::Bar {
         home: true,
         ..Default::default()
@@ -165,7 +203,7 @@ pub(crate) fn launch_saved<H: Host>(h: &H, ids: &[u64], within: Duration) -> Opt
     // a newer launch of these: an earlier one's late-client watch leaves them alone
     let gens: Vec<u64> = accs.iter().map(|a| launch_gen(&a.1, true)).collect();
     // The owner asked for it on the other computer: a user's launch, so a pause ends.
-    match crate::launch::launcher::start_batch(h, accounts, bar, false, true) {
+    match crate::launch::launcher::start_batch_each(h, accounts, bar, false, true, each) {
         Ok(b) => {
             let up = crate::launch::launcher::wait_launched(&b, within * 2 / 3, within / 6);
             // A started launch is not a player: count only a client that was not there before.
@@ -299,6 +337,79 @@ pub struct Elsewhere {
     pub ip: String,
 }
 
+/// The server an account plays in right now (Run here and Run on land it there): its place,
+/// and the server's JobId when Roblox shows it (else any server of that place).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Spot {
+    pub user_id: u64,
+    pub place_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+}
+
+impl Spot {
+    /// The launch bar into this server.
+    pub fn bar(&self) -> crate::launch::resolve::Bar {
+        use crate::launch::resolve::{Bar, Mode};
+        Bar {
+            destination: self.place_id.to_string(),
+            server: self.job_id.clone().unwrap_or_default(),
+            mode: if self.job_id.is_some() {
+                Mode::Specific
+            } else {
+                Mode::Any
+            },
+            home: false,
+        }
+    }
+}
+
+/// How long one account's presence is waited for.
+const SPOT_WAIT: Duration = Duration::from_secs(3);
+
+/// Where these accounts play right now, each read with its own saved cookie (Roblox shows an
+/// account its own server). Accounts not in a game, not saved or signed in here, or not
+/// answered within `SPOT_WAIT` are left out.
+pub(crate) async fn spots(st: &AppState, ids: &[u64]) -> Vec<Spot> {
+    use crate::launch::dest::{parse_server, ServerTarget};
+    use futures_util::StreamExt;
+    let cookies: Vec<(u64, crate::roblox::Secret)> = {
+        let g = crate::commands::guard(&st.vault);
+        let Some(v) = g.as_ref() else {
+            return Vec::new();
+        };
+        let p = v.payload();
+        p.accounts
+            .iter()
+            .filter_map(|a| Some((a.user_id?, p.secrets.get(&a.id)?)))
+            .filter(|(uid, s)| ids.contains(uid) && !s.cookie.is_empty())
+            .map(|(uid, s)| (uid, crate::roblox::Secret::new(s.cookie.as_str())))
+            .collect()
+    };
+    let c = &st.roblox;
+    let one = |(uid, ck): (u64, crate::roblox::Secret)| async move {
+        let got = tokio::time::timeout(SPOT_WAIT, presence::get(c, &[uid], Some(&ck))).await;
+        let p = got.ok()?.ok()?.into_iter().find(|p| p.user_id == uid)?;
+        // 2: in a game
+        let place_id = p.place_id.filter(|_| p.user_presence_type == 2)?;
+        let job_id = p
+            .game_id
+            .filter(|j| matches!(parse_server(j), Some(ServerTarget::JobId(ref x)) if x == j));
+        Some(Spot {
+            user_id: uid,
+            place_id,
+            job_id,
+        })
+    };
+    futures_util::stream::iter(cookies)
+        .map(one)
+        .buffer_unordered(8)
+        .filter_map(std::future::ready)
+        .collect()
+        .await
+}
+
 /// (user id, username, tracker id, account id).
 type Saved = (u64, String, String, String);
 
@@ -396,15 +507,21 @@ pub fn remote_elsewhere(state: tauri::State<'_, AppState>) -> Vec<Elsewhere> {
     state.remote.elsewhere()
 }
 
-/// The paired computers running `user_ids` close them; the ids now free to launch here.
-/// Up to `HANDOVER_WAIT`.
+/// What Run here freed: the ids now free to launch here, and where those played over there.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunHere {
+    pub released: Vec<u64>,
+    pub spots: Vec<Spot>,
+}
+
+/// The paired computers running `user_ids` close them; the ids now free to launch here, with
+/// the server each was in (read before the close). Up to `HANDOVER_WAIT` plus `SPOT_WAIT`.
 #[tauri::command]
-pub async fn remote_run_here(
-    app: tauri::AppHandle,
-    user_ids: Vec<u64>,
-) -> Result<Vec<u64>, String> {
+pub async fn remote_run_here(app: tauri::AppHandle, user_ids: Vec<u64>) -> Result<RunHere, String> {
     let st = app.state::<AppState>();
     let gen = unlocked(&st)?;
+    let mut spots = spots(&st, &user_ids).await;
     let a = &app;
     let ask = |ip, name, ids| async move {
         gen.check(&a.state::<AppState>().lock_gen)?;
@@ -413,7 +530,9 @@ pub async fn remote_run_here(
     let out = st.remote.clone().run_here(&user_ids, ask).await;
     // Locked meanwhile: the UI must not launch into a locked vault (and says so).
     gen.check(&st.lock_gen)?;
-    out
+    let released = out?;
+    spots.retain(|s| released.contains(&s.user_id));
+    Ok(RunHere { released, spots })
 }
 
 /// A hand-over starts only while unlocked; a lock meanwhile wins (no further ask goes out).

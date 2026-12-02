@@ -255,6 +255,8 @@ impl<H: Host> Backend for AppBackend<H> {
         })
         .await?;
         h.emit_json("accounts://changed", Value::Null);
+        // a new account gets its picture now, not at the next sync
+        h.kick_headshots();
         Ok(a)
     }
 
@@ -268,10 +270,12 @@ impl<H: Host> Backend for AppBackend<H> {
         let h = self.h()?;
         let st = h.st();
         let (aid, ck) = session(st, name)?;
-        let (ids, more) = match account::blocked_ids(&st.roblox, &ck).await {
-            Ok(r) => r,
-            Err(e) => return Err(session_err(h, aid, ck, e).await),
-        };
+        let g = Gen::now(&st.lock_gen);
+        let (ids, more) =
+            match account::blocked_ids(&st.roblox, &ck, || g.current(&st.lock_gen)).await {
+                Ok(r) => r,
+                Err(e) => return Err(session_err(h, aid, ck, e).await),
+            };
         let us = users::by_ids(&st.roblox, &ids).await.map_err(rbx_err)?;
         let list: Vec<Value> = us
             .into_iter()

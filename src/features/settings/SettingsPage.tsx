@@ -39,6 +39,8 @@ function reasonFor(
   if (!item.cap || !caps || caps[item.cap]) return null;
   // a fixable launch reason (Linux: "Install Sober") beats the generic OS text
   if (item.cap === "launch" && caps.launchReason) return caps.launchReason;
+  // Linux runs several clients once passt is installed: fixable, not Windows-only
+  if (caps.os === "linux" && item.cap === "multiInstance") return t("settings.needPasst");
   if (caps.os === "linux") return t("settings.winOnly");
   if (caps.os === "macos") return t("settings.notMac");
   return caps.launchReason ?? t("settings.unavailable");
@@ -220,10 +222,15 @@ const PORTS = ["ws.port", "api.port", "friend.port", "remote.port"];
 
 /** Edits that put every item of the `subs` sections (the ones this OS shows) whose default
  *  differs from the saved value back to default. */
-function resetEdits(defaults: unknown, saved: unknown, subs: SectionId[]) {
+function resetEdits(
+  defaults: unknown,
+  saved: unknown,
+  subs: SectionId[],
+  hidden: (it: Item) => boolean,
+) {
   const out: Record<string, unknown> = {};
   for (const it of SECTIONS.filter((x) => subs.includes(x.id)).flatMap((x) => x.items)) {
-    if (INSTANT.includes(it.path)) continue;
+    if (INSTANT.includes(it.path) || hidden(it)) continue;
     const d = get(defaults, it.path);
     if (JSON.stringify(d) !== JSON.stringify(get(saved, it.path))) out[it.path] = d;
   }
@@ -294,11 +301,12 @@ export function SettingsPage() {
 
   // the friend remote sees and closes clients through the watcher's process tracking: hidden
   // where the watcher capability is off
-  // remote access hosting needs screen capture (Windows and macOS only; Linux can still view)
+  // remote access hosting needs screen capture (Windows and macOS only): Linux shows only
+  // what it uses to view and sync (port, device name), not the hosting rows or pairing
+  const noHost = caps?.os === "linux";
+  const hidden = (it: Item) => !!it.host && noHost;
   const shown = (id: SectionId) =>
-    id === "remote"
-      ? !!caps && caps.os !== "linux"
-      : (id !== "watcher" && id !== "friend") || !!caps?.watcher;
+    id === "remote" ? !!caps : (id !== "watcher" && id !== "friend") || !!caps?.watcher;
   const group = GROUPS.find((g) => g.id === gid)!;
   const subs = group.subs.filter(shown);
   const label = (it: Item) => t(`set.${it.path}` as MsgKey);
@@ -312,8 +320,11 @@ export function SettingsPage() {
           ...g.subs
             .filter(shown)
             .flatMap((id) => SECTIONS.find((x) => x.id === id)!.items)
+            .filter((it) => !hidden(it))
             .map((it) => ({ path: it.path, label: label(it), desc: desc(it) })),
-          ...EXTRA_HITS.filter((x) => x.g === g.id && shown(x.sub)).map((x) => ({
+          ...EXTRA_HITS.filter(
+            (x) => x.g === g.id && shown(x.sub) && !(x.sub === "remote" && noHost),
+          ).map((x) => ({
             path: `#${x.sub}`,
             label: t(x.key),
             desc: t(`sec.${x.sub}` as MsgKey),
@@ -603,8 +614,8 @@ export function SettingsPage() {
                       </FriendGate>
                     ) : (
                       <>
-                        {sec.items.map(item)}
-                        {sectionExtras[id]?.()}
+                        {sec.items.filter((it) => !hidden(it)).map(item)}
+                        {!(id === "remote" && noHost) && sectionExtras[id]?.()}
                       </>
                     )}
                   </section>
@@ -625,7 +636,9 @@ export function SettingsPage() {
               variant="danger"
               onClick={() => {
                 if (s && defaults)
-                  setAll(resetEdits(defaults, s, GROUPS.flatMap((g) => g.subs).filter(shown)));
+                  setAll(
+                    resetEdits(defaults, s, GROUPS.flatMap((g) => g.subs).filter(shown), hidden),
+                  );
                 setAsking(false);
               }}
             >

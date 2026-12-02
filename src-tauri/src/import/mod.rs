@@ -258,6 +258,10 @@ fn dpapi_unprotect(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, ImportError> {
             &mut out,
         )
         .map_err(|_| ImportError::Dpapi)?;
+        // an empty result may come back as a null pointer: no slice may be made from that
+        if out.pbData.is_null() {
+            return Ok(Zeroizing::new(Vec::new()));
+        }
         let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
         std::slice::from_raw_parts_mut(out.pbData, out.cbData as usize).fill(0);
         let _ = LocalFree(Some(HLOCAL(out.pbData as *mut _)));
@@ -328,7 +332,10 @@ fn map_account(v: &Value) -> Option<ImportedAccount> {
         })
         .unwrap_or_default();
     let place = f.remove("SavedPlaceId").and_then(|x| x.parse().ok());
-    let job = f.remove("SavedJobId").filter(|x| !x.is_empty());
+    // a server id is a short uuid: anything else never reaches a launch link
+    let job = f.remove("SavedJobId").filter(|x| {
+        !x.is_empty() && x.len() <= 100 && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    });
     // a job id alone is no target: launch ignores it, so don't show it as an override
     if place.is_some() {
         a.launch_target = Some(LaunchTarget {
@@ -369,6 +376,12 @@ fn map_account(v: &Value) -> Option<ImportedAccount> {
             a.window_rect = Some(WindowRect { x, y, w, h });
         }
     }
+    // the same byte cap as an edit: it lands in the vault and every backup
+    let mut used = 0;
+    f.retain(|k, v| {
+        used += k.len() + v.len();
+        used <= crate::accounts::EXTRA_MAX_BYTES
+    });
     a.extra = f;
     Some(a)
 }
@@ -428,7 +441,8 @@ pub fn parse_ini(text: &str) -> LegacyPrefs {
         let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
         if k.contains("delay") {
             if let Ok(n) = v.parse::<f64>() {
-                if n >= 0.0 && p.launch_delay_ms.is_none() {
+                // "inf" and "NaN" parse too: never a delay
+                if n.is_finite() && n >= 0.0 && p.launch_delay_ms.is_none() {
                     let ms = if k.contains("ms") { n } else { n * 1000.0 };
                     p.launch_delay_ms = Some(ms.round() as u64);
                 }

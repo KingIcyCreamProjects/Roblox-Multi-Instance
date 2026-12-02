@@ -127,11 +127,19 @@ pub async fn block(c: &RobloxClient, ck: &Secret, user_id: u64, on: bool) -> Res
 
 pub const BLOCK_PAGES: usize = 20;
 
-/// Blocked user ids over at most `BLOCK_PAGES` pages; `true` = more were left.
-pub async fn blocked_ids(c: &RobloxClient, ck: &Secret) -> Result<(Vec<u64>, bool)> {
+/// Blocked user ids over at most `BLOCK_PAGES` pages; `true` = more were left. Stops early
+/// (as cut) once `go` says no: a locked vault's cookie is not used for the remaining pages.
+pub async fn blocked_ids(
+    c: &RobloxClient,
+    ck: &Secret,
+    go: impl Fn() -> bool,
+) -> Result<(Vec<u64>, bool)> {
     let mut out = Vec::new();
     let mut cursor = String::new();
     for _ in 0..BLOCK_PAGES {
+        if !go() {
+            return Ok((out, true));
+        }
         let v: Value = c
             .get_json(
                 "apis",
@@ -221,7 +229,7 @@ mod tests {
             }),
         );
         let c = crate::roblox::mock(app).await;
-        let (ids, more) = blocked_ids(&c, &Secret::new("c")).await.unwrap();
+        let (ids, more) = blocked_ids(&c, &Secret::new("c"), || true).await.unwrap();
         assert_eq!((ids, more), (vec![1, 2], false));
     }
 
@@ -232,7 +240,7 @@ mod tests {
             get(|| async { Json(json!({"data": {"blockedUserIds": [4], "cursor": "more"}})) }),
         );
         let c = crate::roblox::mock(app).await;
-        let (ids, more) = blocked_ids(&c, &Secret::new("c")).await.unwrap();
+        let (ids, more) = blocked_ids(&c, &Secret::new("c"), || true).await.unwrap();
         assert_eq!((ids.len(), more), (BLOCK_PAGES, true));
     }
 
@@ -249,7 +257,7 @@ mod tests {
             }),
         );
         let c = crate::roblox::mock(app).await;
-        let (ids, more) = blocked_ids(&c, &Secret::new("c")).await.unwrap();
+        let (ids, more) = blocked_ids(&c, &Secret::new("c"), || true).await.unwrap();
         assert_eq!((ids, more), (vec![1, 2], false));
     }
 }

@@ -39,6 +39,7 @@ export async function openExternal(url: string) {
     await openUrl(url);
   } catch (e) {
     logError(`open url: ${String(e)}`);
+    toast(t("menu.openFailed"));
   }
 }
 

@@ -16,7 +16,7 @@ All downloads are on [GitHub Releases][latest], under Assets.
 
 ### Windows
 
-Grab the `x64-setup.exe` installer (for example `Roblox.Multi.Instance_1.0.4_x64-setup.exe`) from the [latest release][latest] and run it. It installs for your user only and doesn't ask for admin. An `.msi` is there too; it may install somewhere else, so with it use the in-app "Add RMI to Windows Security" button instead of the folder below (the button finds RMI's real folder).
+Grab the `x64-setup.exe` installer (for example `Roblox.Multi.Instance_1.1.0_x64-setup.exe`) from the [latest release][latest] and run it. It installs for your user only and doesn't ask for admin. An `.msi` is there too; it may install somewhere else, so with it use the in-app "Add RMI to Windows Security" button instead of the folder below (the button finds RMI's real folder).
 
 Or paste this into PowerShell. It first adds RMI's folder to Windows Security's exclusions (one admin prompt, [here's why](#windows-security-says-its-a-virus)), then downloads the newest installer from the latest release and starts it. Click No on the admin prompt to skip the exclusion; the install still runs.
 
@@ -68,7 +68,7 @@ Download the `.deb` (Debian, Ubuntu, Mint), the `.rpm` (Fedora, openSUSE) or the
 - Discover: game search, a server browser with players, ping and region, favorites, recents and outfits. Anything there can become a destination.
 - Per-account tools (display name, password, sessions, blocks and more), a watcher that closes stuck or hung clients, a privacy mode that blurs names, and a tray icon.
 - An automation API (WebSocket plus a local web API, token required) for your own scripts. Off until you enable it. See [docs/AUTOMATION.md](docs/AUTOMATION.md).
-- Also: Run here (move a running account to this computer from a paired one), launch chosen accounts when RMI starts on login, Anti-AFK, client helpers (minimize every N seconds, close after N minutes, a cap on open clients), window position restore, and a Ctrl/Cmd+K command palette.
+- Also: Run here and Run on (move a running account between paired computers, into the same server), launch chosen accounts when RMI starts on login, Anti-AFK, client helpers (minimize every N seconds, close after N minutes, a cap on open clients), window position restore, and a Ctrl/Cmd+K command palette.
 - By default every client RMI launches is capped at 60 FPS and graphics level 1 (the lightest). Change both in Settings, or hand them back to Roblox.
 
 ## Friend remote
@@ -138,11 +138,13 @@ The session cookie is the sensitive part, since whoever has it is that account. 
 - One vault file, `vault.rmiv`, encrypted with XChaCha20-Poly1305 under a random 32-byte key.
 - In OS mode that key is wrapped with DPAPI on Windows, or a device key held in the OS keyring (Keychain, Secret Service) on macOS and Linux. If the keyring refuses the device key, RMI saves it as a `device.key` file (owner-only permissions) in the data folder instead, and then only those file permissions protect an OS-mode vault. In password mode it comes from Argon2id (256 MiB, 3 passes) and is then wrapped the same way, so a copied vault is useless on another machine. `--portable` only moves the data folder: a vault in it stays tied to the computer that made it. To carry accounts to another computer, use an exported portable vault.
 - Writes are atomic with rolling backups. Locking wipes the key from memory, on idle and, by default, on sleep or Windows lock.
-- Cookies only reach the UI through an explicit copy or reveal, and both ask you to re-authenticate. Logs are redacted (cookies, tokens, your home folder), but account names can appear in them. No telemetry.
+- Changing the vault password re-wraps the same key: backups made before the change still open with the old password. Delete old backups if the old password leaked.
+- Cookies only reach the UI through an explicit copy or reveal. Both first ask for the vault password (password mode), or for Windows Hello or a confirm prompt (OS mode), and then work without asking for 2 minutes. Logs are redacted (cookies, tokens, your home folder), but account names can appear in them. No telemetry.
 - Outbound traffic goes to Roblox, the sign-in captcha (`arkoselabs.com`, `funcaptcha.com`), GitHub (updates), ip-api.com and, for Devices, your own computers on your Tailscale network. Nothing else.
 - The automation servers bind to `127.0.0.1` unless you turn on LAN access, and always need the token.
 - The friend remote server binds to `127.0.0.1` only. Tailscale Funnel is what exposes it, only if you turn it on. Without logging in, only the login page loads. Logins are limited to 10 failures per address per minute, and the friend password and token are stored encrypted with DPAPI (Windows) or a device key held in the OS keyring (macOS, Linux; a `device.key` file in the data folder if the keyring refuses it). "New password" signs the friend out everywhere.
 - Remote access listens only on this computer's Tailscale address (100.64.0.0/10), never on all interfaces and never through Funnel or the friend server. It is off by default and only the local Settings page can switch it on. A paired computer holds a random token; this computer keeps only its SHA-256. One session at a time, every session is logged, and closing the "being controlled" bar ends it.
+- Account sync (off by default, and it must be on on both computers) sends your saved accounts with their session cookies to the computers you paired, over that same Tailscale connection with the same token. Saved passwords never leave. Turn it on only on computers you trust as much as this one. Removing a pairing stops it.
 
 ## Build from source
 
@@ -164,8 +166,8 @@ Checks: `pnpm lint`, `pnpm typecheck`, `pnpm test`, and in `src-tauri/` `cargo f
 Pushing a `v` tag runs `.github/workflows/release.yml`, which builds the bundles, makes a draft release and uploads `latest.json` for the updater. Review the draft, then publish it. You can also start it from the Actions tab.
 
 ```bash
-git tag v1.0.4
-git push origin v1.0.4
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
 The tag has to match `version` in `src-tauri/tauri.conf.json` (`0.2.1-rc.1` for `v0.2.1-rc.1`), and `src-tauri/Cargo.toml` and `package.json` must carry the same version, or the run stops.

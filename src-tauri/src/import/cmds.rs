@@ -25,6 +25,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use zeroize::Zeroizing;
 
 const TTL: Duration = Duration::from_secs(300);
+/// Favorite games taken from an old install at most.
+const FAVORITES_MAX: usize = 500;
 /// Error code (UI: `hasCode(e, "PREVIEW_EXPIRED")`, text in src/lib/ipc.ts CODE_TEXT).
 const EXPIRED: &str = "PREVIEW_EXPIRED";
 
@@ -40,15 +42,8 @@ pub struct Preview {
 }
 
 fn folder(path: &str) -> CmdResult<PathBuf> {
-    use std::path::{Component, Prefix};
     let p = PathBuf::from(path.trim());
-    // Every `\\?\` verbatim path (`GLOBALROOT`, `UNC`, even `\\?\C:\`) and `\\.\` device
-    // paths are refused (they can reach a device or the network unseen, or skip path
-    // normalisation); drive paths and a plain `\\host\share` pass.
-    let plain = !matches!(p.components().next(), Some(Component::Prefix(x))
-        if matches!(x.kind(), Prefix::Verbatim(_) | Prefix::VerbatimUNC(..)
-            | Prefix::VerbatimDisk(_) | Prefix::DeviceNS(_)));
-    if plain && p.is_absolute() && p.is_dir() {
+    if crate::commands::plain_path(&p) && p.is_absolute() && p.is_dir() {
         Ok(p)
     } else {
         Err("Choose a folder.".into())
@@ -207,20 +202,32 @@ pub async fn import_preview(
             "{skipped} account entries without a username were skipped."
         ));
     }
-    let mut text = |p: Option<PathBuf>| {
-        let p = p?;
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
-        match read_capped(&p) {
-            Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
-            Err(e) => {
-                notes.push(format!("{}: {e}", name.unwrap_or_default()));
-                None
-            }
+    // the other old files (up to 32 MiB each) are read off the async runtime too
+    let files = [d.settings, d.recents, d.favorites];
+    let read: Vec<Option<Result<Vec<u8>, String>>> =
+        tauri::async_runtime::spawn_blocking(move || {
+            files
+                .into_iter()
+                .map(|p| {
+                    let p = p?;
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+                    Some(read_capped(&p).map_err(|e| format!("{}: {e}", name.unwrap_or_default())))
+                })
+                .collect()
+        })
+        .await
+        .map_err(|_| "Could not read the old files.")?;
+    let mut text = |r: Option<Result<Vec<u8>, String>>| match r? {
+        Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+        Err(e) => {
+            notes.push(e);
+            None
         }
     };
-    let prefs = text(d.settings).map(|t| parse_ini(&t));
-    let recents_t = text(d.recents);
-    let favorites_t = text(d.favorites);
+    let mut read = read.into_iter();
+    let prefs = text(read.next().flatten()).map(|t| parse_ini(&t));
+    let recents_t = text(read.next().flatten());
+    let favorites_t = text(read.next().flatten());
     let mut games = |t: Option<String>, name: &str| {
         let t = t?;
         let g = parse_games_json(&t);
@@ -232,7 +239,14 @@ pub async fn import_preview(
         Some(g)
     };
     let recents = games(recents_t, "RecentGames.json").unwrap_or_default();
-    let favorites = games(favorites_t, "FavoriteGames.json").unwrap_or_default();
+    let mut favorites = games(favorites_t, "FavoriteGames.json").unwrap_or_default();
+    // a list this long is no real favorites list: the rest would only slow Discover down
+    if favorites.len() > FAVORITES_MAX {
+        notes.push(format!(
+            "Only the first {FAVORITES_MAX} favorite games were kept."
+        ));
+        favorites.truncate(FAVORITES_MAX);
+    }
     let id = accounts::new_id();
     // slot written under the vault guard (lock order: vault, then import), and only if no
     // lock happened since we started; on_lock clears it afterwards otherwise
@@ -468,6 +482,10 @@ pub(crate) fn commit_vault(
     let mut p = v.payload().clone();
     let out = apply(&mut p, picks);
     if out.iter().any(|r| r.id.is_some()) {
+        // stamped like a local edit: account sync spreads the imported accounts instead of
+        // an older removal on a paired computer deleting them again (imports remove nothing)
+        let now = crate::accounts::mirror::now_ms();
+        crate::accounts::mirror::stamp(v.payload(), &mut p, now, false);
         v.replace_payload(p).map_err(verr)?;
     } else {
         p.wipe();
@@ -538,7 +556,10 @@ pub async fn import_commit(
 ) -> CmdResult<CommitOut> {
     let st = &*state;
     let gen = Gen::now(&st.lock_gen);
-    let (results, patch, recents, favs) = {
+    // the vault save (fsync) off the async runtime
+    let pid = preview_id.clone();
+    let (results, patch, recents, favs) = crate::commands::blocking(&app, move |st| {
+        let preview_id = pid;
         // lock order: vault, then import (same as import_preview)
         let mut g = guard(&st.vault);
         let v = g.as_mut().ok_or(LOCKED)?;
@@ -587,8 +608,9 @@ pub async fn import_commit(
                 order: 0,
             })
             .collect();
-        (results, patch, recents, favs)
-    };
+        Ok((results, patch, recents, favs))
+    })
+    .await?;
     // Settings and library.json I/O after the vault and preview locks are released.
     let mut notes = Vec::new();
     let mut retry = false;
@@ -620,8 +642,14 @@ pub async fn import_commit(
             .and_then(Value::as_u64)
             .unwrap_or(20) as usize;
         let path = st.paths.root.join("library.json");
-        let nr = recents::import(&path, recents, max);
-        let nf = favorites::add_all(&path, favs);
+        let (nr, nf) = tauri::async_runtime::spawn_blocking(move || {
+            (
+                recents::import(&path, recents, max),
+                favorites::add_all(&path, favs),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
         if matches!(nr, Ok(n) if n > 0) {
             let _ = app.emit("recents://changed", Value::Null);
         }

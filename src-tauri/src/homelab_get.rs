@@ -23,6 +23,12 @@ const HOSTS: [&str; 3] = [
 const UA: &str = concat!("Roblox-Multi-Instance/", env!("CARGO_PKG_VERSION"));
 const SUMS: &str = "SHA256SUMS";
 const SUMS_MAX: u64 = 64 * 1024;
+/// GitHub's release JSON is a few KB: more is not that answer.
+const BODY_MAX: usize = 1024 * 1024;
+/// No HomeLab installer comes near this: a bigger size is not the real asset.
+const ASSET_MAX: u64 = 512 * 1024 * 1024;
+/// Where the release page link must point.
+const PAGES: &str = "/KingIcyCreamProjects/HomeLab/releases/";
 /// No installer for this OS and CPU (or the release has none yet).
 const NO_BUILD: &str = "HOMELAB_NO_BUILD";
 
@@ -80,8 +86,12 @@ fn pick(release_json: &str, os: &str, arch: &str) -> Result<Picked, &'static str
             .trim_start_matches('v')
             .to_owned(),
         asset: name.to_owned(),
-        size: a["size"].as_u64().ok_or(BAD)?,
-        page: v["html_url"].as_str().ok_or(BAD)?.to_owned(),
+        size: a["size"].as_u64().filter(|n| *n <= ASSET_MAX).ok_or(BAD)?,
+        page: v["html_url"]
+            .as_str()
+            .filter(|u| github_url(u, PAGES))
+            .ok_or(BAD)?
+            .to_owned(),
     };
     Ok(Picked {
         rel,
@@ -99,22 +109,28 @@ pub fn pick_asset(
     pick(release_json, os, arch).map(|p| p.rel)
 }
 
+/// https on the default port, no user or password in it.
+fn plain_https(u: &url::Url) -> bool {
+    u.scheme() == "https" && u.port().is_none() && u.username().is_empty() && u.password().is_none()
+}
+
 /// https on an allowed host (redirect hops).
 fn host_ok(url: &str) -> bool {
     url::Url::parse(url)
         .ok()
-        .is_some_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| HOSTS.contains(&h)))
+        .is_some_and(|u| plain_https(&u) && u.host_str().is_some_and(|h| HOSTS.contains(&h)))
+}
+
+/// https://github.com/<path>...
+fn github_url(url: &str, path: &str) -> bool {
+    url::Url::parse(url).ok().is_some_and(|u| {
+        plain_https(&u) && u.host_str() == Some("github.com") && u.path().starts_with(path)
+    })
 }
 
 /// The first download URL: https://github.com/KingIcyCreamProjects/HomeLab/releases/download/...
 fn release_url(url: &str) -> bool {
-    url::Url::parse(url).ok().is_some_and(|u| {
-        u.scheme() == "https"
-            && u.host_str() == Some("github.com")
-            && u.port().is_none()
-            && u.username().is_empty()
-            && u.path().starts_with(RELEASE_DL)
-    })
+    github_url(url, RELEASE_DL)
 }
 
 /// The lowercase SHA-256 hex for `file` in a SHA256SUMS text (`<hex>  <name>`, or `<hex> *<name>`).
@@ -147,9 +163,16 @@ async fn latest_body() -> Result<String, String> {
     if !r.status().is_success() {
         return Err(format!("GitHub answered {}.", r.status().as_u16()));
     }
-    r.text()
-        .await
-        .map_err(|_| "Could not read the answer.".into())
+    const BAD: &str = "Could not read the answer.";
+    let mut r = r;
+    let mut b = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|_| BAD)? {
+        b.extend_from_slice(&chunk);
+        if b.len() > BODY_MAX {
+            return Err(BAD.into());
+        }
+    }
+    String::from_utf8(b).map_err(|_| BAD.into())
 }
 
 fn current() -> (&'static str, &'static str) {
@@ -294,7 +317,16 @@ pub async fn homelab_download(app: tauri::AppHandle) -> Result<String, String> {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
-    if let Err(e) = std::fs::rename(&part, &dest) {
+    // a virus scanner may still hold the older copy for a moment
+    let mut moved = std::fs::rename(&part, &dest);
+    for _ in 0..3 {
+        if moved.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        moved = std::fs::rename(&part, &dest);
+    }
+    if let Err(e) = moved {
         let _ = std::fs::remove_file(&part);
         return Err(format!("Could not replace the older download: {e}"));
     }
@@ -380,6 +412,14 @@ mod tests {
             "https://objects.githubusercontent.com/SHA256SUMS",
         );
         assert!(pick(&sums, "windows", "x86_64").unwrap().sums.is_none());
+        // the release page link and the size are checked too
+        let page = rel().replace(
+            "https://github.com/KingIcyCreamProjects/HomeLab/releases/tag",
+            "https://evil.example/tag",
+        );
+        assert!(pick(&page, "windows", "x86_64").is_err());
+        let huge = rel().replace("123456", "99999999999");
+        assert!(pick(&huge, "windows", "x86_64").is_err());
     }
 
     #[test]
@@ -405,7 +445,8 @@ mod tests {
         assert!(!host_ok("http://github.com/x"));
         assert!(!host_ok("https://evil.example/github.com"));
         assert!(!host_ok("https://github.com.evil.example/x"));
-        assert!(!host_ok("https://user@evil.example/x"));
+        assert!(!host_ok("https://user@github.com/x"));
+        assert!(!host_ok("https://github.com:8443/x"));
         assert!(!host_ok("not a url"));
     }
 

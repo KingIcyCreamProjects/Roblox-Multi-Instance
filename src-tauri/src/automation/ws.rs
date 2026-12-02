@@ -637,6 +637,19 @@ async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {
     let _ = tokio::time::timeout(Duration::from_millis(500), reply).await;
 }
 
+/// Refused clients whose close handshake is still running: past this, a refused socket is
+/// simply dropped (a flood of wrong tokens must not hold a task each for the close wait).
+const REJECTS_MAX: usize = 16;
+static REJECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+async fn refuse(socket: WebSocket, code: u16, reason: &'static str) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if REJECTS.fetch_add(1, SeqCst) < REJECTS_MAX {
+        close(socket, code, reason).await;
+    }
+    REJECTS.fetch_sub(1, SeqCst);
+}
+
 async fn control(
     State(ctx): State<Ctx>,
     Query(q): Query<HashMap<String, String>>,
@@ -658,8 +671,8 @@ async fn serve(ctx: Ctx, mut socket: WebSocket, q: HashMap<String, String>) {
         Err(UNAUTHORIZED) if ctx.token_ok(&token) => {
             return close(socket, GOING_AWAY, "server stopping").await
         }
-        Err(UNAUTHORIZED) => return close(socket, UNAUTHORIZED, "unauthorized").await,
-        Err(code) => return close(socket, code, "too many clients").await,
+        Err(UNAUTHORIZED) => return refuse(socket, UNAUTHORIZED, "unauthorized").await,
+        Err(code) => return refuse(socket, code, "too many clients").await,
     };
     // A ping now and then: a half-open LAN client (network gone) then fails at the TCP level
     // and is dropped. ponytail: no idle deadline, a client that never pongs stays connected.

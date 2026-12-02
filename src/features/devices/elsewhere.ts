@@ -4,7 +4,14 @@ import { toast } from "@/components/Toasts";
 import { label } from "@/features/accounts/model";
 import { KEY as ACCOUNTS, namesHidden } from "@/features/accounts/useAccounts";
 import { launchBlocked, launchBusy } from "@/features/playbar/usePlay";
-import { call, errMessage, type AccountView, type Elsewhere, type RemoteTarget } from "@/lib/ipc";
+import {
+  call,
+  errMessage,
+  type AccountView,
+  type Bar,
+  type Elsewhere,
+  type RemoteTarget,
+} from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { queryClient } from "@/lib/queryClient";
 
@@ -51,8 +58,9 @@ function release(ids: string[]) {
   useMoving.setState((s) => ({ ids: s.ids.filter((id) => !ids.includes(id)) }));
 }
 
-/** Move these accounts here: other computer closes them, then they launch here into their own
- * saved destination (Roblox's home screen without one), never the Play bar. */
+/** Move these accounts here: other computer closes them, then they launch here into the server
+ * they were in there (else their own saved destination, else Roblox's home screen), never the
+ * Play bar. */
 export async function runHere(accounts: AccountView[]): Promise<void> {
   const ids = claim(accounts);
   if (!ids.length) return;
@@ -70,8 +78,18 @@ export async function runHere(accounts: AccountView[]): Promise<void> {
     const why = launchBlocked(queryClient) ?? (launchBusy() ? t("launch.busy") : null);
     if (why) return void toast(why);
     mark(go);
-    const released = await call("remote_run_here", { userIds: go.map((a) => a.userId!) });
+    const { released, spots } = await call("remote_run_here", {
+      userIds: go.map((a) => a.userId!),
+    });
     const free = go.filter((a) => released.includes(a.userId!));
+    const each: Record<string, Bar> = {};
+    for (const s of spots) {
+      const a = free.find((f) => f.userId === s.userId);
+      if (a) {
+        const server = s.jobId ?? "";
+        each[a.id] = { destination: String(s.placeId), server, mode: server ? "specific" : "any" };
+      }
+    }
     // not play(): Rust queues it behind any batch that started meanwhile instead of refusing
     const started =
       free.length > 0 &&
@@ -79,6 +97,7 @@ export async function runHere(accounts: AccountView[]): Promise<void> {
         accountIds: free.map((a) => a.id),
         bar: { destination: "", server: "", mode: "any", home: true },
         useBarForAll: false,
+        each,
       }).then(
         () => true,
         (e) => void toast(t("elsewhere.notStarted", { n: free.length, why: errMessage(e) })),

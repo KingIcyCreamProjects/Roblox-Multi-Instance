@@ -164,7 +164,7 @@ export function Servers() {
   // A lookup-provider or format change makes the shown regions wrong (Rust caches by both).
   const { data: settings } = useSettings();
   const geo = JSON.stringify((settings as { geo?: unknown } | undefined)?.geo ?? null);
-  const geoOn = (settings as { geo?: { enabled?: boolean } } | undefined)?.geo?.enabled !== false;
+  const geoOn = (settings as { geo?: { enabled?: boolean } } | undefined)?.geo?.enabled === true;
   const geoSeen = useRef(geo);
   useEffect(() => {
     if (geo === geoSeen.current) return;

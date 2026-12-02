@@ -35,7 +35,9 @@ pub fn defaults() -> Value {
         "net": { "allowLan": false },
         "friend": { "enabled": false, "port": 7812, "publicUrl": "", "username": "friend", "ownerUsername": "", "canAdd": false },
         // Remote access host: Tailscale address only; `deviceName` "" = the computer name.
-        "remote": { "enabled": false, "port": 7813, "deviceName": "", "files": false, "audio": true },
+        // `syncAccounts`: account sync with paired computers (accounts::mirror); also keeps the
+    // listener up for pairing.
+    "remote": { "enabled": false, "port": 7813, "deviceName": "", "files": false, "audio": true, "syncAccounts": false },
         "relaunch": { "spacingSec": 9, "defaultDelaySec": 60, "checkInternet": true, "usePresence": false },
         "clients": { "minimizeEverySec": 0, "closeAfterMin": 0, "closeScope": "instance", "maxInstances": 0 },
         // Local file for the owner's HomeLab agent: account names + running pids, no secrets.

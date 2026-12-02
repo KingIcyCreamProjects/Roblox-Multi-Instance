@@ -18,7 +18,7 @@ import { resetToolsMock, toolsCall } from "./mockTools";
 
 // Keep in sync with defaults() in src-tauri/src/settings/mod.rs (a Rust test checks the UI keys exist there).
 const DEFAULTS: Record<string, unknown> = {
-  version: 1,
+  version: 2,
   launch: {
     delayMs: 2500,
     replacePrevious: true,
@@ -69,7 +69,14 @@ const DEFAULTS: Record<string, unknown> = {
     ownerUsername: "",
     canAdd: false,
   },
-  remote: { enabled: false, port: 7813, deviceName: "", files: false, audio: true },
+  remote: {
+    enabled: false,
+    port: 7813,
+    deviceName: "",
+    files: false,
+    audio: true,
+    syncAccounts: false,
+  },
   relaunch: { spacingSec: 9, defaultDelaySec: 60, checkInternet: true, usePresence: false },
   clients: { minimizeEverySec: 0, closeAfterMin: 0, closeScope: "instance", maxInstances: 0 },
   homelab: { export: false },
@@ -958,9 +965,16 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
       mockTs.status.funnelPort = null;
       return;
     case "remote_status": {
-      const r = settings.remote as { enabled: boolean; port: number; deviceName: string };
+      const r = settings.remote as {
+        enabled: boolean;
+        syncAccounts: boolean;
+        port: number;
+        deviceName: string;
+      };
+      // as in Rust: Linux never listens (it can only pair from its own side)
+      const listens = (r.enabled || r.syncAccounts) && mockCaps.os !== "linux";
       return {
-        listening: r.enabled ? `100.64.0.10:${r.port}` : null,
+        listening: listens ? `100.64.0.10:${r.port}` : null,
         name: r.deviceName.trim() || "This PC",
         session: mockRemote.session,
         paired: mockRemote.paired,
@@ -968,11 +982,13 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
         codeLive: mockRemote.codeLive,
       };
     }
-    case "remote_pair_code":
-      if (!(settings.remote as { enabled: boolean }).enabled)
-        throw "Turn on remote access and save first.";
+    case "remote_pair_code": {
+      const r = settings.remote as { enabled: boolean; syncAccounts: boolean };
+      if ((!r.enabled && !r.syncAccounts) || mockCaps.os === "linux")
+        throw "Turn on remote access or account sync and save first.";
       mockRemote.codeLive = true;
       return { code: "K7MP4XQ2", expiresInSec: 300 };
+    }
     case "remote_unpair": {
       const id = (args as { id: string }).id;
       mockRemote.paired = mockRemote.paired.filter((p) => p.id !== id);
@@ -1010,7 +1026,7 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
     case "remote_elsewhere":
       return mockRemote.elsewhere;
     case "remote_run_here":
-      return (args as { userIds: number[] }).userIds;
+      return { released: (args as { userIds: number[] }).userIds, spots: [] };
     case "remote_send":
       return { started: (args as { userIds: number[] }).userIds, still: [] };
     case "remote_targets":

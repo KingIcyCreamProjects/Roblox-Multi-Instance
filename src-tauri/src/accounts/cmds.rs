@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::commands::{
-    guard, keys, require_password, verr, with_vault, CmdResult, Gen, LOCKED, WAS_LOCKED,
+    blocking, guard, keys, require_password, verr, with_vault, CmdResult, Gen, LOCKED, WAS_LOCKED,
 };
 use crate::roblox::{api::users, Secret};
 use crate::vault::format::Mode;
@@ -27,16 +27,22 @@ pub(crate) fn emit_changed(app: &AppHandle) {
 
 /// Run `f` on the payload and save; on any error the payload is rolled back. `start` is the
 /// lock generation seen before slow work, so nothing lands in a vault re-opened since.
+/// Changes are stamped for account sync (`mirror::stamp`) before the save.
 pub(crate) fn mutate<T>(
     st: &AppState,
     start: Gen,
     f: impl FnOnce(&mut VaultPayload) -> CmdResult<T>,
 ) -> CmdResult<T> {
+    // read before the vault lock: no settings lock is taken under it here
+    let removals = super::mirror::on(st);
     let mut g = guard(&st.vault);
     start.check(&st.lock_gen)?; // before LOCKED: a lock since `start` reports WAS_LOCKED
     let v = g.as_mut().ok_or(LOCKED)?;
     let before = v.payload().clone();
-    let r = f(v.payload_mut()).and_then(|t| v.save().map(|_| t).map_err(verr));
+    let r = f(v.payload_mut()).and_then(|t| {
+        super::mirror::stamp(&before, v.payload_mut(), super::mirror::now_ms(), removals);
+        v.save().map(|_| t).map_err(verr)
+    });
     if r.is_err() {
         *v.payload_mut() = before;
     }
@@ -113,25 +119,27 @@ type Valid = (
     Option<Zeroizing<String>>,
 );
 
-fn apply_batch(
+async fn apply_batch(
     app: &AppHandle,
-    st: &AppState,
     start: Gen,
     mut out: Vec<AddResult>,
     valid: Vec<Valid>,
 ) -> CmdResult<Vec<AddResult>> {
     if !valid.is_empty() {
-        let added = mutate(st, start, |p| {
-            Ok(valid
-                .into_iter()
-                .map(|(line, who, c, pw)| AddResult {
-                    line,
-                    status: upsert(p, &who, c, pw).0,
-                    username: Some(who.username),
-                    message: None,
-                })
-                .collect::<Vec<_>>())
-        })?;
+        let added = blocking(app, move |st| {
+            mutate(st, start, |p| {
+                Ok(valid
+                    .into_iter()
+                    .map(|(line, who, c, pw)| AddResult {
+                        line,
+                        status: upsert(p, &who, c, pw).0,
+                        username: Some(who.username),
+                        message: None,
+                    })
+                    .collect::<Vec<_>>())
+            })
+        })
+        .await?;
         out.extend(added);
         emit_changed(app);
         super::sync::kick_headshots(app);
@@ -200,7 +208,7 @@ pub async fn accounts_add_cookies(
             Err(e) => out.push(AddResult::invalid(line, e.to_string())),
         }
     }
-    apply_batch(&app, &state, start, out, valid)
+    apply_batch(&app, start, out, valid).await
 }
 
 #[tauri::command]
@@ -255,7 +263,7 @@ pub async fn accounts_add_pending(
             )),
         }
     }
-    apply_batch(&app, &state, start, out, valid)
+    apply_batch(&app, start, out, valid).await
 }
 
 #[tauri::command]
@@ -265,10 +273,14 @@ pub async fn accounts_update(
     ids: Vec<String>,
     patch: Value,
 ) -> CmdResult<()> {
-    // all or nothing: one save, one event
-    mutate(&state, gen(&state), |p| {
-        ids.iter().try_for_each(|id| update(p, id, &patch))
-    })?;
+    // all or nothing: one save, one event; the save (fsync) off the async workers
+    let g = gen(&state);
+    blocking(&app, move |st| {
+        mutate(st, g, |p| {
+            ids.iter().try_for_each(|id| update(p, id, &patch))
+        })
+    })
+    .await?;
     emit_changed(&app);
     Ok(())
 }
@@ -286,7 +298,7 @@ pub async fn accounts_remove(
     ids: Vec<String>,
 ) -> CmdResult<UndoToken> {
     let g = gen(&state);
-    let gone = mutate(&state, g, |p| Ok(remove(p, &ids)))?;
+    let gone = blocking(&app, move |st| mutate(st, g, |p| Ok(remove(p, &ids)))).await?;
     let token = new_id();
     hold(&app, g, token.clone(), gone);
     emit_changed(&app);
@@ -347,10 +359,14 @@ pub async fn accounts_undo_remove(
         .remove(&undo_token)
         .ok_or("Undo window has passed.")?
         .1;
-    let r = mutate(&state, g, |p| {
-        restore(p, items.clone());
-        Ok(())
-    });
+    let it = items.clone();
+    let r = blocking(&app, move |st| {
+        mutate(st, g, |p| {
+            restore(p, it);
+            Ok(())
+        })
+    })
+    .await;
     if r.is_err() {
         hold(&app, g, undo_token, items); // undoable again, with a fresh timer
     }
@@ -366,7 +382,8 @@ pub async fn accounts_reorder(
     group: String,
     ids: Vec<String>,
 ) -> CmdResult<()> {
-    mutate(&state, gen(&state), |p| reorder(p, &group, &ids))?;
+    let g = gen(&state);
+    blocking(&app, move |st| mutate(st, g, |p| reorder(p, &group, &ids))).await?;
     emit_changed(&app);
     Ok(())
 }
@@ -377,7 +394,8 @@ pub async fn groups_reorder(
     state: State<'_, AppState>,
     groups: Vec<String>,
 ) -> CmdResult<()> {
-    mutate(&state, gen(&state), |p| set_groups(p, &groups))?;
+    let g = gen(&state);
+    blocking(&app, move |st| mutate(st, g, |p| set_groups(p, &groups))).await?;
     emit_changed(&app);
     Ok(())
 }
@@ -389,7 +407,11 @@ pub async fn group_rename(
     from: String,
     to: String,
 ) -> CmdResult<()> {
-    mutate(&state, gen(&state), |p| rename_group(p, &from, &to))?;
+    let g = gen(&state);
+    blocking(&app, move |st| {
+        mutate(st, g, |p| rename_group(p, &from, &to))
+    })
+    .await?;
     emit_changed(&app);
     Ok(())
 }
@@ -402,7 +424,11 @@ pub async fn group_target_set(
     group: String,
     target: Option<LaunchTarget>,
 ) -> CmdResult<()> {
-    mutate(&state, gen(&state), |p| set_group_target(p, &group, target))?;
+    let g = gen(&state);
+    blocking(&app, move |st| {
+        mutate(st, g, |p| set_group_target(p, &group, target))
+    })
+    .await?;
     emit_changed(&app);
     Ok(())
 }
@@ -495,6 +521,8 @@ pub async fn automation_token_copy(
     template: Option<String>,
 ) -> CmdResult<()> {
     let g = gen(&state);
+    // copied before anything loaded it this session: the saved token, not an empty one
+    crate::commands::token_ready(&app).await;
     let tok = Zeroizing::new(state.automation.token());
     let text = token_text(&tok, template.as_deref())?;
     copy_text(app, &state, g, &text, true)
@@ -929,5 +957,46 @@ mod tests {
             .payload()
             .accounts
             .is_empty());
+    }
+
+    #[test]
+    fn mutate_stamps_edits_and_removals_for_account_sync() {
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::test_state(
+            d.path(),
+            crate::roblox::RobloxClient::new(crate::roblox::BaseUrls::all("http://127.0.0.1:9")),
+        );
+        let who = Identity {
+            user_id: 3,
+            username: "u".into(),
+            display_name: "U".into(),
+        };
+        let c = || Some(Zeroizing::new(super::super::tests::cookie("m")));
+        let id = mutate(&st, gen(&st), |p| Ok(upsert(p, &who, c(), None).1)).unwrap();
+        let at = |f: fn(&Account) -> Option<i64>| {
+            guard(&st.vault)
+                .as_ref()
+                .unwrap()
+                .payload()
+                .accounts
+                .first()
+                .and_then(f)
+        };
+        assert!(at(|a| a.updated_at).is_some() && at(|a| a.cookie_at).is_some());
+        // sync off: a removal is not remembered
+        mutate(&st, gen(&st), |p| Ok(remove(p, std::slice::from_ref(&id)))).unwrap();
+        let removed = || {
+            guard(&st.vault)
+                .as_ref()
+                .unwrap()
+                .payload()
+                .sync_removed
+                .clone()
+        };
+        assert!(removed().is_empty());
+        st.settings.lock().unwrap()["remote"]["syncAccounts"] = json!(true);
+        let id = mutate(&st, gen(&st), |p| Ok(upsert(p, &who, c(), None).1)).unwrap();
+        mutate(&st, gen(&st), |p| Ok(remove(p, &[id]))).unwrap();
+        assert!(removed().contains_key(&3));
     }
 }

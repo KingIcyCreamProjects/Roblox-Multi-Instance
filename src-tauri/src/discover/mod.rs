@@ -713,7 +713,7 @@ pub async fn servers_reserve_join(
         mode: Mode::Specific,
         ..Default::default()
     };
-    launch_start(app.clone(), account_ids, bar, true).await
+    launch_start(app.clone(), account_ids, bar, true, None).await
 }
 
 // ---- games ----

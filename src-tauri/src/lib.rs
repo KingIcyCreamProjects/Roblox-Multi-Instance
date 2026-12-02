@@ -510,7 +510,7 @@ pub fn run() {
             let h = app.handle().clone();
             remote.set_hook(Arc::new(move || remote::on_change(&h)));
             remote.set_local(Arc::new(remote::handover::AppLocal(app.handle().clone())));
-            if remote.enabled() {
+            if remote.listens() {
                 let r = remote.clone();
                 tauri::async_runtime::spawn(async move { r.sync().await });
             }
@@ -521,6 +521,7 @@ pub fn run() {
                 loop {
                     tick.tick().await;
                     remote::viewer::push_running(&h).await;
+                    remote::viewer::push_accounts(&h).await;
                 }
             });
             shell::init(app.handle());

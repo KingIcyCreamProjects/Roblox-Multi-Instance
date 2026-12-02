@@ -435,8 +435,8 @@ pub fn cdn_url(s: &str) -> Option<reqwest::Url> {
     let u = reqwest::Url::parse(s).ok()?;
     // subdomains only: the CSP allows `https://*.rbxcdn.com` images, not the bare host
     let host = u.host_str().is_some_and(|h| h.ends_with(".rbxcdn.com"));
-    (u.scheme() == "https" && host && u.username().is_empty() && u.password().is_none())
-        .then_some(u)
+    let plain = u.username().is_empty() && u.password().is_none() && u.port().is_none();
+    (u.scheme() == "https" && host && plain).then_some(u)
 }
 
 /// Body bytes, `Decode(too_big)` past `cap`.

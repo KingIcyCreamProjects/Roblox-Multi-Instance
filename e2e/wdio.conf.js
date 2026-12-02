@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const drivers = path.join(here, ".drivers");
 const tauriDriver = path.join(os.homedir(), ".cargo", "bin", "tauri-driver.exe");
-const app = path.join(here, "..", "src-tauri", "target", "debug", "roblox-multi-instance.exe");
+// cargo builds into CARGO_TARGET_DIR when it is set (relative to src-tauri, where it runs)
+const target = path.resolve(here, "..", "src-tauri", process.env.CARGO_TARGET_DIR || "target");
+const app = path.join(target, "debug", "roblox-multi-instance.exe");
 
 // Isolated instance: own data dir (debug-only RMI_DATA_DIR: also skips single-instance and
 // window-state). Set once in the launcher; workers inherit it, and so do tauri-driver ->

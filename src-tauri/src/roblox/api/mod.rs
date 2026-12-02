@@ -286,7 +286,7 @@ mod tests {
             (u.name.as_str(), u.created.as_str()),
             ("bob", "2020-01-02T03:04:05.6Z")
         );
-        let (b, more) = account::blocked_ids(&c, &ck()).await.unwrap();
+        let (b, more) = account::blocked_ids(&c, &ck(), || true).await.unwrap();
         assert_eq!((b.as_slice(), more), (&[3, 4][..], false));
         assert!(
             account::page_ids(&json!({})).is_err(),

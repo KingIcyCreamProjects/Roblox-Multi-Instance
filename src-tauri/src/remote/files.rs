@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -25,6 +25,8 @@ const WINDOW: u64 = 4 * 1024 * 1024;
 const GOT_EVERY: u64 = 1024 * 1024;
 pub const MAX_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_XFERS: usize = 2;
+/// Folder listings read at once: more are refused (each holds a blocking thread).
+const MAX_LISTS: usize = 2;
 const MAX_ENTRIES: usize = 2000;
 /// UTF-8 bytes kept of an uploaded file's name (extension included). File systems cap a name
 /// at 255 bytes (Linux, macOS) or 255 UTF-16 units (Windows, never more than the UTF-8 bytes),
@@ -71,6 +73,8 @@ pub struct Files {
     /// Download header, chunks and end, in order.
     bulk: mpsc::Sender<Message>,
     downloads: Option<PathBuf>,
+    /// Listings being read now.
+    lists: Arc<AtomicUsize>,
 }
 
 fn file_msg(id: u32, v: Value) -> Message {
@@ -257,6 +261,7 @@ impl Files {
             out,
             bulk,
             downloads,
+            lists: Arc::default(),
         }
     }
 
@@ -288,10 +293,18 @@ impl Files {
             if op != "list" {
                 return false;
             }
+            // a slow or network folder holds its thread: a flood of asks must not pile up
+            if self.lists.fetch_add(1, SeqCst) >= MAX_LISTS {
+                self.lists.fetch_sub(1, SeqCst);
+                let busy = "Still reading another folder. Try again in a moment.";
+                self.say(ctl_msg(&json!({ "t": "fs", "path": path, "err": busy })));
+                return false;
+            }
             // `bulk`: a large listing gets the frame-class send time, not the control one
-            let bulk = self.bulk.clone();
+            let (bulk, lists) = (self.bulk.clone(), self.lists.clone());
             tokio::task::spawn_blocking(move || {
                 let _ = bulk.blocking_send(ctl_msg(&list(&path)));
+                lists.fetch_sub(1, SeqCst);
             });
             return true;
         }
@@ -610,7 +623,10 @@ fn upload(
     let (claim, path) = create_unique(&dir, name, false).map_err(kept)?;
     drop(claim);
     if let Err(e) = fs::rename(&part, &path) {
-        let _ = fs::remove_file(&path);
+        // only our empty claim: something written there meanwhile is someone else's file
+        if fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
+            let _ = fs::remove_file(&path);
+        }
         return Err(kept(io_err(&e)));
     }
     let final_name = file_name(&path);

@@ -510,6 +510,7 @@ function PlayOnce({
       <input
         id={id}
         autoFocus
+        data-pii
         list={`${id}-recents`}
         value={bar.destination}
         spellCheck={false}

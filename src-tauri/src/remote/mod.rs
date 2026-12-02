@@ -38,7 +38,7 @@ use futures_util::{SinkExt, StreamExt};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -64,6 +64,8 @@ const MAX_RUNNING: usize = 256;
 /// Run here gives the other computer this long to close the accounts (a queued hand-over
 /// waits for its next report, `PUSH_EVERY`).
 pub(crate) const HANDOVER_WAIT: Duration = Duration::from_secs(40);
+/// Longest wait for a paired computer's whole account list (its side gives up after 15 s).
+const SYNC_READ_WAIT: Duration = Duration::from_secs(30);
 const STORE_FILE: &str = "remote.json";
 const AUTH_WAIT: Duration = Duration::from_secs(10);
 const MAX_UNACKED: usize = 4;
@@ -310,6 +312,9 @@ struct Inner {
     launches: Mutex<HashMap<String, (Instant, Vec<u64>)>>,
     /// A waiting send's operation and `launched` answer, by paired id.
     acks: Mutex<HashMap<String, Ack>>,
+    /// Paired ids removed this session: a Run here / Run on waiting for one ends at once.
+    /// (A report gone stale is not that: a new one may still come.)
+    unpaired: Mutex<HashSet<String>>,
     /// Woken after every stored report (a queued hand-over checks it).
     tick: Notify,
 }
@@ -368,6 +373,18 @@ impl Inner {
         self.setting("enabled") == Some(Value::Bool(true)) && self.desk.os() != "linux"
     }
 
+    /// `/remote/syncAccounts`: account sync is on here (`accounts::mirror`).
+    fn sync_on(&self) -> bool {
+        self.setting("syncAccounts") == Some(Value::Bool(true))
+    }
+
+    /// The listener runs (and pairing, Run here and Run on work) for remote access or account
+    /// sync. Screen sessions still need remote access itself (`on`).
+    fn listens(&self) -> bool {
+        (self.setting("enabled") == Some(Value::Bool(true)) || self.sync_on())
+            && self.desk.os() != "linux"
+    }
+
     /// `/remote/files`: off unless switched on.
     fn files_on(&self) -> bool {
         self.setting("files") == Some(Value::Bool(true))
@@ -413,6 +430,11 @@ impl Inner {
 
     /// The store's bytes and their place in line. Under the `store` lock: that is the order
     /// the changes happened in.
+    /// `id` (a paired entry's short hash) was not removed this session.
+    fn paired(&self, id: &str) -> bool {
+        !lock(&self.unpaired).contains(id)
+    }
+
     fn snap(&self, st: &Store) -> Snap {
         let n = self.seq.fetch_add(1, SeqCst) + 1;
         (n, serde_json::to_vec_pretty(st).map_err(|e| e.to_string()))
@@ -591,6 +613,7 @@ impl Remote {
                 carried: Mutex::default(),
                 launches: Mutex::default(),
                 acks: Mutex::default(),
+                unpaired: Mutex::default(),
                 tick: Notify::new(),
             }),
             running: tokio::sync::Mutex::new(None),
@@ -604,6 +627,11 @@ impl Remote {
 
     pub fn enabled(&self) -> bool {
         self.c.on()
+    }
+
+    /// Remote access or account sync is on: the listener should run.
+    pub fn listens(&self) -> bool {
+        self.c.listens()
     }
 
     /// `/remote/port` (the viewer assumes peers use the same one).
@@ -789,6 +817,10 @@ impl Remote {
                 let n = self.c.tick.notified();
                 tokio::pin!(n);
                 n.as_mut().enable();
+                // removed (Settings, Remove) while waiting: it will never report again
+                if !self.c.paired(&id) {
+                    return None;
+                }
                 {
                     // the order the `running` route takes them in
                     let w = lock(&self.c.wants);
@@ -803,7 +835,7 @@ impl Remote {
                         let g: Vec<u64> =
                             ids.iter().filter(|i| !r.ids.contains(i)).copied().collect();
                         if r.at > t && !g.is_empty() {
-                            return g;
+                            return Some(g);
                         }
                     }
                 }
@@ -821,7 +853,11 @@ impl Remote {
                 }
             }
         }
-        r.map_err(|_| format!("{name} did not answer. Is RMI open there?"))
+        match r {
+            Ok(Some(g)) => Ok(g),
+            Ok(None) => Err(format!("{name} is no longer paired.")),
+            Err(_) => Err(format!("{name} did not answer. Is RMI open there?")),
+        }
     }
 
     /// Paired computers that take sent accounts, from both directions, within `PEER_TTL`;
@@ -1021,7 +1057,11 @@ impl Remote {
                 n.as_mut().enable();
                 let got = lock(&self.c.acks).get(&id).and_then(|s| s.launched.clone());
                 if let Some(v) = got {
-                    return v;
+                    return Some(v);
+                }
+                // removed (Settings, Remove) while waiting: it will never report again
+                if !self.c.paired(&id) {
+                    return None;
                 }
                 n.await;
             }
@@ -1030,7 +1070,11 @@ impl Remote {
         // the slot last: a next send is refused until it goes, so this never removes its launch
         lock(&self.c.launches).remove(&id);
         lock(&self.c.acks).remove(&id);
-        r.map_err(|_| format!("{name} did not answer. Is RMI open there?"))
+        match r {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => Err(format!("{name} is no longer paired.")),
+            Err(_) => Err(format!("{name} did not answer. Is RMI open there?")),
+        }
     }
 
     pub fn live(&self) -> Option<Live> {
@@ -1061,10 +1105,11 @@ impl Remote {
         }
     }
 
-    /// A new one-time pairing code (replaces any earlier one). Remote access must be on.
+    /// A new one-time pairing code (replaces any earlier one). Remote access or account sync
+    /// must be on.
     pub fn new_code(&self) -> Result<PairCode, String> {
-        if !self.c.on() {
-            return Err("Turn on remote access and save first.".into());
+        if !self.c.listens() {
+            return Err("Turn on remote access or account sync and save first.".into());
         }
         let mut b = [0u8; CODE_LEN];
         getrandom::fill(&mut b).map_err(|e| e.to_string())?;
@@ -1085,14 +1130,16 @@ impl Remote {
         })
     }
 
-    /// Forget a paired device; its live session ends.
-    pub async fn unpair(&self, id: &str) {
+    /// Forget a paired device; its live session ends. Err when the change could not be saved:
+    /// the device is cut off now, but a restart would let it back in.
+    pub async fn unpair(&self, id: &str) -> Result<(), String> {
         let snap = {
             let mut st = lock(&self.c.store);
             st.paired.retain(|p| p.hash[..12] != *id);
             self.c.snap(&st)
         };
         // what it reported and anything still asked of it: gone at once, not after PEER_TTL
+        lock(&self.c.unpaired).insert(id.to_owned());
         lock(&self.c.peers).remove(id);
         lock(&self.c.wants).remove(id);
         lock(&self.c.carried).remove(id);
@@ -1102,7 +1149,9 @@ impl Remote {
             self.c.kick("removed");
         }
         self.c.changed();
-        let _ = save(&self.c, snap).await; // logged
+        save(&self.c, snap).await.map_err(|e| {
+            format!("Removed until RMI restarts: the change could not be saved ({e}).")
+        })
     }
 
     /// This computer forgot its token for `ip`: what that computer answered goes too.
@@ -1130,18 +1179,21 @@ impl Remote {
         }
     }
 
-    /// Match the settings: listen on the Tailscale IPv4 while enabled (retrying until
-    /// Tailscale is up), rebind on a port change, stop and end any session when off.
+    /// Match the settings: listen on the Tailscale IPv4 while remote access or account sync is
+    /// on (retrying until Tailscale is up), rebind on a port change, stop when both are off.
+    /// Remote access off ends any session, even while sync keeps the listener.
     pub async fn sync(&self) {
-        let (on, port) = (self.c.on(), self.c.port());
-        if !on {
+        let (wanted, port) = (self.c.listens(), self.c.port());
+        if !self.c.on() {
             self.c.kick("off");
+        }
+        if !wanted {
             *lock(&self.c.code) = None;
         }
         let mut run = self.running.lock().await;
         if run
             .as_ref()
-            .is_some_and(|r| on && r.port == port && !r.task.is_finished())
+            .is_some_and(|r| wanted && r.port == port && !r.task.is_finished())
         {
             return;
         }
@@ -1152,7 +1204,7 @@ impl Remote {
             log::info!("remote access stopped");
             self.c.changed();
         }
-        if on {
+        if wanted {
             let (stop, rx) = oneshot::channel();
             let task = tokio::spawn(listen(self.c.clone(), port, rx));
             *run = Some(Running { port, stop, task });
@@ -1266,6 +1318,8 @@ fn router(c: Ctx) -> Router {
         .route("/v1/remote/running", post(running))
         .route("/v1/remote/handover", post(handover))
         .route("/v1/remote/launch", post(launch))
+        // a whole account list: reads its own body, up to mirror::MAX_BYTES, after the token
+        .route("/v1/remote/accounts", post(accounts))
         .route("/v1/remote/ws", get(ws))
         .fallback(|| async { ApiError::not_found("No such endpoint") })
         .layer(DefaultBodyLimit::max(MAX_TEXT))
@@ -1300,7 +1354,9 @@ async fn host_guard(State(c): State<Ctx>, req: Request, next: Next) -> Response 
 /// Unauthenticated discovery: only enough to show "RMI is here" in the Devices list.
 async fn hello(State(c): State<Ctx>) -> Response {
     let busy = lock(&c.live).is_some();
-    Json(json!({ "app": "rmi", "proto": 1, "name": c.name(), "busy": busy })).into_response()
+    // `screen`: false while it listens only for account sync (Connect would be refused)
+    let v = json!({ "app": "rmi", "proto": 1, "name": c.name(), "busy": busy, "screen": c.on() });
+    Json(v).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1321,16 +1377,27 @@ struct RunningBody {
 }
 
 /// The paired device's (name, id) calling with its Bearer token from the IP it paired from,
-/// while remote access is on. Same check as a session.
+/// while remote access or account sync is on (running reports, Run here, Run on).
 fn paired_caller(c: &Inner, headers: &HeaderMap, from: SocketAddr) -> ApiResult<(String, String)> {
-    let token = headers
+    c.who(bearer(headers), &from.ip().to_string())
+        .filter(|_| c.listens())
+        .ok_or_else(|| ApiError::new(403, "forbidden", "Not paired with this device."))
+}
+
+/// `paired_caller` for account sync: gated by this computer's own sync switch instead of
+/// remote access.
+fn sync_caller(c: &Inner, headers: &HeaderMap, from: SocketAddr) -> ApiResult<(String, String)> {
+    c.who(bearer(headers), &from.ip().to_string())
+        .filter(|_| c.listens() && c.sync_on())
+        .ok_or_else(|| ApiError::new(403, "forbidden", "Not paired, or account sync is off."))
+}
+
+fn bearer(headers: &HeaderMap) -> &str {
+    headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    c.who(token, &from.ip().to_string())
-        .filter(|_| c.on())
-        .ok_or_else(|| ApiError::new(403, "forbidden", "Not paired with this device."))
+        .unwrap_or_default()
 }
 
 /// Runs `f` on the app's `Local` off the async threads; `None` while none is set.
@@ -1370,7 +1437,8 @@ async fn running(
         match lock(&c.acks).get_mut(&id) {
             Some(s) if Some(s.op) == b.launched_op => s.launched = Some(l),
             _ if !l.is_empty() => {
-                log::info!("remote: a launch answer for a send no longer waiting: {l:?}")
+                let n = l.len();
+                log::info!("remote: a launch answer for a send no longer waiting ({n} accounts)")
             }
             _ => {}
         }
@@ -1481,6 +1549,59 @@ async fn launch(
 }
 
 #[derive(Deserialize)]
+struct AccountsBody {
+    /// Absent: only the digest is asked for.
+    set: Option<crate::accounts::mirror::Wire>,
+}
+
+#[derive(Serialize)]
+struct AccountsAnswer {
+    digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    set: Option<crate::accounts::mirror::Wire>,
+}
+
+/// Account sync from a paired computer (`accounts::mirror`), while sync is on here: `{}` is
+/// answered with this computer's digest; `{set}` is merged here and answered with this
+/// computer's set afterwards, so both end up the same.
+async fn accounts(
+    State(c): State<Ctx>,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Result<Response, ApiError> {
+    let (name, _) = sync_caller(&c, req.headers(), from)?;
+    // the body only once the caller is known: a stranger never gets MAX_BYTES read
+    let bad = || ApiError::new(400, "bad_request", "Bad request");
+    let max = crate::accounts::mirror::MAX_BYTES;
+    // a paired computer that stalls mid-list must not hold a connection slot for long
+    let read = axum::body::to_bytes(req.into_body(), max);
+    let raw = tokio::time::timeout(SYNC_READ_WAIT, read)
+        .await
+        .map_err(|_| ApiError::new(408, "timeout", "The account list took too long."))?
+        .map_err(|_| bad())?;
+    let b: AccountsBody = serde_json::from_slice(&raw).map_err(|_| bad())?;
+    drop(raw);
+    if b.set.as_ref().is_some_and(|w| !w.fits()) {
+        return Err(ApiError::new(400, "bad_request", "Too many accounts"));
+    }
+    let a = on_local(&c, move |l| match b.set {
+        None => l
+            .accounts_digest()
+            .map(|digest| AccountsAnswer { digest, set: None }),
+        Some(w) => l
+            .accounts_merge(&w, &name)
+            .map(|(set, digest)| AccountsAnswer {
+                digest,
+                set: Some(set),
+            }),
+    })
+    .await
+    .ok_or_else(|| ApiError::new(503, "unavailable", "RMI is still starting."))?
+    .ok_or_else(|| ApiError::new(409, "locked", "RMI is locked on this computer."))?;
+    Ok(Json(a).into_response())
+}
+
+#[derive(Deserialize)]
 struct PairBody {
     code: String,
     name: String,
@@ -1491,7 +1612,7 @@ async fn pair(
     ConnectInfo(from): ConnectInfo<SocketAddr>,
     b: Result<Json<PairBody>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    if !c.on() {
+    if !c.listens() {
         return Err(ApiError::new(
             403,
             "off",
@@ -1507,7 +1628,8 @@ async fn pair(
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "Device".into());
     let ip = from.ip().to_string();
-    let (gone, before, snap) = {
+    let new_hash = hash(&token);
+    let (gone, removed, snap) = {
         let mut st = lock(&c.store);
         let before = st.paired.clone();
         // pairing again from the same device replaces its old entry (that token is dead);
@@ -1521,18 +1643,30 @@ async fn pair(
         st.paired.retain(|p| p.ip != ip && !p.ip.is_empty());
         let evicted =
             (st.paired.len() >= MAX_PAIRED).then(|| st.paired.remove(0).hash[..12].to_owned());
+        let removed: Vec<Paired> = before
+            .into_iter()
+            .filter(|p| !st.paired.iter().any(|q| q.hash == p.hash))
+            .collect();
         st.paired.push(Paired {
-            hash: hash(&token),
+            hash: new_hash.clone(),
             name,
             paired_at: now_iso(),
             ip,
         });
         let snap = c.snap(&st);
-        ((same, evicted), before, snap)
+        ((same, evicted), removed, snap)
     };
     // written off the store lock (fsync): reports and sessions do not wait for the disk
     if save(&c, snap).await.is_err() {
-        lock(&c.store).paired = before;
+        // undo only this pairing: a device removed while the disk was busy stays removed
+        let mut st = lock(&c.store);
+        st.paired.retain(|p| p.hash != new_hash);
+        let back: Vec<Paired> = removed
+            .into_iter()
+            .filter(|p| !st.paired.iter().any(|q| q.hash == p.hash))
+            .collect();
+        st.paired.splice(0..0, back);
+        drop(st);
         return Err(ApiError::new(
             500,
             "save_failed",
@@ -2956,14 +3090,18 @@ pub fn remote_status(state: tauri::State<'_, AppState>) -> RemoteStatus {
 
 #[tauri::command]
 pub fn remote_pair_code(state: tauri::State<'_, AppState>) -> Result<PairCode, String> {
+    // a code lets a device in: only from behind the vault
+    if crate::commands::guard(&state.vault).is_none() {
+        return Err(crate::commands::LOCKED.into());
+    }
     state.remote.new_code()
 }
 
 /// Async: it can open or close the indicator window, which deadlocks in a sync command on
 /// Windows.
 #[tauri::command]
-pub async fn remote_unpair(app: tauri::AppHandle, id: String) {
-    app.state::<AppState>().remote.unpair(&id).await;
+pub async fn remote_unpair(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    app.state::<AppState>().remote.unpair(&id).await
 }
 
 #[tauri::command]

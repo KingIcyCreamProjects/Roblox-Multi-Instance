@@ -27,6 +27,8 @@ pub struct Peer {
     pub paired: bool,
     /// Someone is connected to it right now.
     pub busy: bool,
+    /// Its screen can be connected to: false when it listens only for account sync.
+    pub screen: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,6 +88,7 @@ pub fn parse_peers(json: &str) -> (bool, Vec<Peer>) {
                 rmi: None,
                 paired: false,
                 busy: false,
+                screen: false,
             })
         })
         .collect();
@@ -94,9 +97,9 @@ pub fn parse_peers(json: &str) -> (bool, Vec<Peer>) {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct Key {
-    token: String,
-    name: String,
+pub(super) struct Key {
+    pub(super) token: String,
+    pub(super) name: String,
 }
 
 type Keys = BTreeMap<String, Key>;
@@ -253,10 +256,16 @@ pub async fn push_running(app: &tauri::AppHandle) {
         if keys.is_empty() {
             return Ok(None);
         }
-        Ok(report_body(st).map(|b| (keys, b, st.remote.port())))
+        let Some((me, keys)) = tailnet(keys) else {
+            return Ok(None);
+        };
+        Ok(report_body(st).map(|b| (keys, b, st.remote.port(), me)))
     })
     .await;
-    let (Ok(Some((keys, body, port))), Ok(c)) = (found, client()) else {
+    let Ok(Some((keys, body, port, me))) = found else {
+        return;
+    };
+    let Ok(c) = client_from(Some(me)) else {
         return;
     };
     // All at once: computers that are off must not delay the report to the ones that are on.
@@ -311,6 +320,144 @@ pub async fn push_running(app: &tauri::AppHandle) {
         }
     });
     futures_util::future::join_all(sends).await;
+}
+
+/// After the last account swap with each computer (by its IP): this computer's digest and
+/// that one's. A round where neither changed since would swap the same lists again for
+/// nothing (one that cannot settle, such as an account a friend added on one side, would
+/// otherwise repeat every round), so it is skipped.
+static SWAPPED: std::sync::Mutex<BTreeMap<String, (String, String)>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+fn swapped() -> std::sync::MutexGuard<'static, BTreeMap<String, (String, String)>> {
+    SWAPPED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A whole list may take a while on a slow link; the digest check uses `PROBE`.
+const SWAP_WAIT: Duration = Duration::from_secs(15);
+
+#[derive(Deserialize)]
+pub(super) struct SyncAnswer {
+    pub(super) digest: String,
+    #[serde(default)]
+    pub(super) set: Option<crate::accounts::mirror::Wire>,
+}
+
+#[derive(Serialize)]
+struct SyncBody<'a> {
+    set: &'a crate::accounts::mirror::Wire,
+}
+
+/// `POST /v1/remote/accounts` to `ip`; its answer, `None` on any failure (sync off or locked
+/// there, an older RMI, unreachable, an answer over `MAX_BYTES`).
+pub(super) async fn sync_post(
+    c: &reqwest::Client,
+    ip: &str,
+    port: u16,
+    k: &Key,
+    body: Vec<u8>,
+    wait: Duration,
+) -> Option<SyncAnswer> {
+    let mut r = c
+        .post(format!("http://{ip}:{port}/v1/remote/accounts"))
+        .timeout(wait)
+        .bearer_auth(&k.token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let max = crate::accounts::mirror::MAX_BYTES;
+    let mut b = zeroize::Zeroizing::new(Vec::new());
+    while let Some(chunk) = r.chunk().await.ok()? {
+        if b.len() + chunk.len() > max {
+            return None;
+        }
+        b.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&b).ok()
+}
+
+/// One account sync round with `ip`: compare digests, and when they differ send this
+/// computer's list, merge the answer (that computer's list after merging ours) here.
+async fn sync_with(
+    app: &tauri::AppHandle,
+    c: &reqwest::Client,
+    ip: &str,
+    port: u16,
+    k: &Key,
+    mine: &str,
+) -> Option<()> {
+    let theirs = sync_post(c, ip, port, k, b"{}".to_vec(), PROBE)
+        .await?
+        .digest;
+    let same = (mine.to_owned(), theirs.clone());
+    if theirs == mine || swapped().get(ip) == Some(&same) {
+        return Some(());
+    }
+    // the lock generation before the list leaves: a lock meanwhile drops the answer
+    let (body, start) = blocking(app, |st| {
+        let start = crate::commands::Gen::now(&st.lock_gen);
+        Ok(crate::accounts::mirror::local_export(st).map(|w| {
+            (
+                crate::vault::json_wiped(&SyncBody { set: &w }, false),
+                start,
+            )
+        }))
+    })
+    .await
+    .ok()??;
+    if body.len() > crate::accounts::mirror::MAX_BYTES {
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::warn!("account sync: this computer's list is over 8 MB and is not sent");
+        }
+        return None;
+    }
+    // ponytail: reqwest keeps its own copy of the body; ours is wiped
+    let a = sync_post(c, ip, port, k, body.to_vec(), SWAP_WAIT).await?;
+    let w = a.set.filter(crate::accounts::mirror::Wire::fits)?;
+    let (h, from) = (app.clone(), k.name.clone());
+    let (_, after) = tauri::async_runtime::spawn_blocking(move || {
+        crate::accounts::mirror::merge_into(&h, &w, &from, start)
+    })
+    .await
+    .ok()??;
+    swapped().insert(ip.to_owned(), (after, a.digest));
+    Some(())
+}
+
+/// Account sync (`accounts::mirror`, docs/remote-access.md) with every computer this one is
+/// paired with. Only while sync is on here and the vault is unlocked; the other computer
+/// answers only while sync is on there too.
+pub async fn push_accounts(app: &tauri::AppHandle) {
+    let found = blocking(app, |st| {
+        // digest first (settings and vault locks): off or locked never asks the secret store
+        let Some(d) = crate::accounts::mirror::local_digest(st) else {
+            return Ok(None);
+        };
+        let keys = cached_keys(st);
+        if keys.is_empty() {
+            return Ok(None);
+        }
+        // cookies leave only through the Tailscale tunnel, to a peer Tailscale lists
+        Ok(tailnet(keys).map(|(me, keys)| (keys, d, st.remote.port(), me)))
+    })
+    .await;
+    let Ok(Some((keys, mine, port, me))) = found else {
+        return;
+    };
+    let Ok(c) = client_from(Some(me)) else {
+        return;
+    };
+    let rounds = keys
+        .iter()
+        .map(|(ip, k)| sync_with(app, &c, ip, port, k, &mine));
+    futures_util::future::join_all(rounds).await;
 }
 
 /// Run here, direct: asks `ip` (this one holds its token) to close `ids`; the ids it let go.
@@ -395,16 +542,71 @@ fn peer_ip(ip: &str) -> Result<Ipv4Addr, String> {
         .ok_or_else(|| "That is not a Tailscale address.".into())
 }
 
+/// No redirects: an answer that points elsewhere must never get a body sent on (an account
+/// list carries cookies).
 fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(PROBE)
-        .no_proxy()
-        .build()
-        .map_err(|e| e.to_string())
+    client_from(None)
 }
 
-/// The name a peer's RMI answers `hello` with, and whether it is in a session, if it does.
-async fn hello(c: &reqwest::Client, ip: &str, port: u16) -> Option<(String, bool)> {
+/// `client`, its connections leaving from `me` (this computer's Tailscale address) when given.
+fn client_from(me: Option<Ipv4Addr>) -> Result<reqwest::Client, String> {
+    let mut b = reqwest::Client::builder()
+        .timeout(PROBE)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(ip) = me {
+        b = b.local_address(std::net::IpAddr::V4(ip));
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+/// `tailscale status --json`, asked at most every 5 s (both 15 s pushes use it). Blocking.
+fn status_cached() -> Option<String> {
+    type Cache = Option<(std::time::Instant, Option<String>)>;
+    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(None);
+    let mut c = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, j)) = c
+        .as_ref()
+        .filter(|(at, _)| at.elapsed() < Duration::from_secs(5))
+    {
+        return j.clone();
+    }
+    let j = crate::friend::tailscale::status_json();
+    *c = Some((std::time::Instant::now(), j.clone()));
+    j
+}
+
+/// This computer's Tailscale IPv4 and the paired computers Tailscale lists as peers right now.
+/// Reports and account lists go only through the tunnel to a computer Tailscale vouches for:
+/// with Tailscale off or logged out nothing is sent (a 100.x address would otherwise be tried
+/// over whatever network the computer is on). Blocking.
+fn tailnet(keys: Keys) -> Option<(Ipv4Addr, Keys)> {
+    let j = status_cached()?;
+    let me = crate::friend::tailscale::self_ipv4(&j).filter(|i| bind_ok(*i))?;
+    let (running, peers) = parse_peers(&j);
+    if !running {
+        return None;
+    }
+    let listed: std::collections::HashSet<String> = peers.into_iter().map(|p| p.ip).collect();
+    let keys: Keys = keys
+        .into_iter()
+        .filter(|(ip, _)| listed.contains(ip))
+        .collect();
+    (!keys.is_empty()).then_some((me, keys))
+}
+
+/// What a peer's RMI answers `hello` with, if it does.
+struct Hello {
+    name: String,
+    /// In a session.
+    busy: bool,
+    /// Its screen can be connected to (an older RMI does not say: it only listened for that).
+    screen: bool,
+}
+
+async fn hello(c: &reqwest::Client, ip: &str, port: u16) -> Option<Hello> {
     let v: Value = c
         .get(format!("http://{ip}:{port}/v1/remote/hello"))
         .send()
@@ -413,11 +615,10 @@ async fn hello(c: &reqwest::Client, ip: &str, port: u16) -> Option<(String, bool
         .json()
         .await
         .ok()?;
-    (v["app"] == "rmi" && v["proto"] == 1).then(|| {
-        (
-            clean_name(v["name"].as_str().unwrap_or("RMI")),
-            v["busy"] == true,
-        )
+    (v["app"] == "rmi" && v["proto"] == 1).then(|| Hello {
+        name: clean_name(v["name"].as_str().unwrap_or("RMI")),
+        busy: v["busy"] == true,
+        screen: v["screen"] != false,
     })
 }
 
@@ -433,6 +634,7 @@ fn add_gone(peers: &mut Vec<Peer>, keys: &Keys) {
                 rmi: None,
                 paired: true,
                 busy: false,
+                screen: false,
             });
         }
     }
@@ -468,9 +670,10 @@ pub async fn remote_peers(app: tauri::AppHandle) -> Result<Peers, String> {
         set.spawn(async move { (i, hello(&c, &ip, port).await) });
     }
     while let Some(Ok((i, h))) = set.join_next().await {
-        if let Some((name, busy)) = h {
-            peers[i].rmi = Some(name);
-            peers[i].busy = busy;
+        if let Some(h) = h {
+            peers[i].rmi = Some(h.name);
+            peers[i].busy = h.busy;
+            peers[i].screen = h.screen;
         }
     }
     for p in &mut peers {

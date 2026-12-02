@@ -569,6 +569,7 @@ mod tests {
     /// PPS), deltas, an IDR on request. Each on its own, so the fallbacks (another GPU, the
     /// software MFT) are known to work too. Prints each one's SPS (reordering).
     #[test]
+    #[ignore = "opens the real video encoders"]
     fn every_mft_encodes() {
         let img = |n: u32| {
             RgbaImage::from_fn(640, 360, |x, y| {

@@ -519,6 +519,11 @@ impl Vault {
         write_atomic(&self.path, &self.sealed(), Backup::Throttled)
     }
 
+    /// `save`, with a backup of the current file first whatever the age of the newest one.
+    pub fn save_backed(&self) -> Result<()> {
+        write_atomic(&self.path, &self.sealed(), Backup::Try)
+    }
+
     /// Save `p` as the payload (a backup of the current file is required first); the
     /// in-memory payload is swapped only once the file is written.
     pub fn replace_payload(&mut self, mut p: VaultPayload) -> Result<()> {
@@ -534,12 +539,18 @@ impl Vault {
     /// Swap in a backup's payload, keeping the current header (password, mode). The backup
     /// must decrypt with the current DK.
     pub fn restore_from(&mut self, backup: &Path) -> Result<()> {
+        let p = self.backup_payload(backup)?;
+        self.replace_payload(p)
+    }
+
+    /// A backup's payload (it must decrypt with the current DK), for `replace_payload`.
+    pub fn backup_payload(&self, backup: &Path) -> Result<VaultPayload> {
         let b =
             Vault::open_with_dk(backup, self.dk.clone(), self.os.clone()).map_err(|e| match e {
                 VaultError::Corrupt => VaultError::Refused(RESTORE_KEY),
                 e => e,
             })?;
-        self.replace_payload(b.payload.clone())
+        Ok(b.payload.clone())
     }
 
     /// Install a header from `keys.rewrap()` and save. Refuses if the vault changed since

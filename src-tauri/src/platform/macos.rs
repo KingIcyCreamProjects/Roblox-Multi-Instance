@@ -470,9 +470,15 @@ pub mod ax {
         }
     }
 
-    fn app(pid: i32) -> CFType {
-        // SAFETY: returns a new (+1) element; never null.
-        unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) }
+    /// A +1 reference from a Create call; `None` for null (wrapping null panics).
+    fn owned(r: CFTypeRef) -> Option<CFType> {
+        // SAFETY: an owned reference from a Create call, checked non-null.
+        (!r.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(r) })
+    }
+
+    fn app(pid: i32) -> Option<CFType> {
+        // SAFETY: returns a new (+1) element, or null.
+        owned(unsafe { AXUIElementCreateApplication(pid) })
     }
 
     /// RMI may use Accessibility. `prompt`: let macOS show its "allow" dialog once.
@@ -486,7 +492,7 @@ pub mod ax {
 
     /// Standard windows of `pid`, front to back.
     pub fn windows(pid: u32) -> Vec<Win> {
-        let Some(list) = get(&app(pid as i32), "AXWindows") else {
+        let Some(list) = app(pid as i32).and_then(|a| get(&a, "AXWindows")) else {
             return vec![];
         };
         // SAFETY: AXWindows is a CFArray of AXUIElements.
@@ -532,12 +538,15 @@ pub mod ax {
             w: cw.into(),
             h: ch.into(),
         };
-        // SAFETY: AXValueCreate copies the struct; +1 result.
+        // SAFETY: AXValueCreate copies the struct; +1 result, or null.
         let (pv, zv) = unsafe {
             (
-                CFType::wrap_under_create_rule(AXValueCreate(POINT, (&raw const p).cast())),
-                CFType::wrap_under_create_rule(AXValueCreate(SIZE, (&raw const z).cast())),
+                owned(AXValueCreate(POINT, (&raw const p).cast())),
+                owned(AXValueCreate(SIZE, (&raw const z).cast())),
             )
+        };
+        let (Some(pv), Some(zv)) = (pv, zv) else {
+            return false;
         };
         // Size, move, size again: a window resized near a screen edge can be pushed back.
         let a = set(&w.0, "AXSize", &zv);
@@ -563,8 +572,8 @@ pub mod ax {
 
     /// Pid of the frontmost app.
     pub fn frontmost_pid() -> Option<u32> {
-        // SAFETY: new (+1) system-wide element.
-        let sys = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateSystemWide()) };
+        // SAFETY: new (+1) system-wide element, or null.
+        let sys = owned(unsafe { AXUIElementCreateSystemWide() })?;
         let a = get(&sys, "AXFocusedApplication")?;
         let mut pid = 0;
         // SAFETY: a is an AXUIElement.
@@ -573,11 +582,8 @@ pub mod ax {
 
     /// Make `pid`'s app frontmost again.
     pub fn activate(pid: u32) -> bool {
-        set(
-            &app(pid as i32),
-            "AXFrontmost",
-            &CFBoolean::true_value().as_CFType(),
-        )
+        app(pid as i32)
+            .is_some_and(|a| set(&a, "AXFrontmost", &CFBoolean::true_value().as_CFType()))
     }
 }
 

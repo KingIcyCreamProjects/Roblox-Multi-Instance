@@ -399,6 +399,7 @@ const en = {
   "menu.saveDest": "Save Play bar destination to account",
   "menu.saveDestDone": "Saved the Play bar destination",
   "menu.saveDestBad": "Only a place id, game link or private server link can be saved",
+  "menu.openFailed": "Could not open the link in your browser",
   "menu.clearDest": "Clear saved destination",
   "menu.openProfile": "Open profile in browser",
   "menu.openSite": "Open roblox.com as this account",
@@ -934,7 +935,12 @@ const en = {
     "Paired computers can browse files here, download them, and send files to your Downloads folder.",
   "set.remote.audio": "Allow sound",
   "set.remote.audio.d": "Paired computers can hear what this computer plays. Windows only for now.",
-  "rs.off": "Remote access is off.",
+  "set.remote.syncAccounts": "Sync accounts with paired computers",
+  "set.remote.syncAccounts.d":
+    "Accounts, logins, edits and removals stay the same on your paired computers. Switch it on on each one. Passwords stay on this computer.",
+  "set.remote.syncAccounts.warn":
+    "Paired computers get your accounts' logins. Only pair computers you own. Pair under Remote access on Windows or macOS, and under Devices on the other computer.",
+  "rs.off": "Remote access and account sync are off.",
   "rs.loading": "Checking remote access…",
   "rs.listening": "On as {name}, at {addr} on your Tailscale network.",
   "rs.waiting":
@@ -947,7 +953,7 @@ const en = {
     "Show a code here, then type it on the other computer under Devices > Pair. It works once and expires in 5 minutes.",
   "rs.showCode": "Show pairing code",
   "rs.newCode": "New code",
-  "rs.saveFirst": "Switch on remote access and save first.",
+  "rs.saveFirst": "Switch on remote access or account sync and save first.",
   "rs.code": "Pairing code",
   "rs.expires": "Expires in {m}:{s}",
   "rs.paired": "Paired computers",
@@ -985,9 +991,10 @@ const en = {
   "dev.empty.d":
     "Install RMI on your other computer, sign in to the same Tailscale, then switch on Remote access there.",
   "dev.offline": "Offline",
-  "dev.noRmi": "Online · Remote access is off or RMI is not running",
+  "dev.noRmi": "Online · Remote access and account sync are off, or RMI is not running",
   "dev.cantHost": "Online · Can't be controlled from RMI",
   "dev.paired": "Online · Paired",
+  "dev.pairedSync": "Online · Paired · Account sync only, no screen",
   "dev.inUse": "Online · Paired · In use",
   "dev.unpaired": "Online · Ready to pair",
   "dev.pair": "Pair",
@@ -1007,7 +1014,8 @@ const en = {
     "On that computer, open Settings > Remote access and choose Show pairing code. Type the code here.",
   "dev.code": "Pairing code",
   "dev.codePlaceholder": "ABCD 2345",
-  "dev.hint": "Missing a computer? Switch on Remote access in its Settings, then Refresh.",
+  "dev.hint":
+    "Missing a computer? Switch on Remote access or account sync in its Settings, then Refresh.",
   "dev.sessionTitle": "Remote session with {name}",
   "dev.viewerMissing":
     "The remote viewer is missing from this build of RMI. Update RMI and try again.",
@@ -1200,6 +1208,7 @@ const en = {
     "Your settings file could not be read, so it is untouched. Changes last until you quit.",
   "settings.unavailable": "Not available yet.",
   "settings.winOnly": "Not available on Linux.",
+  "settings.needPasst": "Install passt to run several accounts at once on Linux.",
   "settings.notMac": "Not available on macOS.",
   "settings.managedBy": "Managed by {name}.",
   "settings.chooseFile": "Choose file",

@@ -305,6 +305,9 @@ struct Ctx {
     bad_hosts: Arc<Mutex<HashSet<String>>>,
     /// X-Forwarded-For presence logged this session.
     xff_logged: Arc<AtomicBool>,
+    /// Held by a login across its password check and token read, and by "New password"
+    /// across both writes: the old password never walks away with the new token.
+    rotate: Arc<Mutex<()>>,
     backend: Arc<dyn Backend>,
     /// The pending friend add (Quick Log In), if any.
     add: Arc<Mutex<Option<Pending>>>,
@@ -470,6 +473,7 @@ impl Friend {
                 port: Arc::default(),
                 bad_hosts: Arc::default(),
                 xff_logged: Arc::default(),
+                rotate: Arc::default(),
                 backend,
                 add: Arc::default(),
                 add_gen: Arc::default(),
@@ -590,9 +594,16 @@ impl Friend {
                     .all(|(file, cell, valid)| load_or_save(&root.join(file), cell, valid, &**os))
             });
         self.ready.store(*done, Ordering::SeqCst);
-        write_secret(&self.ctx.token, new_token());
-        self.ctx.drop_add(); // the signed-out friend's code must not add anything
-        write_secret(&self.ctx.password, random_password());
+        {
+            let _r = self
+                .ctx
+                .rotate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            write_secret(&self.ctx.token, new_token());
+            self.ctx.drop_add(); // the signed-out friend's code must not add anything
+            write_secret(&self.ctx.password, random_password());
+        }
         // The friend's two only: the owner's are not replaced here, so their files stay.
         for (file, cell, _) in self.secrets().into_iter().take(2) {
             let path = root.join(file);
@@ -968,10 +979,12 @@ async fn login(
             "Too many tries. Wait a minute.",
         ));
     }
+    let rotate = c.rotate.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(owner) = c.login_role(&b.username, &b.password) {
         let t = if owner { &c.owner_token } else { &c.token };
         return Ok(Json(json!({ "token": read_secret(t) })).into_response());
     }
+    drop(rotate);
     fails.push_back(now);
     log::warn!("friend: failed login");
     Err(ApiError::new(

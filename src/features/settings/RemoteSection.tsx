@@ -66,9 +66,12 @@ export function RemoteExtras() {
     queryKey: ["caps"],
     queryFn: () => call("platform_capabilities"),
   });
+  // account sync (Accounts section) keeps the listener and pairing up too
   const draftOn = useDraft((d) => d.edits["remote.enabled"]) as boolean | undefined;
-  const on = draftOn ?? s?.remote.enabled ?? false;
-  const saved = !!s?.remote.enabled;
+  const draftSync = useDraft((d) => d.edits["remote.syncAccounts"]) as boolean | undefined;
+  const on =
+    (draftOn ?? s?.remote.enabled ?? false) || (draftSync ?? s?.remote.syncAccounts ?? false);
+  const saved = !!s?.remote.enabled || !!s?.remote.syncAccounts;
   const [code, setCode] = useState<{ code: string; until: number } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [err, setErr] = useState<string | null>(null);

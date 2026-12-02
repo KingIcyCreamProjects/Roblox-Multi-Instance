@@ -144,7 +144,12 @@ fn sober_dirs() -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.path());
+        .map(|e| e.path())
+        // `.<tracker>.tmp`: a profile still being copied (see `profile`)
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        });
     dirs::home_dir()
         .into_iter()
         .chain(accounts)
@@ -171,9 +176,13 @@ fn profile(tracker: &str) -> Result<PathBuf> {
     if home.is_dir() {
         return Ok(home);
     }
+    // copied next to it, then renamed: a copy cut short (quit, full disk) never passes for a
+    // finished profile on the next launch
+    let tmp = root.join(format!(".{tracker}.tmp"));
+    let _ = std::fs::remove_dir_all(&tmp);
     let app = Path::new(".var/app").join(SOBER);
     let seed = sober_dirs().into_iter().find(|p| p.join("data").is_dir());
-    let dest = home.join(&app);
+    let dest = tmp.join(&app);
     std::fs::create_dir_all(dest.parent().expect("has a parent"))?;
     if let Some(seed) = seed {
         let ok = Command::new("cp")
@@ -183,9 +192,12 @@ fn profile(tracker: &str) -> Result<PathBuf> {
             .status()
             .is_ok_and(|s| s.success());
         if !ok {
+            // half a profile can break Sober: none at all only shows its welcome screen
+            let _ = std::fs::remove_dir_all(&dest);
             log::warn!("Sober profile not copied; Sober will show its welcome screen");
         }
     }
+    std::fs::rename(&tmp, &home)?;
     Ok(home)
 }
 

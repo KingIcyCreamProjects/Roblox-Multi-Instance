@@ -36,6 +36,8 @@ export type Item = {
   onBlur?: boolean;
   /** text holds account or login names: blurred in privacy mode */
   pii?: boolean;
+  /** hosting remote access only: hidden where this OS cannot host (Linux) */
+  host?: boolean;
 };
 
 export type SectionId =
@@ -123,6 +125,8 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
       n("session.validateIntervalMin", 5, 1440),
       b("images.enabled"),
       b("ui.showUsernames"),
+      // here, not under Remote access: Linux (no hosting) syncs too
+      b("remote.syncAccounts", { warn: "set.remote.syncAccounts.warn" }),
     ],
   },
   { id: "vault", items: [n("vault.autoLockMin", 0, 1440), b("vault.lockOnSleep")] },
@@ -182,11 +186,12 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
   {
     id: "remote",
     items: [
-      b("remote.enabled", { warn: "set.remote.enabled.warn" }),
-      { ...port("remote.port"), dep: ["remote.enabled"] },
-      { path: "remote.deviceName", kind: "text", dep: ["remote.enabled"] },
-      b("remote.files", { dep: ["remote.enabled"] }),
-      b("remote.audio", { cap: "audio", dep: ["remote.enabled"] }),
+      b("remote.enabled", { warn: "set.remote.enabled.warn", host: true }),
+      // used by account sync and by viewing another computer too: never dimmed
+      port("remote.port"),
+      { path: "remote.deviceName", kind: "text" },
+      b("remote.files", { dep: ["remote.enabled"], host: true }),
+      b("remote.audio", { cap: "audio", dep: ["remote.enabled"], host: true }),
     ],
   },
   {

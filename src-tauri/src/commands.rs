@@ -707,6 +707,9 @@ pub async fn client_settings_set(app: tauri::AppHandle, path: Option<String>) ->
 
 /// A client settings file: JSON object, at most 1 MB.
 pub(crate) fn read_client_settings(p: &std::path::Path) -> CmdResult<Value> {
+    if !plain_path(p) {
+        return Err("Choose a file on a drive or a shared folder.".into());
+    }
     let len = std::fs::metadata(p)
         .map_err(|e| format!("Couldn't read that file: {e}"))?
         .len();
@@ -846,6 +849,10 @@ pub async fn automation_token(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> CmdResult<String> {
+    // secrets show only behind the vault: never while it is locked
+    if guard(&state.vault).is_none() {
+        return Err(LOCKED.into());
+    }
     // Only once Automation is on: the token file is made at first enable (spec 5.3).
     if state.automation.ctx.flag("/automation/enabled") {
         token_ready(&app).await;
@@ -881,7 +888,7 @@ pub(crate) fn ensure_token(st: &AppState) -> Option<&'static str> {
 /// `ensure_token` off the async workers, toasting a replacement.
 /// A loaded saved token replaces the in-memory one: refresh `["autoToken"]` then (only on a
 /// change, so the `automation_token` refetch this triggers does not loop).
-async fn token_ready(app: &tauri::AppHandle) {
+pub(crate) async fn token_ready(app: &tauri::AppHandle) {
     let h = app.clone();
     let before = app.state::<AppState>().automation.token();
     let key = tauri::async_runtime::spawn_blocking(move || ensure_token(&h.state::<AppState>()))
@@ -966,13 +973,23 @@ pub async fn friend_link(state: State<'_, AppState>) -> CmdResult<String> {
 /// Secret: the friend password, for the owner to view or copy.
 #[tauri::command]
 pub async fn friend_password(app: tauri::AppHandle) -> CmdResult<String> {
+    unlocked(&app)?;
     friend_token(&app).await;
     app.state::<AppState>().friend.password()
+}
+
+/// Secrets show only behind the vault: `LOCKED` while it is locked.
+fn unlocked(app: &tauri::AppHandle) -> CmdResult<()> {
+    match guard(&app.state::<AppState>().vault).is_some() {
+        true => Ok(()),
+        false => Err(LOCKED.into()),
+    }
 }
 
 /// Secret: the owner login's password, for the owner to view or copy.
 #[tauri::command]
 pub async fn friend_owner_password(app: tauri::AppHandle) -> CmdResult<String> {
+    unlocked(&app)?;
     friend_token(&app).await;
     app.state::<AppState>().friend.owner_password()
 }
@@ -1065,8 +1082,18 @@ pub fn automation_send(state: State<'_, AppState>, account: String, text: String
     state.automation.ctx.hub.send_message(&account, &text)
 }
 
+/// No `\\?\` verbatim path (`GLOBALROOT`, `UNC`, even `\\?\C:\`) and no `\\.\` device path:
+/// they can reach a device or the network unseen, or skip path normalisation. Drive paths
+/// and a plain `\\host\share` pass.
+pub(crate) fn plain_path(p: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    !matches!(p.components().next(), Some(Component::Prefix(x))
+        if matches!(x.kind(), Prefix::Verbatim(_) | Prefix::VerbatimUNC(..)
+            | Prefix::VerbatimDisk(_) | Prefix::DeviceNS(_)))
+}
+
 /// Suggested file name: anything outside `[A-Za-z0-9_.-]` becomes `_`.
-fn safe_name(s: &str) -> String {
+pub(crate) fn safe_name(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
@@ -1196,6 +1223,8 @@ struct Ctx<'a> {
     cache: PathBuf,
     backups: PathBuf,
     root: PathBuf,
+    /// Account sync is on: a restore or import also remembers the accounts it drops.
+    sync: bool,
 }
 
 impl Ctx<'_> {
@@ -1208,7 +1237,21 @@ impl Ctx<'_> {
             cache: state.paths.dk_cache(),
             backups: state.paths.backups.clone(),
             root: state.paths.root.clone(),
+            sync: crate::accounts::mirror::on(state),
         }
+    }
+
+    /// `p`, about to replace the open vault's payload, stamped like a local edit: on paired
+    /// computers with account sync the restored or imported version wins, instead of the
+    /// next sync round undoing it.
+    fn stamped(
+        &self,
+        v: &Vault,
+        mut p: crate::vault::model::VaultPayload,
+    ) -> crate::vault::model::VaultPayload {
+        let now = crate::accounts::mirror::now_ms();
+        crate::accounts::mirror::stamp(v.payload(), &mut p, now, self.sync);
+        p
     }
 
     fn touch(&self) {
@@ -1298,7 +1341,7 @@ fn export_dest(root: &Path, path: &str) -> CmdResult<PathBuf> {
     let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else {
         return Err("Choose a full file path.".into());
     };
-    if !p.is_absolute() {
+    if !p.is_absolute() || !plain_path(p) {
         return Err("Choose a full file path.".into());
     }
     let dir = dir
@@ -1651,7 +1694,10 @@ fn restore_impl(
         return Err("Unknown backup.".into());
     }
     if guard(c.slot).is_some() {
-        with_vault(c.slot, |v| v.restore_from(&src).map_err(verr))?;
+        with_vault(c.slot, |v| {
+            let p = v.backup_payload(&src).map_err(verr)?;
+            v.replace_payload(c.stamped(v, p)).map_err(verr)
+        })?;
         c.touch();
         return Ok(());
     }
@@ -1820,7 +1866,10 @@ const IMPORT_MAX: u64 = 64 << 20;
 fn import_impl(c: &Ctx, os: Arc<dyn OsWrap>, path: &str, password: Option<&str>) -> CmdResult<()> {
     let start = c.gen_now();
     keys(c.slot)?; // fail fast when locked
-                   // Byte cap before the whole-file read (a huge pick would abort on allocation).
+    if !plain_path(Path::new(path)) {
+        return Err("Choose a file on a drive or a shared folder.".into());
+    }
+    // Byte cap before the whole-file read (a huge pick would abort on allocation).
     let len = std::fs::metadata(path).map_err(|e| verr(e.into()))?.len();
     if len > IMPORT_MAX {
         return Err("That file is too large to be a vault.".into());
@@ -1828,7 +1877,8 @@ fn import_impl(c: &Ctx, os: Arc<dyn OsWrap>, path: &str, password: Option<&str>)
     let src = Vault::open(Path::new(path), password, os).map_err(verr)?;
     with_vault(c.slot, |v| {
         start.check(c.gen)?; // locked (and maybe reopened) while reading the source
-        v.replace_payload(src.payload().clone()).map_err(verr)
+        v.replace_payload(c.stamped(v, src.payload().clone()))
+            .map_err(verr)
     })?;
     c.touch();
     Ok(())
@@ -2037,6 +2087,7 @@ mod tests {
                 cache: self.root.join("dk.cache"),
                 backups: self.root.join("backups"),
                 root: self.root.clone(),
+                sync: true,
             }
         }
         fn path(&self) -> PathBuf {
@@ -2294,6 +2345,15 @@ mod tests {
         let inside = t.root.join("x.json");
         assert!(export_dest(&t.root, inside.to_str().unwrap()).is_err());
         assert!(export_dest(&t.root, "relative.json").is_err());
+        if cfg!(windows) {
+            for bad in [
+                r"\\?\C:\x.json",
+                r"\\.\PhysicalDrive0\x.json",
+                r"\\?\UNC\h\s\x.json",
+            ] {
+                assert!(export_dest(&t.root, bad).is_err(), "{bad}");
+            }
+        }
         let out = tempfile::tempdir().unwrap();
         let ok = out.path().join("x.json");
         assert!(export_dest(&t.root, ok.to_str().unwrap()).is_ok());

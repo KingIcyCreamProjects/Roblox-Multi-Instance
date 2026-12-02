@@ -488,11 +488,32 @@ test("Show usernames saves at once, never drafted", async () => {
 
 test("on Linux a Windows-only control is disabled and says why", async () => {
   const user = userEvent.setup();
+  Object.assign(mockCaps, { os: "linux", multiInstance: false, cookieLock: false });
+  setup();
+  await tab(user, "roblox");
+  expect(await screen.findByRole("switch", { name: t("set.multi.cookieLock") })).toBeDisabled();
+  expect(screen.getAllByText(t("settings.winOnly")).length).toBeGreaterThan(0);
+});
+
+test("Linux shows the remote device name (sync and viewing use it), not the hosting switches", async () => {
+  const user = userEvent.setup();
+  Object.assign(mockCaps, { os: "linux" });
+  setup();
+  await tab(user, "remote");
+  expect(
+    await screen.findByRole("textbox", { name: t("set.remote.deviceName") }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("switch", { name: t("set.remote.enabled") })).not.toBeInTheDocument();
+  expect(screen.queryByRole("switch", { name: t("set.remote.files") })).not.toBeInTheDocument();
+});
+
+test("on Linux without passt, several clients at once says to install it", async () => {
+  const user = userEvent.setup();
   Object.assign(mockCaps, { os: "linux", multiInstance: false });
   setup();
   await tab(user, "roblox");
   expect(await screen.findByRole("switch", { name: t("set.multi.enabled") })).toBeDisabled();
-  expect(screen.getAllByText(t("settings.winOnly")).length).toBeGreaterThan(0);
+  expect(screen.getByText(t("settings.needPasst"))).toBeInTheDocument();
 });
 
 test("on macOS a Windows-only control says it is not on macOS, not 'not available yet'", async () => {

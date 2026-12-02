@@ -507,6 +507,8 @@ pub async fn launch_one<H: Host>(
             .collect()
     })
     .await?;
+    // again right before the open: the scan above may have taken a while
+    start.check(&st.lock_gen)?;
     st.automation.own_begin(&closing);
     let opened = blocking(h, move |st| st.platform.open_uri(&uri)).await;
     st.automation
@@ -597,16 +599,20 @@ pub struct BatchId {
     batch_id: String,
 }
 
+/// `each`: account id -> its own bar, over both the bar and its saved target (Run here lands
+/// each account in the server it played in on the other computer).
 #[tauri::command]
 pub async fn launch_start(
     app: AppHandle,
     account_ids: Vec<String>,
     bar: Bar,
     use_bar_for_all: bool,
+    each: Option<HashMap<String, Bar>>,
 ) -> CmdResult<BatchId> {
     // Clearing a friend pause saves the vault: off the async worker.
     tauri::async_runtime::spawn_blocking(move || {
-        start_batch(&app, account_ids, bar, use_bar_for_all, true)
+        let each = each.unwrap_or_default();
+        start_batch_each(&app, account_ids, bar, use_bar_for_all, true, each)
     })
     .await
     .map_err(|e| format!("internal error: {e}"))?
@@ -686,10 +692,29 @@ pub const HANDED_OVER: &str =
 /// friend Disconnect landing after its own pause check is never undone.
 pub fn start_batch<H: Host>(
     h: &H,
+    account_ids: Vec<String>,
+    bar: Bar,
+    use_bar_for_all: bool,
+    clear_pause: bool,
+) -> CmdResult<String> {
+    start_batch_each(
+        h,
+        account_ids,
+        bar,
+        use_bar_for_all,
+        clear_pause,
+        HashMap::new(),
+    )
+}
+
+/// `start_batch`, where an account in `each` launches into its own bar instead.
+pub fn start_batch_each<H: Host>(
+    h: &H,
     mut account_ids: Vec<String>,
     bar: Bar,
     use_bar_for_all: bool,
     clear_pause: bool,
+    each: HashMap<String, Bar>,
 ) -> CmdResult<String> {
     let mut seen = HashSet::new();
     account_ids.retain(|i| seen.insert(i.clone()));
@@ -780,15 +805,11 @@ pub fn start_batch<H: Host>(
             token.run_until_cancelled(tokio::time::sleep_until(t)).await;
         }
         let emit_p = |p: Progress| emit(&a, PROGRESS, p);
-        let (ar, br, barr, tr) = (&a, &b, &bar, &token);
-        let d = run_batch(
-            &b,
-            account_ids,
-            delay,
-            &token,
-            &emit_p,
-            move |id| async move { launch_one(ar, tr, br, &id, barr, use_bar_for_all).await },
-        )
+        let (ar, br, barr, tr, er) = (&a, &b, &bar, &token, &each);
+        let d = run_batch(&b, account_ids, delay, &token, &emit_p, move |id| {
+            let (bar, all) = er.get(&id).map_or((barr, use_bar_for_all), |b| (b, true));
+            async move { launch_one(ar, tr, br, &id, bar, all).await }
+        })
         .await;
         if let Some(t) = turn.as_deref_mut().filter(|_| d.launched > 0) {
             *t = Some(tokio::time::Instant::now() + delay);

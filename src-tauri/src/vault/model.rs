@@ -19,8 +19,22 @@ pub struct VaultPayload {
     /// Saved launch target per group name.
     #[serde(rename = "groupTargets", deserialize_with = "de_group_targets")]
     pub group_targets: BTreeMap<String, LaunchTarget>,
+    /// Account sync: Roblox user ids removed here or on a paired computer, and when (unix ms),
+    /// so a removal spreads instead of the account coming back from the other side.
+    #[serde(rename = "syncRemoved", deserialize_with = "de_or_default")]
+    pub sync_removed: BTreeMap<u64, i64>,
+    /// Account sync: when the group order or the group targets last changed (unix ms).
+    #[serde(rename = "syncGroupsAt", deserialize_with = "de_or_default")]
+    pub sync_groups_at: Option<i64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+fn de_or_default<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(
+    d: D,
+) -> Result<T, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(T::deserialize(&v).unwrap_or_default())
 }
 
 // Lenient loaders: a malformed field resets to its default (logged), never "damaged".

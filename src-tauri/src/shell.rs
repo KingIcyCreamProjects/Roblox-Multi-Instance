@@ -347,8 +347,9 @@ fn read_autostart(app: &AppHandle) {
     let Ok(on) = app.autolaunch().is_enabled() else {
         return;
     };
-    if on && app.state::<AppState>().portable {
-        // rewrite the entry: one made before `--portable` was passed lacks it
+    if on {
+        // rewrite the entry: one made before `--portable` was passed lacks it, and one made
+        // before the app moved (another folder, a renamed portable copy) points at nothing
         if let Err(e) = app.autolaunch().enable() {
             log::warn!("start on login entry not refreshed: {e}");
         }

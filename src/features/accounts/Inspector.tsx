@@ -153,6 +153,7 @@ function DestEditor({
           <Link2 size={15} strokeWidth={1.75} aria-hidden className="shrink-0 text-text-2" />
           <input
             id={id}
+            data-pii
             value={text}
             spellCheck={false}
             placeholder={t("dest.placeholder")}

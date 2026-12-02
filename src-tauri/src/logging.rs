@@ -31,11 +31,14 @@ const MASK: &str = "[REDACTED]";
 
 /// Add a runtime secret (e.g. the local API token) that must never reach a log line.
 pub fn register_secret(s: &str) {
-    if !s.is_empty() {
-        SECRETS
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(s.to_owned());
+    if s.is_empty() {
+        return;
+    }
+    // the same token is registered on every read of the saved device keys: once is enough,
+    // or the list (walked for every log line) grows for the life of the app
+    let mut all = SECRETS.write().unwrap_or_else(PoisonError::into_inner);
+    if !all.iter().any(|x| x == s) {
+        all.push(s.to_owned());
     }
 }
 

@@ -66,9 +66,10 @@ export function useBatchStates() {
 
 export const SETTLE_MS = 1200;
 
-/** Batches whose done was seen: a late launch_status reply must not bring them back.
- * ponytail: grows by one short id per batch for the app's life; prune if that ever matters. */
+/** Batches whose done was seen: a late launch_status reply must not bring them back. The
+ * newest `ENDED_MAX` only (an auto-relaunch farm starts batches for days). */
 const ended = new Set<string>();
+const ENDED_MAX = 200;
 
 type S = LaunchStore;
 
@@ -252,6 +253,8 @@ export function useLaunchEvents() {
       void qc.invalidateQueries({ queryKey: ["recents"] });
       // accounts refetch comes from accounts://changed (launch_one), which waits for saves in flight
       ended.add(d.batchId);
+      // the oldest goes past ENDED_MAX: its late reply came long ago
+      if (ended.size > ENDED_MAX) ended.delete(ended.values().next().value as string);
       useLaunch.setState((s) => {
         const next = { ...s, dones: { ...s.dones, [d.batchId]: d } };
         return { ...next, ...prune(next) };

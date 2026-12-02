@@ -212,6 +212,9 @@ extern "C" fn on_frame(
 unsafe fn annex_b(sb: CFTypeRef) -> Option<Vec<u8>> {
     unsafe {
         let bb = CMSampleBufferGetDataBuffer(sb);
+        if bb.is_null() {
+            return None;
+        }
         let len = CMBlockBufferGetDataLength(bb);
         let mut avcc = vec![0u8; len];
         if CMBlockBufferCopyDataBytes(bb, 0, len, avcc.as_mut_ptr().cast()) != 0 {
@@ -227,6 +230,10 @@ unsafe fn annex_b(sb: CFTypeRef) -> Option<Vec<u8>> {
             let nal = avcc.get(i + 4..i + 4 + n)?;
             if !params && nal.first().is_some_and(|b| b & 0x1f == 5) {
                 params = true;
+                // no format description: no parameter sets to put first, the frame is useless
+                if desc.is_null() {
+                    return None;
+                }
                 // an IDR: the parameter sets live in the format description
                 let mut k = 0;
                 loop {
@@ -236,6 +243,9 @@ unsafe fn annex_b(sb: CFTypeRef) -> Option<Vec<u8>> {
                     ) != 0
                     {
                         break;
+                    }
+                    if p.is_null() {
+                        return None;
                     }
                     out.extend([0, 0, 0, 1]);
                     out.extend(std::slice::from_raw_parts(p, sz));
@@ -406,11 +416,19 @@ impl Enc {
                 return Err("CVPixelBufferCreate failed".into());
             }
             let pb = Cf(pb);
-            CVPixelBufferLockBaseAddress(pb.0, 0);
+            if CVPixelBufferLockBaseAddress(pb.0, 0) != 0 {
+                return Err("CVPixelBufferLockBaseAddress failed".into());
+            }
             let (base, stride) = (
                 CVPixelBufferGetBaseAddress(pb.0),
                 CVPixelBufferGetBytesPerRow(pb.0),
             );
+            // rows are written at `base + y * stride`: a buffer that is not what was asked
+            // for is never written into
+            if base.is_null() || stride < w as usize * 4 {
+                CVPixelBufferUnlockBaseAddress(pb.0, 0);
+                return Err("CVPixelBuffer has no usable memory".into());
+            }
             for (y, row) in img.as_raw().chunks_exact(w as usize * 4).enumerate() {
                 let dst = std::slice::from_raw_parts_mut(base.add(y * stride), row.len());
                 for (d, s) in dst

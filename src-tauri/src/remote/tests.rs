@@ -260,6 +260,10 @@ struct FakeLocal {
     cannot_launch: AtomicBool,
     /// Every hold (ids, on), in order.
     held: Mutex<Vec<(Vec<u64>, bool)>>,
+    /// Account sync digest (`None`: locked or sync off).
+    sync_digest: Mutex<Option<String>>,
+    /// Every merged set: (accounts in it, who sent it).
+    merged: Mutex<Vec<(usize, String)>>,
 }
 
 impl handover::Local for FakeLocal {
@@ -287,6 +291,18 @@ impl handover::Local for FakeLocal {
     }
     fn unhold(&self, held: &[handover::Held]) {
         lock(&self.held).push((held.iter().map(|h| h.0).collect(), false));
+    }
+    fn accounts_digest(&self) -> Option<String> {
+        lock(&self.sync_digest).clone()
+    }
+    fn accounts_merge(
+        &self,
+        w: &crate::accounts::mirror::Wire,
+        from: &str,
+    ) -> Option<(crate::accounts::mirror::Wire, String)> {
+        let d = lock(&self.sync_digest).clone()?;
+        lock(&self.merged).push((w.accounts.len(), from.to_owned()));
+        Some((crate::accounts::mirror::Wire::default(), d))
     }
 }
 
@@ -1767,7 +1783,7 @@ async fn hello_and_pairing_over_http() {
         .unwrap();
     assert_eq!(
         v,
-        json!({"app": "rmi", "proto": 1, "name": "Test PC", "busy": false})
+        json!({"app": "rmi", "proto": 1, "name": "Test PC", "busy": false, "screen": true})
     );
 
     let (st, v) = pair_with(&addr, "AAAA2222").await;
@@ -1799,7 +1815,7 @@ async fn hello_and_pairing_over_http() {
     lock(&r.c.peers).insert(id.clone(), rep);
     lock(&r.c.wants).insert(id.clone(), (Instant::now(), vec![9]));
     lock(&r.c.launches).insert(id.clone(), (Instant::now(), vec![9]));
-    r.unpair(&id).await;
+    r.unpair(&id).await.unwrap();
     assert!(r.c.who(&token2, "127.0.0.1").is_none());
     assert!(r.elsewhere().is_empty() && r.targets().is_empty());
     assert!(lock(&r.c.wants).is_empty() && lock(&r.c.launches).is_empty());
@@ -1819,7 +1835,10 @@ async fn unreadable_store_file_is_never_saved_over() {
         Arc::new(Fake::default()),
     );
     assert!(r.c.unread);
-    r.unpair("nobody").await;
+    assert!(
+        r.unpair("nobody").await.is_err(),
+        "a restart would bring it back"
+    );
     let snap = r.c.snap(&lock(&r.c.store));
     assert!(r.c.write(snap).is_err());
     assert!(file.join("keep").exists());
@@ -2299,6 +2318,154 @@ async fn off_and_stop_end_sessions() {
     assert_eq!(next_ctl(&mut ws).await["code"], "off");
     let (st, v) = pair_with(&addr, "AAAA2222").await;
     assert_eq!((st, v["error"]["code"].as_str()), (403, Some("off")));
+}
+
+// ---- account sync -------------------------------------------------------------------------
+
+fn set_sync(r: &Remote, remote: bool, sync: bool) {
+    let mut s = lock(&r.c.settings);
+    s["remote"]["enabled"] = json!(remote);
+    s["remote"]["syncAccounts"] = json!(sync);
+}
+
+#[tokio::test]
+async fn sync_alone_listens_pairs_and_moves_accounts_but_never_opens_the_screen() {
+    let (_d, r, _f) = setup(false);
+    assert!(!r.listens());
+    assert!(r.new_code().is_err(), "both off: no code");
+    set_sync(&r, false, true);
+    assert!(r.listens() && !r.enabled());
+    let l = with_local(&r, Some(vec![]));
+    let (addr, _stop) = serve_local(&r).await;
+    let token = paired_token(&r, &addr).await;
+    // the screen stays remote access only
+    let mut ws = open(&addr, &auth(&token)).await;
+    assert_eq!(
+        next_ctl(&mut ws).await,
+        json!({"t": "state", "state": "off", "canInput": false})
+    );
+    // running reports, Run here and Run on work with sync alone
+    let body = json!({"name": "Mac", "userIds": [7]});
+    assert_eq!(
+        post_json(&addr, "running", &token, body.clone()).await.0,
+        200
+    );
+    let ids = json!({"userIds": [7]});
+    assert_eq!(
+        post_json(&addr, "handover", &token, ids.clone()).await.0,
+        200
+    );
+    assert_eq!(*lock(&l.released), [vec![7]]);
+    assert_eq!(post_json(&addr, "launch", &token, ids.clone()).await.0, 200);
+    // both off: refused
+    set_sync(&r, false, false);
+    assert_eq!(post_json(&addr, "running", &token, body).await.0, 403);
+    assert_eq!(post_json(&addr, "launch", &token, ids).await.0, 403);
+}
+
+#[tokio::test]
+async fn accounts_route_needs_a_pairing_and_sync_on_here() {
+    let (_d, r, _f) = setup(true);
+    let l = with_local(&r, None);
+    *lock(&l.sync_digest) = Some("d1".into());
+    let (addr, _stop) = serve_local(&r).await;
+    let token = paired_token(&r, &addr).await;
+    // sync off here: remote access alone does not hand out accounts
+    assert_eq!(post_json(&addr, "accounts", &token, json!({})).await.0, 403);
+    set_sync(&r, true, true);
+    assert_eq!(
+        post_json(&addr, "accounts", &new_token(), json!({}))
+            .await
+            .0,
+        403,
+        "a token nobody paired with"
+    );
+    let no_token = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/remote/accounts"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_token.status().as_u16(), 403);
+    let (st, v) = post_json(&addr, "accounts", &token, json!({})).await;
+    assert_eq!((st, v), (200, json!({"digest": "d1"})));
+    // locked here: says so, merges nothing
+    *lock(&l.sync_digest) = None;
+    let (st, v) = post_json(&addr, "accounts", &token, json!({"set": {}})).await;
+    assert_eq!((st, v["error"]["code"].as_str()), (409, Some("locked")));
+    assert!(lock(&l.merged).is_empty());
+}
+
+#[tokio::test]
+async fn accounts_route_takes_a_whole_list_within_the_caps() {
+    let (_d, r, _f) = setup(false);
+    set_sync(&r, false, true);
+    let l = with_local(&r, None);
+    *lock(&l.sync_digest) = Some("d2".into());
+    let (addr, _stop) = serve_local(&r).await;
+    let token = paired_token(&r, &addr).await;
+    // far over the router's small-request limit, under the route's own
+    let one =
+        |u: u64| json!({"userId": u, "username": "n", "note": "x".repeat(4000), "cookie": "c"});
+    let set = json!({"set": {"accounts": (1..=50).map(one).collect::<Vec<_>>()}});
+    let (st, v) = post_json(&addr, "accounts", &token, set).await;
+    assert_eq!((st, v["digest"].as_str()), (200, Some("d2")));
+    assert!(v["set"].is_object(), "answered with this computer's list");
+    assert_eq!(*lock(&l.merged), [(50, "Laptop".to_owned())]);
+    let many = (1..=crate::accounts::mirror::MAX_ACCOUNTS as u64 + 1)
+        .map(|u| json!({"userId": u, "cookie": "c"}))
+        .collect::<Vec<_>>();
+    let (st, _) = post_json(
+        &addr,
+        "accounts",
+        &token,
+        json!({"set": {"accounts": many}}),
+    )
+    .await;
+    assert_eq!(st, 400);
+    assert_eq!(lock(&l.merged).len(), 1, "too many: nothing merged");
+}
+
+#[tokio::test]
+async fn viewer_swaps_with_a_host_and_gets_nothing_when_refused() {
+    let (_d, r, _f) = setup(false);
+    set_sync(&r, false, true);
+    let l = with_local(&r, None);
+    *lock(&l.sync_digest) = Some("host".into());
+    let (addr, _stop) = serve_local(&r).await;
+    let (ip, port) = addr.rsplit_once(':').unwrap();
+    let port: u16 = port.parse().unwrap();
+    let key = viewer::Key {
+        token: paired_token(&r, &addr).await,
+        name: "Test PC".into(),
+    };
+    let c = reqwest::Client::new();
+    let wait = Duration::from_secs(5);
+    let a = viewer::sync_post(&c, ip, port, &key, b"{}".to_vec(), wait).await;
+    assert_eq!(
+        a.map(|a| (a.digest, a.set.is_none())),
+        Some(("host".into(), true))
+    );
+    let set = br#"{"set":{"accounts":[{"userId":1,"cookie":"c"}]}}"#.to_vec();
+    let a = viewer::sync_post(&c, ip, port, &key, set.clone(), wait).await;
+    assert!(
+        a.is_some_and(|a| a.set.is_some()),
+        "the host's list comes back"
+    );
+    assert_eq!(*lock(&l.merged), [(1, "Laptop".to_owned())]);
+    // sync switched off there, or a token it does not know: no answer, nothing merged
+    set_sync(&r, false, false);
+    assert!(viewer::sync_post(&c, ip, port, &key, set, wait)
+        .await
+        .is_none());
+    set_sync(&r, false, true);
+    let stranger = viewer::Key {
+        token: new_token(),
+        name: "x".into(),
+    };
+    let none = viewer::sync_post(&c, ip, port, &stranger, b"{}".to_vec(), wait).await;
+    assert!(none.is_none());
+    assert_eq!(lock(&l.merged).len(), 1);
 }
 
 // ---- files and sound ----------------------------------------------------------------------
@@ -3020,6 +3187,7 @@ async fn next_h264(ws: &mut Ws, ms: u64) -> Option<Vec<u8>> {
 /// hardware encoder may hand a frame over one call late).
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
+#[ignore = "opens the real video encoders"]
 fn h264_frames_start_with_an_idr_carrying_sps_pps() {
     // a 16x16 block moves over grey: small changes, so deltas
     let img = |n: u32| {
@@ -3072,6 +3240,7 @@ fn h264_frames_start_with_an_idr_carrying_sps_pps() {
 /// and when none is left `frame` says so (the caller streams JPEG).
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
+#[ignore = "opens the real video encoders"]
 fn failing_encoders_are_skipped_then_jpeg() {
     let img = image::RgbaImage::from_pixel(640, 360, image::Rgba([9, 9, 9, 255]));
     let mut st = h264::State::failing();

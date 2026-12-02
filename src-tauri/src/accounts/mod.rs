@@ -1,7 +1,9 @@
 //! Accounts (spec §6.1): typed model stored in the vault payload, pure payload operations.
-//! IPC lives in `cmds`, the sign-in webview in `signin`, background loops in `sync`.
+//! IPC lives in `cmds`, the sign-in webview in `signin`, background loops in `sync`, account
+//! sync between paired computers in `mirror`.
 
 pub mod cmds;
+pub mod mirror;
 pub mod signin;
 pub mod sync;
 
@@ -16,7 +18,7 @@ use zeroize::Zeroizing;
 pub const DEFAULT_GROUP: &str = "Unsorted";
 const ALIAS_MAX: usize = 50;
 const NOTE_MAX: usize = 5000;
-const EXTRA_MAX_BYTES: usize = 64 << 10;
+pub(crate) const EXTRA_MAX_BYTES: usize = 64 << 10;
 const GROUP_MAX: usize = 64;
 const GROUPS_MAX: usize = 200;
 
@@ -121,6 +123,11 @@ pub struct Account {
     /// Backend only: the friend signed it in from the friend remote (Quick Log In).
     pub friend_added: bool,
     pub extra: BTreeMap<String, String>,
+    /// Account sync: when a synced field last changed, here or on a paired computer (unix
+    /// ms). Set by `mirror::stamp` and `mirror::merge` only; never patchable.
+    pub updated_at: Option<i64>,
+    /// Account sync: when the cookie last changed (unix ms).
+    pub cookie_at: Option<i64>,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }

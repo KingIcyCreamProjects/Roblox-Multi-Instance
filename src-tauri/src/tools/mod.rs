@@ -215,7 +215,16 @@ fn save_rotated(
 ) -> CmdResult<()> {
     let r = mutate(st, a.gen, |p| {
         if let Some(n) = n {
-            store_cookie(p, &a.id, n)?;
+            // signed in again (or synced) meanwhile: that newer session stays
+            let newer = p
+                .secrets
+                .get(&a.id)
+                .is_some_and(|s| s.cookie.as_str() != a.ck.expose());
+            if newer {
+                log::info!("a rotated session was not stored: the account has a newer one");
+            } else {
+                store_cookie(p, &a.id, n)?;
+            }
         }
         also(p);
         Ok(())
@@ -776,12 +785,13 @@ pub async fn tool_blocked_list(
     state: State<'_, AppState>,
     account_id: String,
 ) -> CmdResult<Vec<BlockedUser>> {
+    let st: &AppState = &state;
     let (us, _) = with_acct(
         &ch(&app),
-        &state,
+        st,
         &account_id,
         |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
-            let (ids, more) = account::blocked_ids(&c, &a.ck).await?;
+            let (ids, more) = account::blocked_ids(&c, &a.ck, || still_unlocked(st, a.gen)).await?;
             if more {
                 log::warn!("blocked list cut at {} pages", account::BLOCK_PAGES);
             }
@@ -811,7 +821,7 @@ pub async fn tool_unblock_all(
         st,
         &account_id,
         |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
-            let (ids, more) = account::blocked_ids(&c, &a.ck).await?;
+            let (ids, more) = account::blocked_ids(&c, &a.ck, || still_unlocked(st, a.gen)).await?;
             let (mut ok, mut bad) = (0, 0);
             for id in &ids {
                 // Can run for many minutes: a lock stops it (no more calls with the cookie).
@@ -898,7 +908,11 @@ pub async fn tool_export_summary(
         .dialog()
         .file()
         .add_filter("JSON", &["json"])
-        .set_file_name(format!("{name}-summary.json"));
+        // imported names are not checked against Roblox's rules: no path parts in the name
+        .set_file_name(format!(
+            "{}-summary.json",
+            crate::commands::safe_name(&name)
+        ));
     let Some(path) = tauri::async_runtime::spawn_blocking(move || d.blocking_save_file())
         .await
         .map_err(|e| e.to_string())?

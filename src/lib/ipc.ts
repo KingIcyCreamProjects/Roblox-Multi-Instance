@@ -27,7 +27,14 @@ export type Settings = Record<string, unknown> & {
     ownerUsername: string;
     canAdd: boolean;
   };
-  remote: { enabled: boolean; port: number; deviceName: string; files: boolean; audio: boolean };
+  remote: {
+    enabled: boolean;
+    port: number;
+    deviceName: string;
+    files: boolean;
+    audio: boolean;
+    syncAccounts: boolean;
+  };
   startup: { launchOnLogin: boolean };
   tray: { enabled: boolean };
   automation: { enabled: boolean };
@@ -170,9 +177,15 @@ export type RemotePeer = {
   paired: boolean;
   /** Someone is connected to it right now. */
   busy: boolean;
+  /** false: it listens only for account sync, so there is no screen to connect to. */
+  screen?: boolean;
 };
 /** An account a paired computer runs right now (by Roblox user id). */
 export type Elsewhere = { userId: number; device: string; ip: string };
+/** The server an account played in on the other computer (no jobId: any server of the place). */
+export type Spot = { userId: number; placeId: number; jobId?: string };
+/** What Run here freed, and where those accounts played. */
+export type RunHere = { released: number[]; spots: Spot[] };
 /** A paired computer that can take accounts (Run on). */
 export type RemoteTarget = { ip: string; device: string };
 /** What a send did: launching on the target, and of those still running where they were. */
@@ -606,7 +619,7 @@ type Commands = {
   remote_elsewhere: [Record<string, never>, Elsewhere[]];
   /** Asks the paired computers to close these accounts' clients; resolves with the user ids
    * now free to launch here. Can take up to 40 s. Rejects with a sentence when none were. */
-  remote_run_here: [{ userIds: number[] }, number[]];
+  remote_run_here: [{ userIds: number[] }, RunHere];
   remote_targets: [Record<string, never>, RemoteTarget[]];
   /** Sends the accounts to the paired computer at `ip`; resolves with the user ids now
    * launching there (and those still running where they were). Can take about 85 s: 40 s for
@@ -639,7 +652,11 @@ type Commands = {
   roblox_status: [Record<string, never>, RobloxStatus];
   multi_set: [{ enabled: boolean }, Settings];
   cookie_lock_set: [{ enabled: boolean }, Settings];
-  launch_start: [{ accountIds: string[]; bar: Bar; useBarForAll: boolean }, { batchId: string }];
+  /** `each`: account id -> its own bar, over the bar and its saved destination. */
+  launch_start: [
+    { accountIds: string[]; bar: Bar; useBarForAll: boolean; each?: Record<string, Bar> },
+    { batchId: string },
+  ];
   launch_cancel: [{ batchId: string }, void];
   launch_status: [None, LaunchSnapshot[]];
   destination_resolve: [{ input: string }, Preview];
