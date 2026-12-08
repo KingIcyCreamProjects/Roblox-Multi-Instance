@@ -16,6 +16,28 @@ export type Update = {
 
 export const UPDATES: Update[] = [
   {
+    version: "1.2.0",
+    date: "2026-12-07",
+    title: "Pick the graphics card, and updates you can see",
+    summary:
+      "Choose which graphics card your Roblox windows run on, and RMI now updates like a game launcher: it checks as it opens and shows you the update.",
+    added: [
+      {
+        text: "Graphics card setting (Windows): pick which card the Roblox windows RMI opens run on. Windows already open keep theirs.",
+        to: "client.gpu",
+      },
+      "RMI checks for updates as it opens and installs one on a progress screen, then opens again by itself.",
+      "An update found while RMI is open shows a bar with Restart to update.",
+    ],
+    improved: [
+      {
+        text: "Dragging accounts and favorites to reorder them: the row lifts and follows the pointer while the others slide out of its way.",
+        to: "accounts",
+      },
+      "Small look and feel touch-ups across the app.",
+    ],
+  },
+  {
     version: "1.1.0",
     date: "2026-12-02",
     title: "Account sync, and moves into the same server",
