@@ -1,7 +1,9 @@
 import {
   closestCenter,
   DndContext,
+  DragOverlay,
   KeyboardSensor,
+  MeasuringStrategy,
   PointerSensor,
   useSensor,
   useSensors,
@@ -13,14 +15,17 @@ import {
 } from "@dnd-kit/core";
 import {
   arrayMove,
+  defaultAnimateLayoutChanges,
   SortableContext,
   sortableKeyboardCoordinates,
   useSortable,
   verticalListSortingStrategy,
+  type AnimateLayoutChanges,
 } from "@dnd-kit/sortable";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { ArrowDownToLine, GripVertical, Link2, MapPin, Trash2 } from "lucide-react";
+import { useReducedMotionConfig } from "motion/react";
 import { useState, type KeyboardEvent } from "react";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
@@ -29,6 +34,7 @@ import { ago } from "@/features/accounts/model";
 import { call, type Favorite, type Recent } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { reportError } from "@/lib/report";
+import { DROP, lockX, SORT } from "@/lib/sort";
 import {
   ErrorLine,
   FAV_KEY,
@@ -43,6 +49,12 @@ import {
   Split,
   Thumb,
 } from "./shared";
+
+const GRAB = { activationConstraint: { distance: 4 } };
+const KEYS = { coordinateGetter: sortableKeyboardCoordinates };
+// rows are measured outside a drag too, so they can slide when one is removed or put back
+const MEASURE = { droppable: { strategy: MeasuringStrategy.Always } };
+const slide: AnimateLayoutChanges = (a) => defaultAnimateLayoutChanges({ ...a, wasDragging: true });
 
 /** Move `from` to where `to` sits; `order` follows the new positions. */
 export function reorderFavs(list: Favorite[], from: string, to: string): Favorite[] {
@@ -76,16 +88,18 @@ export function removedToast(qc: QueryClient, f: Favorite, at: number) {
 export function Favorites() {
   const qc = useQueryClient();
   const [pick, setPick] = useState<string | null>(null);
+  /** favourite being dragged: the ghost in the overlay */
+  const [dragId, setDragId] = useState<string | null>(null);
+  const reduced = !!useReducedMotionConfig();
+  // read here, in the component that ends the drag: the drop's render must show the new order
   const q = useQuery({
     queryKey: FAV_KEY,
     queryFn: () => call("favorites_list"),
     meta: { silent: true },
   });
   const cur = q.data?.find((f) => f.id === pick) ?? q.data?.[0];
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
+  const drag = q.data?.find((f) => f.id === dragId);
+  const sensors = useSensors(useSensor(PointerSensor, GRAB), useSensor(KeyboardSensor, KEYS));
   const resync = (e: unknown) => {
     reportError(e);
     void qc.invalidateQueries({ queryKey: FAV_KEY });
@@ -96,6 +110,7 @@ export function Favorites() {
     qc.setQueryData<Favorite[]>(FAV_KEY, fn);
   };
   const onDragEnd = ({ active, over }: DragEndEvent) => {
+    setDragId(null);
     if (!q.data || !over) return;
     const next = reorderFavs(q.data, String(active.id), String(over.id));
     if (next === q.data) return;
@@ -131,9 +146,9 @@ export function Favorites() {
   let body;
   if (q.isPending)
     body = (
-      <div aria-hidden className="flex flex-col gap-1">
+      <div aria-hidden className="flex flex-col gap-0.5">
         {Array.from({ length: 4 }, (_, i) => (
-          <div key={i} className="flex h-14 animate-pulse items-center gap-3 px-2">
+          <div key={i} className="flex h-14 animate-pulse items-center gap-3 pr-3 pl-9">
             <span className="size-9 rounded-chip bg-[var(--skeleton)]" />
             <span className="h-3 w-1/3 rounded-full bg-[var(--skeleton)]" />
           </div>
@@ -148,6 +163,10 @@ export function Favorites() {
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
+        modifiers={[lockX]}
+        measuring={MEASURE}
+        onDragStart={({ active }) => setDragId(String(active.id))}
+        onDragCancel={() => setDragId(null)}
         onDragEnd={onDragEnd}
         accessibility={accessibility}
       >
@@ -158,6 +177,9 @@ export function Favorites() {
             ))}
           </ul>
         </SortableContext>
+        <DragOverlay zIndex={50} dropAnimation={reduced ? null : DROP}>
+          {drag ? <FavGhost f={drag} /> : null}
+        </DragOverlay>
       </DndContext>
     );
 
@@ -209,7 +231,7 @@ export function Favorites() {
             </div>
             <Button
               variant="ghost"
-              className="mt-auto self-start text-text-2 hover:text-error"
+              className="mt-auto self-start text-text-2 hover:text-error!"
               onClick={() => remove(cur)}
             >
               <Trash2 size={14} strokeWidth={1.75} />
@@ -224,8 +246,24 @@ export function Favorites() {
   );
 }
 
+/** Thumbnail, name and private-link mark: the list row and its drag ghost draw the same. */
+function FavCells({ f }: { f: Favorite }) {
+  return (
+    <>
+      <Thumb src={f.thumbnail} className="size-9 shrink-0 rounded-chip" />
+      <span className="min-w-0 flex-1 truncate text-14 font-medium text-text-1">{f.name}</span>
+      {f.privateLink && (
+        <span className="flex items-center gap-1 text-12 text-text-3">
+          <Link2 size={12} strokeWidth={1.75} aria-hidden />
+          {t("dest.private")}
+        </span>
+      )}
+    </>
+  );
+}
+
 function FavRow({ f, on, onPick }: { f: Favorite; on: boolean; onPick: () => void }) {
-  const s = useSortable({ id: f.id });
+  const s = useSortable({ id: f.id, transition: SORT, animateLayoutChanges: slide });
   return (
     <li
       ref={s.setNodeRef}
@@ -234,15 +272,15 @@ function FavRow({ f, on, onPick }: { f: Favorite; on: boolean; onPick: () => voi
         transition: s.transition,
       }}
       className={clsx(
-        "flex h-14 items-center gap-1 pl-1",
-        pickedCls(on),
-        s.isDragging && "relative z-10 bg-surface-3 shadow-float",
+        "relative flex h-14 items-center gap-1 pl-1 [--slot-inset:0]",
+        // dragged: the row is in the overlay, this node is the slot it lands in
+        s.isDragging ? "drag-slot" : pickedCls(on),
       )}
     >
       <button
         type="button"
         aria-label={t("favs.drag", { name: f.name })}
-        className="inline-grid size-7 shrink-0 cursor-grab place-items-center rounded-chip text-text-3 hover:bg-surface-4 hover:text-text-1 active:cursor-grabbing"
+        className="inline-grid size-7 shrink-0 cursor-grab touch-none place-items-center rounded-chip text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 hover:text-text-1"
         {...s.attributes}
         {...s.listeners}
       >
@@ -252,18 +290,28 @@ function FavRow({ f, on, onPick }: { f: Favorite; on: boolean; onPick: () => voi
         type="button"
         aria-pressed={on}
         onClick={onPick}
-        className="flex h-full min-w-0 flex-1 items-center gap-3 pr-3 text-left"
+        className="flex h-full min-w-0 flex-1 items-center gap-3 rounded-control pr-3 text-left focus-visible:shadow-[inset_0_0_0_2px_var(--accent-text)]"
       >
-        <Thumb src={f.thumbnail} className="size-9 shrink-0 rounded-chip" />
-        <span className="min-w-0 flex-1 truncate text-14 font-medium text-text-1">{f.name}</span>
-        {f.privateLink && (
-          <span className="flex items-center gap-1 text-12 text-text-3">
-            <Link2 size={12} strokeWidth={1.75} aria-hidden />
-            {t("dest.private")}
-          </span>
-        )}
+        <FavCells f={f} />
       </button>
     </li>
+  );
+}
+
+/** The favourite in the air (DragOverlay): the same cells, no handlers. */
+function FavGhost({ f }: { f: Favorite }) {
+  return (
+    // the plain outer box is what dnd-kit measures for the drop; the lift scale is on the inner one
+    <div className="h-14">
+      <div className="drag-ghost flex h-full items-center gap-1 rounded-control pl-1">
+        <span className="inline-grid size-7 shrink-0 place-items-center text-text-1">
+          <GripVertical size={14} strokeWidth={1.75} />
+        </span>
+        <span className="flex min-w-0 flex-1 items-center gap-3 pr-3">
+          <FavCells f={f} />
+        </span>
+      </div>
+    </div>
   );
 }
 
@@ -334,7 +382,16 @@ function Recents() {
 
   let body;
   if (q.isPending)
-    body = <div aria-hidden className="h-24 animate-pulse rounded-panel bg-[var(--skeleton)]" />;
+    body = (
+      <div aria-hidden className="flex flex-col gap-0.5">
+        {Array.from({ length: 2 }, (_, i) => (
+          <div key={i} className="flex h-14 animate-pulse items-center gap-3 pr-3 pl-9">
+            <span className="size-9 rounded-chip bg-[var(--skeleton)]" />
+            <span className="h-3 w-1/3 rounded-full bg-[var(--skeleton)]" />
+          </div>
+        ))}
+      </div>
+    );
   else if (q.isError)
     body = <ErrorLine message={t("recents.loadErr")} retry={() => void q.refetch()} />;
   else if (!q.data.length) body = <Quiet>{t("recents.empty")}</Quiet>;
@@ -344,7 +401,7 @@ function Recents() {
         {q.data.map((r) => (
           <li
             key={`${r.placeId}-${r.lastPlayedAt}`}
-            className="flex h-14 items-center gap-3 rounded-control pr-2 pl-9 hover:bg-surface-3/60"
+            className="flex h-14 items-center gap-3 rounded-control pr-2 pl-9 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3/60"
           >
             <Thumb src={r.thumbnail} className="size-9 shrink-0 rounded-chip" />
             <span className="min-w-0 flex-1 truncate text-14 text-text-1">{r.name}</span>

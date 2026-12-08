@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Laptop, Monitor, RotateCw, Server, Smartphone } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Sheet } from "@/components/ui/Sheet";
 import { openExternal } from "@/lib/events";
@@ -83,14 +83,21 @@ function PairSheet({
   const [err, setErr] = useState<string | null>(null);
   /** Name the other computer answered with once paired. */
   const [paired, setPaired] = useState<string | null>(null);
+  // the sheet fades out after `peer` is cleared: it keeps showing the computer it was opened for
+  const last = useRef(peer);
+  if (peer) last.current = peer;
+  const shown = peer ?? last.current;
   // not while the code is on its way: its answer would land on the next sheet
   const close = () => {
     if (busy) return;
     setCode("");
     setErr(null);
-    setPaired(null);
     onClose();
   };
+  // "Paired" clears when the next sheet opens, not on close: the title must not flip mid-fade
+  useLayoutEffect(() => {
+    if (peer) setPaired(null);
+  }, [peer]);
   // only the letters and digits count (shown as "ABCD 2345"): each wrong try burns one of the
   // host's five, so a short code is never sent
   const clean = code.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
@@ -109,7 +116,7 @@ function PairSheet({
       )
       .finally(() => setBusy(false));
   };
-  const name = paired ?? peer?.rmi ?? peer?.name ?? "";
+  const name = paired ?? shown?.rmi ?? shown?.name ?? "";
   return (
     <Sheet
       centered
@@ -119,19 +126,19 @@ function PairSheet({
       title={t(paired ? "dev.pairedTitle" : "dev.pairTitle", { name })}
       description={t(paired ? "dev.pairedDesc" : "dev.pairDesc")}
     >
-      {paired && peer ? (
+      {paired && shown ? (
         <div className="flex justify-end gap-2 pt-1">
-          <Button autoFocus={peer.screen === false} onClick={close}>
+          <Button autoFocus={shown.screen === false} onClick={close}>
             {t("dev.done")}
           </Button>
           {/* a computer that listens only for account sync has no screen to connect to */}
-          {peer.screen !== false && (
+          {shown.screen !== false && (
             <Button
               autoFocus
               variant="primary"
               onClick={() => {
                 close();
-                onConnect(peer);
+                onConnect(shown);
               }}
             >
               {t("dev.connect")}

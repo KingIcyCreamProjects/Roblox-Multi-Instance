@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { useAccountEvents } from "@/features/accounts/useAccounts";
 import { useSecretToast } from "@/features/automation/useSecretToast";
 import { useUpdateLog } from "@/features/updates/UpdateLog";
+import { UpdateGate, useUpdatePhase } from "@/features/updates/UpdateGate";
 import { useLaunchEvents } from "@/features/playbar/usePlay";
 import { FirstRun } from "@/features/vault/FirstRun";
 import { Unlock } from "@/features/vault/Unlock";
@@ -45,6 +46,7 @@ export function App() {
   const qc = useQueryClient();
   const lock = useLock();
   const { data: v, isError, refetch } = useVaultStatus();
+  const { data: phase, isError: phaseErr } = useUpdatePhase();
   useApplyAppearance();
   // App-wide backend listeners live here, not in the Shell, so they survive a lock.
   useLaunchEvents();
@@ -147,7 +149,16 @@ export function App() {
   }, [unlocked, lock]);
 
   let body: ReactNode;
-  if (!v) {
+  if (phase && phase.phase !== "done") {
+    // like a game launcher: checked (and updated) before anything else
+    body = (
+      <GateFrame>
+        <UpdateGate phase={phase} />
+      </GateFrame>
+    );
+  } else if (!phase && !phaseErr) {
+    body = <div className="app-win" />;
+  } else if (!v) {
     // Loading: blank surface, no spinner flash. Error: say so, offer Retry.
     body = isError ? (
       <GateFrame>

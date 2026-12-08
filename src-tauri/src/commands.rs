@@ -788,6 +788,13 @@ pub async fn platform_capabilities(app: tauri::AppHandle) -> CmdResult<Capabilit
     blocking(&app, |s| Ok(s.platform.capabilities())).await
 }
 
+/// Graphics cards Roblox can be started on (Windows; none elsewhere).
+#[tauri::command]
+pub async fn gpu_list(app: tauri::AppHandle) -> CmdResult<Vec<crate::platform::Gpu>> {
+    // DXGI loads the graphics drivers: off the async workers
+    blocking(&app, |s| Ok(s.platform.gpus())).await
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {

@@ -463,6 +463,9 @@ pub async fn launch_one<H: Host>(
         if let Err(e) = super::basicsettings::write(&st.paths.root, quality, fps) {
             log::warn!("graphics and FPS not written: {e}");
         }
+        // Windows reads the card choice when the client starts: set for the exe about to start.
+        let gpu = s2.pointer("/client/gpu").and_then(Value::as_str);
+        st.platform.set_gpu(&st.paths.root, gpu.unwrap_or_default());
     })
     .await?;
     let t = tracker.clone();

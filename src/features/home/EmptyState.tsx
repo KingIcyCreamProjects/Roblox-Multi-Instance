@@ -22,7 +22,7 @@ export function EmptyState({
         <p className="mt-2.5 max-w-[42ch] text-14 text-text-2">{t("empty.body")}</p>
         <div className="mt-6 flex gap-3">
           <Button variant="primary" pill className="text-14" onClick={onSignIn}>
-            <LogIn size={16} strokeWidth={2} />
+            <LogIn size={16} strokeWidth={1.75} />
             {t("empty.signIn")}
           </Button>
           <Button pill className="text-14" onClick={onImport}>

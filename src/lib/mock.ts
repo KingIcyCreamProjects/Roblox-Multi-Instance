@@ -33,7 +33,7 @@ const DEFAULTS: Record<string, unknown> = {
   multi: { enabled: true, cookieLock: true },
   fps: { unlock: true, value: 60 },
   graphics: { set: true, level: 1 },
-  client: { customSettingsPath: null, bootstrapperPassthrough: true },
+  client: { customSettingsPath: null, bootstrapperPassthrough: true, gpu: "" },
   presence: { enabled: true, intervalSec: 30 },
   session: { validateIntervalMin: 30 },
   images: { enabled: true },
@@ -896,6 +896,11 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
     }
     case "platform_capabilities":
       return mockCaps;
+    case "gpu_list":
+      return [
+        { id: "10DE&2684&00001234", name: "NVIDIA GeForce RTX 4090" },
+        { id: "10DE&2184&00005678", name: "NVIDIA GeForce GTX 1660" },
+      ];
     case "watcher_status":
       return { running: false, clients: [], rules: [] };
     case "watcher_kill":
@@ -904,6 +909,8 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
       return mockUpdate.version;
     case "update_install":
       throw new Error("The update could not be installed: offline");
+    case "update_phase":
+      return { phase: "done" };
     case "app_info":
       return {
         version: "0.1.0-dev",

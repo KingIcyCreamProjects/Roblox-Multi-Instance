@@ -73,7 +73,7 @@ export function Universe() {
       <>
         <div className="flex h-8 items-center gap-2 px-1 text-12 text-text-3">
           {t("universe.id")}
-          <span data-selectable className="text-text-2 tnum">
+          <span data-selectable className="font-mono text-text-2">
             {q.data.universeId}
           </span>
           <IconButton
@@ -160,8 +160,9 @@ export function Universe() {
             <PanelTitle title={cur.name} sub={cur.isRoot ? t("universe.root") : undefined} />
             <Kv
               rows={[
-                [t("servers.place"), cur.placeId],
-                [t("universe.id"), q.data!.universeId],
+                // ids are data: mono, like the list rows
+                [t("servers.place"), <span className="font-mono text-12">{cur.placeId}</span>],
+                [t("universe.id"), <span className="font-mono text-12">{q.data!.universeId}</span>],
               ]}
             />
             <div className="flex flex-wrap gap-2">

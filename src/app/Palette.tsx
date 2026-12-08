@@ -1,7 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import clsx from "clsx";
 import { ArrowDownToLine, CornerDownLeft, Eye, Lock, Navigation, Play } from "lucide-react";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import { label } from "@/features/accounts/model";
 import { useAccounts } from "@/features/accounts/useAccounts";
 import { useDiscover, type DiscoverTab } from "@/features/discover/shared";
@@ -60,9 +60,9 @@ export function Palette() {
   const set = useSetSettings();
   const { play } = usePlay();
   const lock = useLock();
-  // Any close (Esc, Enter on a command, Ctrl+K, another modal opening): start fresh next time.
-  useEffect(() => {
-    if (open) return;
+  // Start fresh each time it opens. Not on close: the list would refill while the panel fades out.
+  useLayoutEffect(() => {
+    if (!open) return;
     setQ("");
     setActive(0);
   }, [open]);

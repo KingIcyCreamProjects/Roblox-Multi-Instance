@@ -39,7 +39,11 @@ export const ownerNameClash = (owner: unknown, friend: unknown) => {
 function Row({ name, pii, children }: { name: string; pii?: boolean; children: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1">
-      <span data-pii={pii || undefined} className="w-24 shrink-0 text-13 text-text-2">
+      <span
+        data-pii={pii || undefined}
+        title={name}
+        className="w-24 shrink-0 truncate text-13 text-text-2"
+      >
         {name}
       </span>
       {children}
@@ -166,7 +170,12 @@ export function FriendExtras() {
     void navigator.clipboard.writeText(text).then(ok(done), fail);
 
   return (
-    <div className={clsx("border-b border-hairline py-3.5", !on && "opacity-60")}>
+    <div
+      className={clsx(
+        "border-b border-hairline py-3.5 transition-opacity duration-[var(--dur-base)]",
+        !on && "opacity-60",
+      )}
+    >
       <p role="status" className="text-13 text-text-2">
         {st?.running ? t("friend.running") : t("friend.off")}
       </p>

@@ -95,7 +95,7 @@ function Item({ x, dismiss }: { x: Toast; dismiss: (id: number) => void }) {
       <button
         type="button"
         aria-label={t("toast.dismiss")}
-        className="inline-grid size-7 place-items-center rounded-control text-text-3 hover:bg-surface-4 hover:text-text-1"
+        className="inline-grid size-7 place-items-center rounded-control text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 hover:text-text-1"
         onClick={() => dismiss(x.id)}
       >
         <X size={14} strokeWidth={1.75} />
@@ -108,7 +108,7 @@ function Item({ x, dismiss }: { x: Toast; dismiss: (id: number) => void }) {
  * The region is a polite live region, so toasts are announced (each on its own, not the stack). */
 export function Toaster({ playbar = true }: { playbar?: boolean }) {
   const { items, dismiss } = useToasts();
-  const settings = useUi((u) => u.route === "settings");
+  const route = useUi((u) => u.route);
   // Portaled to body so it is not trapped under dialog scrims by .app-win's stacking context.
   // data-modal-pass: pressing a toast does not close an open sheet (see useModalFocus).
   return createPortal(
@@ -122,9 +122,12 @@ export function Toaster({ playbar = true }: { playbar?: boolean }) {
         "pointer-events-none fixed right-7 z-[60] flex w-[21.25rem] max-w-[calc(100vw-3.5rem)] flex-col items-end gap-2",
         playbar
           ? "bottom-[calc(var(--playbar-h)+12px)]"
-          : settings
+          : route === "settings"
             ? "bottom-[calc(4rem+12px)]"
-            : "bottom-3",
+            : // Automation's message bar (56px plus its 20px margin)
+              route === "automation"
+              ? "bottom-[calc(4.75rem+12px)]"
+              : "bottom-3",
       )}
     >
       <AnimatePresence initial={false}>

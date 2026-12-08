@@ -10,9 +10,11 @@ import {
   type Modifier,
 } from "@dnd-kit/core";
 import { arrayMove, SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
+import * as Tooltip from "@radix-ui/react-tooltip";
 import clsx from "clsx";
 import { FolderPlus, Plus, Search, X } from "lucide-react";
+import { useReducedMotionConfig } from "motion/react";
 import {
   useCallback,
   useEffect,
@@ -31,7 +33,8 @@ import { useTargets } from "@/features/devices/elsewhere";
 import { usePlay } from "@/features/playbar/usePlay";
 import type { AccountView, AccountsList } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
-import { AccountRow, GroupHeader, HEAD_H, SkeletonRows } from "./AccountRow";
+import { DROP, lockX } from "@/lib/sort";
+import { AccountRow, GroupGhost, GroupHeader, HEAD_H, RowGhost, SkeletonRows } from "./AccountRow";
 import { ImportSheet } from "@/features/import/ImportSheet";
 import { ToolsSheet } from "@/features/tools/ToolsSheet";
 import { startNewGroup } from "./AccountMenu";
@@ -58,6 +61,10 @@ const isMac = /mac/i.test(
   (navigator as Navigator & UAData).userAgentData?.platform ?? navigator.userAgent,
 );
 const NONE: string[] = [];
+// header buttons below 34rem: a square around the icon
+const ICON_WHEN_NARROW = "shrink-0 @max-[34rem]:w-[var(--control-h)] @max-[34rem]:px-0";
+// module-level: a fresh options object each render gives every row new grip listeners
+const GRAB = { activationConstraint: { distance: 4 } };
 // Group drags collapse the list, so the header's rect moves; keep the overlay on the pointer.
 const onPointerY: Modifier = ({ activatorEvent, draggingNodeRect, transform }) =>
   activatorEvent instanceof MouseEvent && draggingNodeRect
@@ -122,11 +129,32 @@ export function AccountSheets() {
   );
 }
 
+/** Names a header button: in a narrow list it shrinks to its icon. */
+function Hint({ text, children }: { text: string; children: React.ReactNode }) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content
+          sideOffset={6}
+          className="glass z-50 rounded-chip px-2 py-1 text-12 text-text-1"
+        >
+          {text}
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}
+
 function Column({ children }: { children: React.ReactNode }) {
   return <div className="flex h-full flex-col px-7 pt-2">{children}</div>;
 }
 
-function Loaded({ list }: { list: AccountsList }) {
+function Loaded({ list: passed }: { list: AccountsList }) {
+  // Read at render, not only passed down: a drop writes the new order to the cache in the same
+  // tick, but React Query tells its subscribers a task later. The render that ends the drag (it
+  // clears `dragId`) must already show the new order, or the ghost flies back to the old slot.
+  const list = useAccounts().data ?? passed;
   const sel = useUi((u) => u.sel);
   const setSel = useUi((u) => u.setSel);
   const selGroup = useUi((u) => u.selGroup);
@@ -136,14 +164,22 @@ function Loaded({ list }: { list: AccountsList }) {
   const [query, setQuery] = useState("");
   const collapsed = useUi((u) => u.collapsed);
   const [dropping, setDropping] = useState(false);
+  /** row key being dragged (an account id or `group:<name>`): the ghost in the overlay */
+  const [dragId, setDragId] = useState<string | null>(null);
   /** group being dragged: all groups render collapsed meanwhile, so only headers move */
-  const [dragGroup, setDragGroup] = useState<string | null>(null);
+  const dragGroup = dragId?.startsWith("group:") ? dragId.slice(6) : null;
+  const reduced = !!useReducedMotionConfig();
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
+  const groupOrder = useMemo(() => {
+    const g = [...list.groups];
+    for (const a of list.accounts) if (!g.includes(a.group)) g.push(a.group);
+    return g;
+  }, [list]);
   const rows = useMemo(
-    () => buildRows(list, query, dragGroup ? new Set(list.groups) : collapsed),
-    [list, query, collapsed, dragGroup],
+    () => buildRows(list, query, dragGroup ? new Set(groupOrder) : collapsed),
+    [list, query, collapsed, dragGroup, groupOrder],
   );
   const selSet = useMemo(() => new Set(sel.ids), [sel.ids]);
   const order = useMemo(() => rows.flatMap((r) => (r.kind === "account" ? [r.a.id] : [])), [rows]);
@@ -153,12 +189,19 @@ function Loaded({ list }: { list: AccountsList }) {
   const rowH = ROW_H[s?.ui.density ?? "comfortable"] * scale;
   const headH = HEAD_H * scale;
 
+  const dragAt = dragId ? keys.indexOf(dragId) : -1;
   const v = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (i) => (rows[i].kind === "group" ? headH : rowH),
     getItemKey: (i) => rows[i].key,
     overscan: 10,
+    // the dragged row stays mounted when auto-scroll carries it out of the window: it is the
+    // landing slot, and dnd-kit sorts around its node
+    rangeExtractor: (range) => {
+      const at = defaultRangeExtractor(range);
+      return dragAt < 0 || at.includes(dragAt) ? at : [...at, dragAt].sort((a, b) => a - b);
+    },
   });
   useEffect(() => v.measure(), [rowH, headH, v]);
 
@@ -214,11 +257,6 @@ function Loaded({ list }: { list: AccountsList }) {
   );
   const open = useCallback((id: string) => play([id]), [play]);
 
-  const groupOrder = useMemo(() => {
-    const g = [...list.groups];
-    for (const a of list.accounts) if (!g.includes(a.group)) g.push(a.group);
-    return g;
-  }, [list]);
   const groupIds = (name: string) =>
     rows.find((r): r is Extract<Row, { kind: "group" }> => r.kind === "group" && r.name === name)
       ?.ids ?? [];
@@ -282,14 +320,18 @@ function Loaded({ list }: { list: AccountsList }) {
     }
   };
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+  const sensors = useSensors(useSensor(PointerSensor, GRAB));
   const byId = useMemo(() => new Map(list.accounts.map((a) => [a.id, a])), [list]);
   // Rows only sort within their own group and pinned block; headers only among headers.
   const collide: CollisionDetection = (args) => {
     const from = String(args.active.id);
     const me = byId.get(from);
+    const y = args.pointerCoordinates?.y;
+    const r = args.collisionRect;
     return closestCenter({
       ...args,
+      // judged from the pointer, not the dragged rect: a group drag collapses the list under it
+      collisionRect: y == null ? r : { ...r, top: y - r.height / 2, bottom: y + r.height / 2 },
       droppableContainers: args.droppableContainers.filter((c) => {
         const id = String(c.id);
         if (from.startsWith("group:")) return id.startsWith("group:");
@@ -299,7 +341,7 @@ function Loaded({ list }: { list: AccountsList }) {
     });
   };
   const onDragEnd = ({ active, over }: DragEndEvent) => {
-    setDragGroup(null);
+    setDragId(null);
     if (!over || active.id === over.id) return;
     const from = String(active.id);
     const to = String(over.id);
@@ -324,6 +366,7 @@ function Loaded({ list }: { list: AccountsList }) {
   const total = list.accounts.length;
   const groupMode = selGroup !== null && sel.ids.every((id) => byId.get(id)?.group === selGroup);
   const destOf = (a: AccountView) => a.launchTarget ?? list.groupTargets[a.group];
+  const dragRow = dragId ? byId.get(dragId) : undefined;
   return (
     <div className="flex h-full gap-4 px-7 pt-1 pb-3">
       <section aria-label={t("nav.accounts")} className="@container flex min-w-0 flex-1 flex-col">
@@ -353,7 +396,7 @@ function Loaded({ list }: { list: AccountsList }) {
                   if (!sel.cursor) setSel(move(sel, order, 1, "replace"));
                 }
               }}
-              className="h-[var(--control-h)] w-full rounded-control bg-field pr-2 pl-8 @[34rem]:pr-14 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] transition-colors placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] [&::-webkit-search-cancel-button]:hidden"
+              className="h-[var(--control-h)] w-full rounded-control bg-field pr-8 pl-8 @[34rem]:pr-14 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] transition-shadow duration-[var(--dur-quick)] placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] [&::-webkit-search-cancel-button]:hidden"
             />
             {query ? (
               <button
@@ -363,7 +406,7 @@ function Loaded({ list }: { list: AccountsList }) {
                   setQuery("");
                   searchRef.current?.focus();
                 }}
-                className="absolute top-1/2 right-1 inline-grid size-6 -translate-y-1/2 place-items-center rounded-chip text-text-3 hover:bg-surface-4 hover:text-text-1"
+                className="absolute top-1/2 right-1 inline-grid size-6 -translate-y-1/2 place-items-center rounded-chip text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 hover:text-text-1"
               >
                 <X size={14} strokeWidth={1.75} />
               </button>
@@ -373,17 +416,21 @@ function Loaded({ list }: { list: AccountsList }) {
               </kbd>
             )}
           </div>
-          <span className="text-12 text-text-3 tnum">
+          <span className="shrink-0 text-12 whitespace-nowrap text-text-3 tnum">
             {searching ? t("accounts.countOf", { n: order.length, total }) : total}
           </span>
-          <Button className="ml-auto shrink-0" onClick={newGroup}>
-            <FolderPlus size={14} strokeWidth={1.75} />
-            <span className="sr-only @[34rem]:not-sr-only">{t("accounts.newGroup")}</span>
-          </Button>
-          <Button className="shrink-0" onClick={() => useUi.getState().openAdd("signin")}>
-            <Plus size={14} strokeWidth={1.75} />
-            <span className="sr-only @[34rem]:not-sr-only">{t("accounts.add")}</span>
-          </Button>
+          <Hint text={t("accounts.newGroup")}>
+            <Button className={clsx("ml-auto", ICON_WHEN_NARROW)} onClick={newGroup}>
+              <FolderPlus size={14} strokeWidth={1.75} />
+              <span className="sr-only @[34rem]:not-sr-only">{t("accounts.newGroup")}</span>
+            </Button>
+          </Hint>
+          <Hint text={t("accounts.add")}>
+            <Button className={ICON_WHEN_NARROW} onClick={() => useUi.getState().openAdd("signin")}>
+              <Plus size={14} strokeWidth={1.75} />
+              <span className="sr-only @[34rem]:not-sr-only">{t("accounts.add")}</span>
+            </Button>
+          </Hint>
         </div>
 
         <div
@@ -413,7 +460,9 @@ function Loaded({ list }: { list: AccountsList }) {
         >
           {rows.length === 0 ? (
             <div className="flex flex-col items-start gap-3 px-6 pt-10">
-              <p className="text-14 text-text-1">{t("accounts.noMatch", { q: query.trim() })}</p>
+              <p className="max-w-full text-14 [overflow-wrap:anywhere] text-text-1">
+                {t("accounts.noMatch", { q: query.trim() })}
+              </p>
               <Button onClick={() => setQuery("")}>{t("accounts.clearSearch")}</Button>
             </div>
           ) : (
@@ -430,6 +479,11 @@ function Loaded({ list }: { list: AccountsList }) {
                 onKeyDown(e);
               }}
               onPointerDown={(e) => (e.currentTarget.dataset.mouse = "1")}
+              // focus left the list: an old click must not hide the ring when Tab comes back
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget))
+                  delete e.currentTarget.dataset.mouse;
+              }}
               onFocus={(e) => {
                 // first arrow press picks the first row; with a selection, resume there
                 if (e.target !== e.currentTarget || sel.cursor) return;
@@ -437,16 +491,15 @@ function Loaded({ list }: { list: AccountsList }) {
                 const cursor = rows.find((r) => r.kind === "account" && sel.ids.includes(r.a.id));
                 if (cursor?.kind === "account") setSel({ ...sel, cursor: cursor.a.id });
               }}
-              className="accounts-grid h-full overflow-y-auto pb-2 outline-none"
+              // stable gutter: rows do not shift when the list starts or stops overflowing
+              className="accounts-grid h-full overflow-y-auto pb-2 outline-none [scrollbar-gutter:stable]"
             >
               <DndContext
                 sensors={sensors}
                 collisionDetection={collide}
-                onDragStart={({ active }) => {
-                  const id = String(active.id);
-                  if (id.startsWith("group:")) setDragGroup(id.slice(6));
-                }}
-                onDragCancel={() => setDragGroup(null)}
+                modifiers={[lockX]}
+                onDragStart={({ active }) => setDragId(String(active.id))}
+                onDragCancel={() => setDragId(null)}
                 onDragEnd={onDragEnd}
               >
                 <SortableContext items={keys} strategy={verticalListSortingStrategy}>
@@ -510,15 +563,16 @@ function Loaded({ list }: { list: AccountsList }) {
                     })}
                   </div>
                 </SortableContext>
-                <DragOverlay dropAnimation={null} modifiers={[onPointerY]}>
-                  {dragGroup && (
-                    <div
-                      data-pii
-                      className="glass ml-3 inline-flex h-7 items-center rounded-control px-3 text-12 font-semibold text-text-1"
-                    >
-                      {dragGroup}
-                    </div>
-                  )}
+                <DragOverlay
+                  zIndex={50}
+                  dropAnimation={reduced ? null : DROP}
+                  modifiers={dragGroup ? [onPointerY] : undefined}
+                >
+                  {dragGroup ? (
+                    <GroupGhost name={dragGroup} count={groupIds(dragGroup).length} />
+                  ) : dragRow ? (
+                    <RowGhost a={dragRow} dest={destOf(dragRow)} />
+                  ) : null}
                 </DragOverlay>
               </DndContext>
             </div>

@@ -3,7 +3,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { ChevronDown, ChevronRight, Globe, Link2, Play, Save, Trash2, Wrench } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { useSettings } from "@/app/useSettings";
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
@@ -41,32 +49,29 @@ export const Inspector = memo(function Inspector({ list }: { list: AccountsList 
   // a header click selects the group; any other selection change clears selGroup
   const group =
     selGroup && picked.length && picked.every((a) => a.group === selGroup) ? selGroup : null;
-  const key = group
-    ? `group:${group}`
-    : picked.length === 1
-      ? picked[0].id
-      : picked.length
-        ? "multi"
-        : "none";
+  // the kind of view, not the account or group shown: arrowing through accounts swaps the content
+  // in place (the inner keys below reset its state) instead of fading the panel in from blank
+  const key = group ? "group" : picked.length === 1 ? "single" : picked.length ? "multi" : "none";
 
   return (
     <aside
       aria-label={t("inspector.label")}
       className={clsx("glass-panel relative flex flex-col overflow-hidden", PANEL_W)}
     >
-      {/* no exit/wait: arrowing through accounts swaps the panel at once instead of lagging behind */}
+      {/* no exit/wait: the panel swaps at once instead of lagging behind */}
       <AnimatePresence initial={false}>
         <motion.div
           key={key}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          transition={{ duration: 0.15 }}
+          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
           className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
         >
           {group ? (
-            <GroupPanel name={group} list={list} />
+            <GroupPanel key={group} name={group} list={list} />
           ) : picked.length === 1 ? (
             <Single
+              key={picked[0].id}
               a={picked[0]}
               groups={list.groups}
               groupTarget={list.groupTargets[picked[0].group]}
@@ -199,7 +204,7 @@ function DestEditor({
       )}
       <div className="flex gap-2">
         <Button variant="primary" disabled={!text.trim() || !dirty} onClick={submit}>
-          <Save size={15} strokeWidth={1.75} />
+          <Save size={14} strokeWidth={1.75} />
           {t("dest.save")}
         </Button>
         {onClear && (
@@ -221,7 +226,7 @@ function DestEditor({
       </div>
       {(saved || inherited) && (
         <div className="flex items-baseline gap-2 text-12 text-text-3">
-          <span data-pii={saved ? undefined : true} className="shrink-0">
+          <span data-pii={saved ? undefined : true} className="max-w-[60%] shrink-0 truncate">
             {saved ? t("dest.saved") : inherited!.label}
           </span>
           <span className="min-w-0 truncate font-medium text-text-2">
@@ -348,10 +353,12 @@ function Hero({ a }: { a: AccountView }) {
     <div className="relative -mx-2 grid h-[10.625rem] place-items-center overflow-hidden">
       <div
         aria-hidden
-        className="absolute top-1/2 left-1/2 size-[12.5rem] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-45 blur-[56px]"
-        style={{
-          background: `radial-gradient(closest-side, ${bloom ?? "color-mix(in oklch, var(--accent) 22%, var(--surface-4))"}, transparent)`,
-        }}
+        className="bloom absolute top-1/2 left-1/2 size-[12.5rem] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-45 blur-[56px]"
+        style={
+          {
+            "--bloom": bloom ?? "color-mix(in oklch, var(--accent) 22%, var(--surface-4))",
+          } as CSSProperties
+        }
       />
       {src ? (
         <img
@@ -377,7 +384,7 @@ function FieldLabel({ htmlFor, children }: { htmlFor?: string; children: ReactNo
 }
 
 const inputCls =
-  "w-full rounded-control border border-transparent bg-surface-3 px-2.5 text-13 text-text-1 placeholder:text-text-3 transition-colors hover:bg-surface-4 focus:border-hairline-strong";
+  "w-full rounded-control border border-transparent bg-surface-3 px-2.5 text-13 text-text-1 placeholder:text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 focus:border-hairline-strong";
 
 /** Text that saves on blur or Enter; Esc reverts. */
 function EditText({
@@ -620,7 +627,7 @@ function NumField({
           setDraft(null);
         }}
         onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-        className={clsx(inputCls, "h-8 w-32 tnum", bad && "border-error")}
+        className={clsx(inputCls, "h-8 w-32 tnum", bad && "border-error focus:border-error")}
       />
       {bad && (
         <p id={`${id}-err`} role="alert" className="text-12 text-error">
@@ -806,7 +813,7 @@ function Single({
         type="button"
         aria-expanded={showMore}
         onClick={() => setMore(!showMore)}
-        className="flex h-8 items-center gap-1.5 self-start rounded-control px-2 text-12 font-semibold text-text-2 hover:bg-surface-3 hover:text-text-1"
+        className="flex h-8 items-center gap-1.5 self-start rounded-control px-2 text-12 font-semibold text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1"
       >
         <ChevronRight
           size={14}
@@ -820,7 +827,7 @@ function Single({
         {t("inspector.more")}
       </button>
       {showMore && (
-        <div className="flex flex-col gap-4">
+        <div className="flex animate-[fade-in_var(--dur-base)_var(--ease-out)] flex-col gap-4">
           <Hero a={a} />
           <div className="flex flex-wrap gap-2">
             <Button

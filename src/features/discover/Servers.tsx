@@ -1,7 +1,7 @@
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as ToggleGroup from "@radix-ui/react-toggle-group";
 import { useQueryClient } from "@tanstack/react-query";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import {
   ArrowDown,
@@ -136,6 +136,9 @@ export function Servers() {
     // rows sit below the sticky header (same height) inside the same scroller
     scrollMargin: rowH,
     scrollPaddingStart: rowH,
+    // the tab stays mounted while hidden, where it measures 0: keep the last size, so the rows
+    // are still there when the tab comes back
+    observeElementRect: (inst, cb) => observeElementRect(inst, (r) => r.height && cb(r)),
   });
   useEffect(() => v.measure(), [v, rowH]);
   const reveal = (i: number) => v.scrollToIndex(i, { align: "auto" });
@@ -343,7 +346,8 @@ export function Servers() {
           </Button>
         </span>
       </div>
-      <p role="status" className="text-12 text-text-2 tnum">
+      {/* keeps its line when empty: the form above is bottom-aligned and must not move on Find */}
+      <p role="status" className="min-h-[1.45em] text-12 text-text-2 tnum">
         {find.running
           ? t(slowed ? "servers.find.slowed" : "servers.find.scanned", { n: find.scanned })
           : find.found
@@ -470,7 +474,7 @@ export function Servers() {
                   value={k}
                   disabled={k === "private" && !account}
                   title={k === "private" && !account ? t("servers.privateNeedsAccount") : undefined}
-                  className="h-7 rounded-full px-3 text-12 font-medium text-text-2 transition-colors hover:text-text-1 disabled:opacity-40 data-[state=on]:bg-surface-4 data-[state=on]:text-text-1"
+                  className="h-7 rounded-full px-3 text-12 font-medium text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 disabled:opacity-40 data-[state=on]:bg-surface-4 data-[state=on]:text-text-1"
                 >
                   {t(k === "public" ? "servers.public" : "servers.private")}
                 </ToggleGroup.Item>
@@ -481,7 +485,7 @@ export function Servers() {
               onClick={() => (list.streaming ? list.stop() : refresh())}
               label={list.streaming ? t("servers.stop") : t("servers.refresh")}
               disabled={!list.streaming && !canStream}
-              className="bg-surface-3"
+              className="bg-surface-3 hover:bg-surface-4!"
             >
               {list.streaming ? (
                 <Square size={12} strokeWidth={1.75} fill="currentColor" />
@@ -502,15 +506,15 @@ export function Servers() {
           {/* filters */}
           <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 px-1 pb-2 text-12 text-text-2">
             {/* own line, so the filters below always start at the left edge */}
-            {list.rows.length > 0 && (
-              <p className="w-full text-text-3 tnum">
-                {t(list.streaming ? "servers.countStreaming" : "servers.count", {
+            {/* always there: a refresh empties the rows, and the table must not jump up and back */}
+            <p className="min-h-[1.45em] w-full text-text-3 tnum">
+              {list.rows.length > 0 &&
+                t(list.streaming ? "servers.countStreaming" : "servers.count", {
                   shown: fmtInt(view.length),
                   n: fmtInt(list.rows.length),
                   pages: list.pages,
                 })}
-              </p>
-            )}
+            </p>
             {(
               [
                 ["hideFull", "servers.hideFull"],
@@ -536,7 +540,7 @@ export function Servers() {
                   min={0}
                   value={minS}
                   onChange={(e) => setMinS(e.target.value)}
-                  className={clsx(inputCls, "h-7 w-14 text-12 tnum")}
+                  className={clsx(inputCls, "h-7! w-14 text-12! tnum")}
                 />
               </label>
               <label className="flex items-center gap-1.5">
@@ -546,7 +550,7 @@ export function Servers() {
                   min={0}
                   value={maxS}
                   onChange={(e) => setMaxS(e.target.value)}
-                  className={clsx(inputCls, "h-7 w-14 text-12 tnum")}
+                  className={clsx(inputCls, "h-7! w-14 text-12! tnum")}
                 />
               </label>
             </span>
@@ -555,7 +559,7 @@ export function Servers() {
               placeholder={t("servers.regionFilter")}
               value={f.region}
               onChange={(e) => setF({ ...f, region: e.target.value })}
-              className={clsx(inputCls, "h-7 w-28 text-12")}
+              className={clsx(inputCls, "h-7! w-28 text-12!")}
             />
             <span
               title={
@@ -581,7 +585,10 @@ export function Servers() {
           </div>
 
           {list.error && list.rows.length > 0 && (
-            <div role="alert" className="flex items-center gap-3 text-13 text-text-1">
+            <div
+              role="alert"
+              className="flex shrink-0 items-center gap-3 px-1 pb-2 text-13 text-text-1"
+            >
               <p>{t("servers.streamErr", { error: list.error })}</p>
               <Button onClick={() => refresh()}>{t("error.retry")}</Button>
             </div>
@@ -597,7 +604,8 @@ export function Servers() {
                 aria-rowcount={view.length + 1}
                 aria-colcount={HEADERS.length}
                 aria-activedescendant={row ? `${gridId}-${row.jobId}` : undefined}
-                tabIndex={0}
+                // no rows: nothing to move through, so it is not a Tab stop
+                tabIndex={view.length ? 0 : -1}
                 onKeyDown={onKey}
                 // blank scroller space: no menu for the previously active row (Radix skips a prevented event)
                 onContextMenu={(e) => {
@@ -639,7 +647,7 @@ export function Servers() {
                           type="button"
                           onClick={() => setSort(nextSort(sort, key))}
                           className={clsx(
-                            "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-chip px-1.5 text-12 font-medium transition-colors hover:bg-surface-3 hover:text-text-1",
+                            "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-chip px-1.5 text-12 font-medium transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1",
                             on ? "text-text-1" : "text-text-3",
                           )}
                         >
@@ -667,7 +675,7 @@ export function Servers() {
                     </div>
                   </div>
                 ) : (
-                  <div style={{ height: v.getTotalSize() - rowH }} className="relative">
+                  <div style={{ height: v.getTotalSize() }} className="relative">
                     {v.getVirtualItems().map((vi) => {
                       const r = view[vi.index];
                       return (

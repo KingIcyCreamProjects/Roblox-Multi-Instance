@@ -14,7 +14,7 @@ import { t } from "@/lib/i18n";
 import { BatchView, Status, useAction, useBatchAction, useTools } from "./useTool";
 
 export const inp =
-  "h-9 w-full min-w-0 rounded-control bg-field px-3 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] transition-shadow placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] disabled:opacity-40";
+  "h-9 w-full min-w-0 rounded-control bg-field px-3 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] transition-shadow duration-[var(--dur-quick)] placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] disabled:opacity-40";
 export const USER = /^[A-Za-z0-9_]{3,20}$/;
 
 export function Form({ onSubmit, children }: { onSubmit: () => void; children: ReactNode }) {

@@ -28,7 +28,8 @@ export function Unlock({
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [damaged, setDamaged] = useState(false);
-  const [pending, setPending] = useState(false);
+  // auto-unlock starts busy: no frame of an enabled form before the effect runs
+  const [pending, setPending] = useState(auto);
   const input = useRef<HTMLInputElement>(null);
 
   // Password lives only in local state (not the mutation cache) and is cleared on success.

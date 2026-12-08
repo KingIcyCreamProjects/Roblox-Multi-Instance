@@ -22,6 +22,7 @@
     "allow-defender-exclude-cmd",
     "allow-ax-trusted",
     "allow-platform-capabilities",
+    "allow-gpu-list",
     "allow-grid-arrange",
     "allow-monitors-list",
     "allow-grid-suggest",
@@ -143,6 +144,7 @@
     "allow-outfit-wear",
     "allow-account-open-site",
     "allow-update-check",
-    "allow-update-install"
+    "allow-update-install",
+    "allow-update-phase"
   ]
 }

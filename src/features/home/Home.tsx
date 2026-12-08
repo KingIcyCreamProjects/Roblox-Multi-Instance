@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Compass, Play } from "lucide-react";
-import type { MouseEvent } from "react";
+import type { CSSProperties, MouseEvent } from "react";
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
 import { Avatar } from "@/features/accounts/AccountRow";
@@ -125,10 +125,12 @@ function Hero({ g, list }: { g: HeroGame; list: AccountsList }) {
       {/* the one ambient bloom, tinted from the thumbnail; straddles the edge so it reads continuous */}
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-x-[6%] -bottom-36 h-72 rounded-full opacity-35 blur-[90px]"
-        style={{
-          background: `radial-gradient(closest-side, ${bloom ?? "color-mix(in oklch, var(--accent) 18%, var(--surface-4))"}, transparent)`,
-        }}
+        className="bloom pointer-events-none absolute inset-x-[6%] -bottom-36 h-72 rounded-full opacity-35 blur-[90px]"
+        style={
+          {
+            "--bloom": bloom ?? "color-mix(in oklch, var(--accent) 18%, var(--surface-4))",
+          } as CSSProperties
+        }
       />
       <div className="absolute inset-x-0 bottom-0 px-8 pb-8">
         <h1
@@ -146,7 +148,7 @@ function Hero({ g, list }: { g: HeroGame; list: AccountsList }) {
           // play() toasts the block itself and refetches caps, so an install unblocks the next try
           onClick={() => play(ids, { here: true, dest: g.dest })}
           // blocked or no account: the Play bar's neutral look (aria-disabled still clicks, to toast why)
-          className="mt-6 inline-flex h-11 items-center gap-2 rounded-full bg-accent px-6 shadow-[inset_0_1px_0_rgb(255_255_255/0.3)] text-14 font-semibold text-accent-ink transition-colors duration-[var(--dur-quick)] hover:bg-accent-hover focus-visible:shadow-[var(--focus-ring)] active:bg-accent-press disabled:pointer-events-none disabled:bg-surface-3 disabled:text-text-3 disabled:shadow-none aria-disabled:cursor-not-allowed aria-disabled:bg-surface-3 aria-disabled:text-text-3 aria-disabled:shadow-none aria-disabled:hover:bg-surface-3 aria-disabled:active:bg-surface-3"
+          className="mt-6 inline-flex h-11 items-center gap-2 rounded-full bg-accent px-6 shadow-[inset_0_1px_0_rgb(255_255_255/0.3)] text-14 font-semibold text-accent-ink transition-colors duration-[var(--dur-quick)] hover:bg-accent-hover focus-visible:shadow-[var(--focus-ring)] active:bg-accent-press disabled:pointer-events-none disabled:bg-surface-3 disabled:text-text-3 disabled:shadow-none aria-disabled:cursor-not-allowed aria-disabled:bg-surface-3 aria-disabled:text-text-3 aria-disabled:shadow-none aria-disabled:hover:bg-surface-3 aria-disabled:focus-visible:shadow-[var(--focus-ring)] aria-disabled:active:bg-surface-3"
         >
           <Play size={16} strokeWidth={2.25} fill="currentColor" />
           {ids.length > 1 ? t("playbar.playN", { n: ids.length }) : t("playbar.play")}
@@ -218,7 +220,7 @@ function JumpBackIn({
             >
               <Thumb
                 src={r.thumbnail}
-                className="aspect-video rounded-panel [&_img]:transition-transform [&_img]:duration-[var(--dur-hero)] [&_img]:ease-[var(--ease-out)] group-hover:[&_img]:scale-[1.04]"
+                className="aspect-video rounded-panel [&_img]:transition-[transform,opacity] [&_img]:duration-[var(--dur-hero)] [&_img]:ease-[var(--ease-out)] group-hover:[&_img]:scale-[1.04]"
               />
               <span className="mt-2 block truncate text-14 font-medium text-text-1">{r.name}</span>
               <span className="block text-12 text-text-3">{ago(r.lastPlayedAt)}</span>

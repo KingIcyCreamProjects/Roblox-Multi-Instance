@@ -39,7 +39,8 @@ export function PasswordField({ label, error, hint, showLabel, className, ...res
         />
         <input
           id={id}
-          placeholder={label}
+          // a visible label already says it
+          placeholder={showLabel ? undefined : label}
           type={shown ? "text" : "password"}
           aria-invalid={!!error}
           aria-describedby={note ? `${id}-note` : undefined}

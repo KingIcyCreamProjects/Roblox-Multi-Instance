@@ -16,6 +16,8 @@ const TABS: [DiscoverTab, MsgKey][] = [
   ["universe", "discover.universe"],
 ];
 
+// tabIndex -1 on each panel: its controls are the Tab stops, not the whole page (whose focus ring
+// would draw a line under the tab row)
 const content = "min-h-0 flex-1 outline-none data-[state=inactive]:hidden";
 
 export function Discover() {
@@ -37,7 +39,7 @@ export function Discover() {
             <Tabs.Trigger
               key={v}
               value={v}
-              className="h-7 rounded-full px-3.5 text-13 font-medium whitespace-nowrap text-text-2 transition-colors hover:text-text-1 data-[state=active]:bg-surface-4 data-[state=active]:text-text-1"
+              className="h-7 rounded-full px-3.5 text-13 font-medium whitespace-nowrap text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 data-[state=active]:bg-surface-4 data-[state=active]:text-text-1"
             >
               {t(k)}
             </Tabs.Trigger>
@@ -53,19 +55,19 @@ export function Discover() {
         </p>
       </div>
       {/* Servers, Games, Outfits and Universe stay mounted so a running stream, rows and typed drafts survive tab switches. */}
-      <Tabs.Content value="servers" forceMount className={content}>
+      <Tabs.Content value="servers" forceMount tabIndex={-1} className={content}>
         <Servers />
       </Tabs.Content>
-      <Tabs.Content value="games" forceMount className={content}>
+      <Tabs.Content value="games" forceMount tabIndex={-1} className={content}>
         <Games />
       </Tabs.Content>
-      <Tabs.Content value="favorites" className={content}>
+      <Tabs.Content value="favorites" tabIndex={-1} className={content}>
         <Favorites />
       </Tabs.Content>
-      <Tabs.Content value="outfits" forceMount className={content}>
+      <Tabs.Content value="outfits" forceMount tabIndex={-1} className={content}>
         <Outfits />
       </Tabs.Content>
-      <Tabs.Content value="universe" forceMount className={content}>
+      <Tabs.Content value="universe" forceMount tabIndex={-1} className={content}>
         <Universe />
       </Tabs.Content>
     </Tabs.Root>

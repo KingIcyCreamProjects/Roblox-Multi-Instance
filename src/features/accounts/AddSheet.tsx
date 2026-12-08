@@ -43,33 +43,37 @@ export function AddSheet() {
             <Tabs.Trigger
               key={v}
               value={v}
-              className="h-7 flex-1 rounded-chip px-2 text-12 font-medium whitespace-nowrap text-text-2 transition-colors hover:text-text-1 data-[state=active]:bg-surface-4 data-[state=active]:text-text-1"
+              className="h-7 flex-1 rounded-chip px-2 text-12 font-medium whitespace-nowrap text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 data-[state=active]:bg-surface-4 data-[state=active]:text-text-1"
             >
               {t(k)}
             </Tabs.Trigger>
           ))}
         </Tabs.List>
-        <Tabs.Content value="signin" className="pt-5">
-          <SignIn />
-        </Tabs.Content>
-        <Tabs.Content value="cookies" forceMount className="pt-5 data-[state=inactive]:hidden">
-          <Bulk kind="cookies" nonce={nonce} initial={prefillFor === "cookies" ? prefill : ""} />
-        </Tabs.Content>
-        <Tabs.Content value="pending" forceMount className="pt-5 data-[state=inactive]:hidden">
-          <Bulk kind="pending" nonce={nonce} initial={prefillFor === "pending" ? prefill : ""} />
-        </Tabs.Content>
-        <Tabs.Content value="import" className="pt-5">
-          <p className="text-13 text-text-2">{t("add.import.body")}</p>
-          <Button
-            className="mt-4"
-            onClick={() => {
-              set({ open: false });
-              useUi.setState({ importOpen: true });
-            }}
-          >
-            {t("add.import.cta")}
-          </Button>
-        </Tabs.Content>
+        {/* one cell for all tabs: the pop-up keeps the tallest tab's height, so switching tabs
+            does not move the tab strip from under the pointer */}
+        <div className="grid pt-5 *:col-start-1 *:row-start-1">
+          <Tabs.Content value="signin">
+            <SignIn />
+          </Tabs.Content>
+          <Tabs.Content value="cookies" forceMount className="data-[state=inactive]:invisible">
+            <Bulk kind="cookies" nonce={nonce} initial={prefillFor === "cookies" ? prefill : ""} />
+          </Tabs.Content>
+          <Tabs.Content value="pending" forceMount className="data-[state=inactive]:invisible">
+            <Bulk kind="pending" nonce={nonce} initial={prefillFor === "pending" ? prefill : ""} />
+          </Tabs.Content>
+          <Tabs.Content value="import">
+            <p className="text-13 text-text-2">{t("add.import.body")}</p>
+            <Button
+              className="mt-4"
+              onClick={() => {
+                set({ open: false });
+                useUi.setState({ importOpen: true });
+              }}
+            >
+              {t("add.import.cta")}
+            </Button>
+          </Tabs.Content>
+        </div>
       </Tabs.Root>
     </Sheet>
   );
@@ -147,7 +151,7 @@ function SignIn() {
         // a ticked, empty password would save nothing without saying so
         disabled={waiting || (savePw && !pw)}
       >
-        <LogIn size={16} strokeWidth={2} />
+        <LogIn size={16} strokeWidth={1.75} />
         {waiting ? t("add.signin.waiting") : t("empty.signIn")}
       </Button>
       {waiting && (

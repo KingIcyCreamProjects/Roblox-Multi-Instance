@@ -50,9 +50,10 @@ export function FirstRun() {
     } catch (e) {
       setServerErr(vaultError(e));
     } finally {
-      setPending(false);
       // also on failure: e.g. "A vault already exists." means the gate should move on
       await qc.invalidateQueries({ queryKey: ["vault"] });
+      // after the refetch: the cleared form must not flash back before the app takes over
+      setPending(false);
     }
   };
 
@@ -68,7 +69,9 @@ export function FirstRun() {
   };
 
   return (
-    <main className="grid min-h-full place-items-center p-6">
+    // anchored from the top, not centred: picking "OS" or typing changes the form's height, and a
+    // centred form would move its options out from under the pointer
+    <main className="grid min-h-full content-start justify-items-center p-6 pt-[clamp(1.5rem,14vh,8rem)]">
       <form onSubmit={submit} className="flex w-full max-w-[25rem] flex-col gap-3.5" noValidate>
         <GateHead title={t("vault.first.title")}>
           <p className="-mt-1.5 mb-1.5 text-12 text-text-3">{t("vault.first.body")}</p>

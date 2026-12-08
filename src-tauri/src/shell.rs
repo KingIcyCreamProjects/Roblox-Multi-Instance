@@ -26,6 +26,32 @@ const HINT_NONE: u8 = 0;
 const HINT_DUE: u8 = 1;
 const HINT_SHOWN: u8 = 2;
 static PENDING: Mutex<Option<tauri_plugin_updater::Update>> = Mutex::new(None);
+/// The check RMI runs as it opens holds the update screen at most this long.
+const START_CHECK: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What the update screen shows (`update_phase`), like a game launcher: the check as RMI
+/// opens, then any install. `Done`: the app itself. Starts as `Checking` so a page that asks
+/// before `init` gets the screen, not a flash of the app.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "phase", rename_all = "camelCase")]
+pub enum Phase {
+    Checking,
+    Installing { version: String },
+    Done,
+}
+static PHASE: Mutex<Phase> = Mutex::new(Phase::Checking);
+/// Download progress for the update screen: `[bytes so far, total or null]`.
+pub const UPDATE_PROGRESS: &str = "update://progress";
+
+fn set_phase(app: &AppHandle, p: Phase) {
+    *PHASE.lock().unwrap_or_else(|e| e.into_inner()) = p;
+    crate::commands::state_changed(app, &["updatePhase"]);
+}
+
+#[tauri::command]
+pub fn update_phase() -> Phase {
+    PHASE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 /// Submenu entries as (menu id, label). Empty = submenu disabled.
 #[derive(Debug, PartialEq)]
@@ -482,6 +508,9 @@ pub fn on_close(w: &Window, api: &tauri::CloseRequestApi) {
 pub fn init(app: &AppHandle) {
     sync_tray(app);
     let isolated = crate::paths::override_dir().is_some(); // E2E: no login item, no updater
+    if isolated || app.state::<AppState>().portable || !flag(app, "/updates/auto") {
+        set_phase(app, Phase::Done); // no check this start: the update screen steps aside
+    }
     if !isolated {
         read_autostart(app);
     }
@@ -527,7 +556,15 @@ pub fn init(app: &AppHandle) {
         let mut at_start = true;
         loop {
             if flag(&h, "/updates/auto") {
-                quiet_check(&h).await;
+                if !at_start {
+                    quiet_check(&h).await;
+                } else if tokio::time::timeout(START_CHECK, quiet_check(&h))
+                    .await
+                    .is_err()
+                {
+                    // the update screen waits on it: a stalled connection must not hold RMI shut
+                    log::info!("update check at start took too long: skipped");
+                }
                 // Only when RMI opens, like a game launcher: a session in use is never
                 // restarted under the user. A later find waits for the next open (or Settings).
                 let found = PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_some();
@@ -539,6 +576,9 @@ pub fn init(app: &AppHandle) {
                         log::info!("update not installed at start: {e}");
                     }
                 }
+            }
+            if at_start {
+                set_phase(&h, Phase::Done); // up to date, offline, or the install failed
             }
             at_start = false;
             START_CHECKED.store(true, Ordering::SeqCst);
@@ -646,12 +686,41 @@ async fn install(app: &AppHandle, at_start: bool) -> CmdResult<()> {
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .ok_or("No update to install.")?;
+    // The update screen covers the app until RMI restarts; a failure hands it back.
+    set_phase(
+        &app,
+        Phase::Installing {
+            version: u.version.clone(),
+        },
+    );
+    let r = install_held(&app, u, at_start).await;
+    set_phase(&app, Phase::Done);
+    r
+}
+
+/// `install` with the install slot held. Returns only on failure.
+async fn install_held(
+    app: &AppHandle,
+    u: tauri_plugin_updater::Update,
+    at_start: bool,
+) -> CmdResult<()> {
+    let app = app.clone();
     let fail = |e: tauri_plugin_updater::Error| {
         let m = format!("The update could not be installed: {e}");
         log::warn!("{m}");
         m
     };
-    let bytes = u.download(|_, _| {}, || {}).await.map_err(fail)?;
+    let (mut got, mut shown) = (0u64, u64::MAX);
+    let on_chunk = |n: usize, total: Option<u64>| {
+        got += n as u64;
+        // per whole percent (per MiB when the size is unknown), not per chunk
+        let step = total.map_or(got >> 20, |t| got * 100 / t.max(1));
+        if step != shown {
+            shown = step;
+            let _ = app.emit(UPDATE_PROGRESS, (got, total));
+        }
+    };
+    let bytes = u.download(on_chunk, || {}).await.map_err(fail)?;
     // Windows exits inside `install` (no RunEvent::Exit): stop background work first, but keep
     // the vault open so a failure still shows in Settings. Elsewhere restart() -> Exit -> shutdown.
     let was_running = cfg!(windows) && pause(&app).await;
@@ -732,6 +801,19 @@ mod tests {
         up.tracker_id = "t5".into();
         let all = [acct("1", false, 0, Some("Main"), "alice"), up];
         assert_eq!(login_ids("main, eve", &all, &["t5".into()]), ["1"]);
+    }
+
+    #[test]
+    fn update_screen_phases_as_the_page_reads_them() {
+        let j = |p: Phase| serde_json::to_value(p).unwrap();
+        assert_eq!(j(Phase::Checking), json!({ "phase": "checking" }));
+        assert_eq!(
+            j(Phase::Installing {
+                version: "1.2.0".into()
+            }),
+            json!({ "phase": "installing", "version": "1.2.0" })
+        );
+        assert_eq!(j(Phase::Done), json!({ "phase": "done" }));
     }
 
     #[test]

@@ -459,11 +459,11 @@ export function Info() {
               <dt className="text-text-3">{t("tools.info.created")}</dt>
               <dd className="text-text-1 tnum">{new Date(d.created).toLocaleDateString(LOCALE)}</dd>
               <dt className="text-text-3">{t("tools.info.id")}</dt>
-              <dd data-pii className="text-text-1 tnum">
+              <dd data-pii data-selectable className="text-text-1 tnum">
                 {d.userId}
               </dd>
               <dt className="text-text-3">{t("tools.info.profile")}</dt>
-              <dd data-pii className="truncate text-text-1">
+              <dd data-pii data-selectable className="truncate text-text-1">
                 {d.profileUrl}
               </dd>
             </dl>
@@ -496,7 +496,7 @@ export function Info() {
                   {saved ? (
                     <>
                       {t("tools.info.exportOk")}{" "}
-                      <span data-pii className="break-all text-text-2">
+                      <span data-pii data-selectable className="break-all text-text-2">
                         {saved}
                       </span>
                     </>

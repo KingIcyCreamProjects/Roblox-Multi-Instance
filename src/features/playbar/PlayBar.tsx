@@ -49,17 +49,7 @@ const MAX_STACK = 5;
 
 /** One avatar in the capsule. With motion, a fixed clone flies from the row (transform only,
  * in a portal so the capsule's overflow can't clip it); the slot shows once it lands. */
-function Slot({
-  a,
-  launched,
-  born,
-  fly,
-}: {
-  a: AccountView;
-  launched: boolean;
-  born: number;
-  fly: boolean;
-}) {
+function Slot({ a, launched, fly }: { a: AccountView; launched: boolean; fly: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [flight, setFlight] = useState<{
     left: number;
@@ -73,28 +63,26 @@ function Slot({
   const shown = landed || !fly;
   useLayoutEffect(() => {
     if (!fly) return;
-    // wait for the button-to-capsule morph so the landing spot is stable
-    const id = setTimeout(
-      () => {
-        const from = document
-          .getElementById(`row-${a.id}`)
-          ?.querySelector("[data-avatar]")
-          ?.getBoundingClientRect();
-        const to = ref.current?.getBoundingClientRect();
-        if (from?.width && to?.width)
-          setFlight({
-            left: to.left,
-            top: to.top,
-            dx: from.left - to.left,
-            dy: from.top - to.top,
-            s: from.width / to.width,
-          });
-        else setLanded(true); // row scrolled away: just appear
-      },
-      Math.max(0, born + MORPH_S * 1000 - Date.now()),
-    );
+    // every new slot widens the capsule, which morphs for MORPH_S: wait it out so the landing
+    // spot is where the slot ends up, not where it is mid-morph
+    const id = setTimeout(() => {
+      const from = document
+        .getElementById(`row-${a.id}`)
+        ?.querySelector("[data-avatar]")
+        ?.getBoundingClientRect();
+      const to = ref.current?.getBoundingClientRect();
+      if (from?.width && to?.width)
+        setFlight({
+          left: to.left,
+          top: to.top,
+          dx: from.left - to.left,
+          dy: from.top - to.top,
+          s: from.width / to.width,
+        });
+      else setLanded(true); // row scrolled away: just appear
+    }, MORPH_S * 1000);
     return () => clearTimeout(id);
-  }, [a.id, born, fly]);
+  }, [a.id, fly]);
   return (
     <span className="relative -ml-2 shrink-0 first:ml-0">
       <span
@@ -134,15 +122,24 @@ function Slot({
   );
 }
 
-function Capsule({ focusCancel }: { focusCancel: boolean }) {
+/** `batch` and `states` come from PlayButton: it owns the pill's `layout` node, and Motion only
+ * animates the pill's width when that component renders with the new content. */
+function Capsule({
+  batch,
+  states,
+  focusCancel,
+}: {
+  batch: NonNullable<ReturnType<typeof useLaunch.getState>["batch"]>;
+  states: NonNullable<ReturnType<typeof useBatchStates>>;
+  focusCancel: boolean;
+}) {
   const accounts = useAccounts().data?.accounts ?? [];
-  const batch = useLaunch((s) => s.batch)!;
-  const states = useBatchStates() ?? {};
   const { cancel } = usePlay();
   const reduced = !!useReducedMotionConfig();
-  const [born] = useState(Date.now);
   const total = batch.ids.length;
   const started = batch.ids.filter((id) => states[id] && states[id] !== "queued");
+  // already started when the capsule mounts (a route change mid-launch): shown, not flown again
+  const [seen] = useState(() => new Set(started));
   const d = batch.done;
   if (d) {
     const bad = d.failed + d.cancelled;
@@ -186,8 +183,7 @@ function Capsule({ focusCancel }: { focusCancel: boolean }) {
               key={a.id}
               a={a}
               launched={states[a.id] === "launched"}
-              born={born}
-              fly={!reduced}
+              fly={!reduced && !seen.has(a.id)}
             />
           ))}
           {more > 0 && <span className="ml-1 shrink-0 tnum">+{more}</span>}
@@ -203,7 +199,7 @@ function Capsule({ focusCancel }: { focusCancel: boolean }) {
           autoFocus={focusCancel}
           aria-disabled={!!batch.cancel}
           onClick={cancel}
-          className="h-7 shrink-0 rounded-full bg-accent-ink/12 px-3 text-13 font-semibold text-accent-ink transition-colors hover:bg-accent-ink/20 aria-disabled:opacity-50"
+          className="h-7 shrink-0 rounded-full bg-accent-ink/12 px-3 text-13 font-semibold text-accent-ink transition-colors duration-[var(--dur-quick)] hover:bg-accent-ink/20 aria-disabled:opacity-50"
         >
           {t("launch.cancel")}
         </button>
@@ -251,7 +247,9 @@ function PlayButton({
   onPlay: (fromButton: boolean) => void;
 }) {
   const ids = useUi((u) => u.sel.ids);
-  const running = useLaunch((s) => !!s.batch);
+  const batch = useLaunch((s) => s.batch);
+  const states = useBatchStates();
+  const running = !!batch;
   // the last play came from a focused Play button (not Enter, menus, tray or an adopted batch)
   const hadFocus = useLaunch((s) => s.focus);
   const btn = useRef<HTMLButtonElement>(null);
@@ -275,8 +273,8 @@ function PlayButton({
       )}
       style={{ borderRadius: 999 }}
     >
-      {running ? (
-        <Capsule focusCancel={hadFocus} />
+      {batch ? (
+        <Capsule batch={batch} states={states ?? {}} focusCancel={hadFocus} />
       ) : (
         <Tip text={reason}>
           <motion.button
@@ -287,8 +285,10 @@ function PlayButton({
             aria-describedby={reason ? reasonId : undefined}
             onClick={(e) => onPlay(document.activeElement === e.currentTarget)}
             className={clsx(
-              "inline-flex h-10 min-w-0 items-center gap-2 px-5 text-14 font-semibold whitespace-nowrap text-accent-ink transition-colors hover:bg-accent-hover focus-visible:shadow-[inset_0_0_0_2px_var(--on-image)] active:bg-accent-press",
-              reason && "cursor-not-allowed text-text-3 hover:bg-transparent active:bg-transparent",
+              // rounded like the pill that clips it, or the inset ring shows as two cut lines
+              "inline-flex h-10 min-w-0 items-center gap-2 rounded-full px-5 text-14 font-semibold whitespace-nowrap text-accent-ink transition-colors duration-[var(--dur-quick)] hover:bg-accent-hover focus-visible:shadow-[inset_0_0_0_2px_var(--on-image)] active:bg-accent-press",
+              reason &&
+                "cursor-not-allowed text-text-3 hover:bg-transparent focus-visible:shadow-[inset_0_0_0_2px_var(--accent-text)] active:bg-transparent",
             )}
           >
             <Play
@@ -330,7 +330,7 @@ function MultiBanner({ msg = t("play.multiBlocked") }: { msg?: string }) {
         type="button"
         aria-label={t("error.dismiss")}
         onClick={() => setGone(true)}
-        className="inline-grid size-7 place-items-center rounded-control text-text-3 hover:bg-surface-3 hover:text-text-1"
+        className="inline-grid size-7 place-items-center rounded-control text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1"
       >
         <X size={14} strokeWidth={1.75} />
       </button>
@@ -431,7 +431,7 @@ export function PlayBar() {
                 type="button"
                 aria-label={t("playbar.destClear")}
                 onClick={() => usePlayBar.getState().setDestination("")}
-                className="inline-grid size-6 shrink-0 place-items-center rounded-control text-text-3 hover:bg-surface-3 hover:text-text-1"
+                className="inline-grid size-6 shrink-0 place-items-center rounded-control text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1"
               >
                 <X size={13} strokeWidth={1.75} />
               </button>
@@ -439,14 +439,10 @@ export function PlayBar() {
           )}
           <span className="flex-1" />
           {caps?.windowRect && (
-            <button
-              type="button"
-              onClick={() => setGridOpen(true)}
-              className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-surface-3 px-5 text-13 font-semibold text-text-1 shadow-[inset_0_1px_0_rgb(255_255_255/0.14)] hover:bg-surface-4"
-            >
-              <Grid2X2 size={16} aria-hidden />
+            <Button pill className="shrink-0" onClick={() => setGridOpen(true)}>
+              <Grid2X2 size={16} strokeWidth={1.75} aria-hidden />
               <span>{t("grid.arrange")}</span>
-            </button>
+            </Button>
           )}
           <PlayButton
             reason={reason}
@@ -458,16 +454,18 @@ export function PlayBar() {
             onPlay={tryPlay}
           />
           {!running && (
-            <button
-              ref={chevron}
-              type="button"
-              aria-label={t("playbar.once")}
-              aria-expanded={onceOpen}
-              onClick={() => setOnceOpen((o) => !o)}
-              className="-ml-1 inline-grid size-10 shrink-0 place-items-center rounded-full bg-surface-3 text-text-1 shadow-[inset_0_1px_0_rgb(255_255_255/0.14)] hover:bg-surface-4"
-            >
-              <ChevronUp size={16} strokeWidth={2} aria-hidden />
-            </button>
+            <Tip text={onceOpen ? null : t("playbar.once")}>
+              <button
+                ref={chevron}
+                type="button"
+                aria-label={t("playbar.once")}
+                aria-expanded={onceOpen}
+                onClick={() => setOnceOpen((o) => !o)}
+                className="-ml-1 inline-grid size-10 shrink-0 place-items-center rounded-full bg-surface-3 text-text-1 shadow-[inset_0_1px_0_rgb(255_255_255/0.14)] transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 focus-visible:shadow-[var(--focus-ring)] active:bg-surface-2"
+              >
+                <ChevronUp size={16} strokeWidth={1.75} aria-hidden />
+              </button>
+            </Tip>
           )}
         </div>
       </div>
@@ -502,7 +500,7 @@ function PlayOnce({
     <div
       role="dialog"
       aria-label={t("playbar.once")}
-      className="glass absolute right-7 bottom-[calc(100%+8px)] z-40 flex w-90 flex-col gap-3 rounded-panel p-4"
+      className="glass absolute right-7 bottom-[calc(100%+8px)] z-40 flex w-90 origin-bottom-right animate-[menu-in_var(--dur-quick)_var(--ease-out)] flex-col gap-3 rounded-panel p-4"
     >
       <label htmlFor={id} className="text-12 font-medium text-text-2">
         {t("playbar.once")}
@@ -536,7 +534,7 @@ function PlayOnce({
       />
       <Button
         variant="primary"
-        className="aria-disabled:bg-surface-3 aria-disabled:text-text-3 aria-disabled:shadow-none"
+        className="aria-disabled:bg-surface-3 aria-disabled:text-text-3 aria-disabled:shadow-none aria-disabled:focus-visible:shadow-[var(--focus-ring)]"
         aria-disabled={!!reason}
         title={reason ?? undefined}
         onClick={go}

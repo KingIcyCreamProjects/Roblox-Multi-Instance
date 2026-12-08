@@ -52,7 +52,7 @@ export function Step({
       className={clsx(
         "flex items-start gap-3.5 border-b border-hairline px-3 py-3.5",
         state === "current" &&
-          "rounded-control bg-surface-2 shadow-[inset_0_0_0_1px_var(--hairline)]",
+          "rounded-control border-transparent bg-surface-2 shadow-[inset_0_0_0_1px_var(--hairline)]",
         state === "upcoming" && "opacity-50",
       )}
     >
@@ -205,7 +205,7 @@ export function FriendSetup({ onManual }: { onManual: () => void }) {
       <button
         type="button"
         onClick={onManual}
-        className="mt-3 text-13 text-text-2 underline underline-offset-2 hover:text-text-1"
+        className="mt-3 inline-flex min-h-6 items-center text-13 text-text-2 underline underline-offset-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1"
       >
         {t("fs.own")}
       </button>

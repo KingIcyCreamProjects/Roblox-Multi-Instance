@@ -1,4 +1,4 @@
-use super::{Capabilities, Guard, Platform, RobloxInstall};
+use super::{Capabilities, Gpu, Guard, Platform, RobloxInstall};
 use std::{
     collections::HashMap,
     io,
@@ -58,6 +58,8 @@ use windows_sys::Win32::{
         },
     },
 };
+
+mod gpu;
 
 /// Anti-AFK focus swap (see `Platform::nudge`).
 mod nudge {
@@ -921,6 +923,14 @@ impl Platform for Windows {
             .share_mode(0)
             .open(p)?;
         Ok(Box::new(f))
+    }
+
+    fn gpus(&self) -> Vec<Gpu> {
+        gpu::list()
+    }
+
+    fn set_gpu(&self, data_dir: &Path, id: &str) {
+        gpu::set(data_dir, id);
     }
 }
 

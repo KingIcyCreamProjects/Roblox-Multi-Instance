@@ -1,6 +1,11 @@
 import * as ToggleGroup from "@radix-ui/react-toggle-group";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import clsx from "clsx";
 import { Copy, LayoutGrid, List, MapPin, Play, Search, Server, Star, X } from "lucide-react";
 import { useState } from "react";
@@ -38,6 +43,8 @@ export function useGames(query: string) {
         : call("games_discover").then((games) => ({ games, nextPageToken: null })),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextPageToken,
+    // a new search keeps the old results on screen until its own arrive, not a skeleton flash
+    placeholderData: keepPreviousData,
     staleTime: 10 * 60_000,
     meta: { silent: true },
   });
@@ -97,14 +104,14 @@ export function Games() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => e.key === "Escape" && q && (e.stopPropagation(), setQ(""))}
-            className="h-8 w-full rounded-control bg-field pr-8 pl-8 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] transition-colors placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] [&::-webkit-search-cancel-button]:hidden"
+            className="h-8 w-full rounded-control bg-field pr-8 pl-8 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] transition-shadow duration-[var(--dur-quick)] placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] [&::-webkit-search-cancel-button]:hidden"
           />
           {q && (
             <button
               type="button"
               aria-label={t("games.clear")}
               onClick={() => setQ("")}
-              className="absolute top-1/2 right-1 inline-grid size-6 -translate-y-1/2 place-items-center rounded-chip text-text-3 hover:bg-surface-4 hover:text-text-1"
+              className="absolute top-1/2 right-1 inline-grid size-6 -translate-y-1/2 place-items-center rounded-chip text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 hover:text-text-1"
             >
               <X size={12} strokeWidth={1.75} />
             </button>
@@ -129,7 +136,7 @@ export function Games() {
                 <ToggleGroup.Item
                   value={v}
                   aria-label={t(label)}
-                  className="inline-grid h-7 w-9 place-items-center rounded-full text-text-3 transition-colors hover:text-text-1 data-[state=on]:bg-surface-4 data-[state=on]:text-text-1"
+                  className="inline-grid h-7 w-9 place-items-center rounded-full text-text-3 transition-colors duration-[var(--dur-quick)] hover:text-text-1 data-[state=on]:bg-surface-4 data-[state=on]:text-text-1"
                 >
                   <Icon size={14} strokeWidth={1.75} />
                 </ToggleGroup.Item>
@@ -284,8 +291,9 @@ function Details({ g }: { g: GameTile }) {
         <IconButton
           label={fav ? t("games.unfavorite") : t("games.favorite")}
           aria-busy={favBusy || undefined}
-          disabled={favBusy || (!favs && !favsErr)}
-          onClick={() => void (favs ? toggleFav() : refetchFavs())}
+          // busy blocks the click without the disabled dim: the star must not blink on every save
+          disabled={!favs && !favsErr}
+          onClick={() => !favBusy && void (favs ? toggleFav() : refetchFavs())}
         >
           <Star size={16} strokeWidth={1.75} fill={fav ? "currentColor" : "none"} />
         </IconButton>

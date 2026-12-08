@@ -48,8 +48,10 @@ function Detail({ u }: { u: Update }) {
     <article className="flex flex-col gap-4">
       <button
         type="button"
+        // the list row that opened this is gone: focus lands here, which also scrolls to the top
+        autoFocus
         onClick={() => useUpdateLog.setState({ pick: null })}
-        className="-ml-2 inline-flex items-center gap-1 self-start rounded-control px-2 py-1 text-13 font-medium text-text-2 hover:bg-surface-3 hover:text-text-1"
+        className="-ml-2 inline-flex items-center gap-1 self-start rounded-control px-2 py-1 text-13 font-medium text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1 active:bg-surface-2"
       >
         <ChevronLeft size={14} strokeWidth={1.75} aria-hidden />
         {t("updates.all")}
@@ -99,7 +101,7 @@ function List() {
           <button
             type="button"
             onClick={() => useUpdateLog.setState({ pick: u.version })}
-            className="flex w-full items-center gap-3 rounded-control bg-surface-2 px-4 py-3 text-left shadow-[inset_0_0_0_1px_var(--hairline)] hover:bg-surface-3 focus-visible:shadow-[var(--focus-ring)]"
+            className="flex w-full items-center gap-3 rounded-control bg-surface-2 px-4 py-3 text-left shadow-[inset_0_0_0_1px_var(--hairline)] transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 focus-visible:shadow-[var(--focus-ring)] active:bg-surface-2"
           >
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-2 text-12 text-text-3">
@@ -131,6 +133,8 @@ export function UpdateLog() {
       title={t("updates.title")}
       description={t("updates.desc")}
       width={520}
+      // fixed: the list and a release's notes differ in height
+      height={560}
       centered
     >
       {u ? <Detail u={u} /> : <List />}

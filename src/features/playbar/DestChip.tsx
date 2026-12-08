@@ -32,7 +32,8 @@ export function Chip({ id, input }: { id: string; input: string }) {
       <span
         id={id}
         data-testid="dest-loading"
-        className="h-3 w-24 shrink-0 animate-pulse rounded-full bg-[var(--skeleton)]"
+        // inline-block: a bare span ignores width and height, so the placeholder never showed
+        className="inline-block h-3 w-24 shrink-0 animate-pulse rounded-full bg-[var(--skeleton)]"
       />
     );
   const wrap = "flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden text-12";

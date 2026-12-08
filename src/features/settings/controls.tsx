@@ -1,7 +1,9 @@
 import * as Switch from "@radix-ui/react-switch";
+import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { call } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
 import type { Item } from "./catalog";
 
@@ -15,7 +17,8 @@ export function SubHeading({ children }: { children: ReactNode }) {
 }
 
 /** One padding for every list row inside a section. */
-export const listRowCls = "rounded-control px-3 py-2.5 hover:bg-surface-3/60";
+export const listRowCls =
+  "rounded-control px-3 py-2.5 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3/60";
 
 /** Label + one-line description on the left, control on the right. */
 export function Row({
@@ -48,7 +51,10 @@ export function Row({
           </p>
         )}
       </div>
-      <div className="flex max-w-[55%] min-w-0 shrink-0 items-center gap-3 pt-0.5">{children}</div>
+      {/* wraps: at a large UI scale a slider and its value do not fit side by side */}
+      <div className="flex max-w-[55%] min-w-0 shrink-0 flex-wrap items-center justify-end gap-3 pt-0.5">
+        {children}
+      </div>
     </div>
   );
 }
@@ -141,7 +147,7 @@ function NumberCtl({
           {...common}
           value={cur}
           onChange={(e) => commit(Number(e.target.value))}
-          className="range w-40 disabled:opacity-40"
+          className="range w-40 min-w-0 shrink disabled:opacity-40"
           style={
             {
               "--fill": `${fill}%`,
@@ -215,6 +221,40 @@ function TextCtl({
   );
 }
 
+/** Graphics card picker: "" = Windows decides. A saved card that is gone stays shown as such. */
+function GpuCtl({
+  id,
+  value,
+  disabled,
+  onCommit,
+}: {
+  id: string;
+  value: string;
+  disabled: boolean;
+  onCommit: (v: string) => void;
+}) {
+  const { data: gpus } = useQuery({ queryKey: ["gpus"], queryFn: () => call("gpu_list") });
+  const known = !value || !!gpus?.some((g) => g.id === value);
+  return (
+    <select
+      aria-labelledby={`${id}-l`}
+      aria-describedby={`${id}-d ${id}-n`}
+      disabled={disabled}
+      value={value}
+      onChange={(e) => onCommit(e.target.value)}
+      className={clsx(inputCls, "w-64 max-w-full")}
+    >
+      <option value="">{t("opt.gpuAuto")}</option>
+      {gpus?.map((g) => (
+        <option key={g.id} value={g.id}>
+          {g.name}
+        </option>
+      ))}
+      {!known && <option value={value}>{gpus ? t("opt.gpuGone") : value}</option>}
+    </select>
+  );
+}
+
 /** One catalog entry bound to its value. `reason` set = disabled with that explanation. */
 export function Setting({
   item,
@@ -249,6 +289,15 @@ export function Setting({
           </option>
         ))}
       </select>
+    );
+  else if (item.kind === "gpu")
+    ctl = (
+      <GpuCtl
+        id={id}
+        value={typeof value === "string" ? value : ""}
+        disabled={disabled}
+        onCommit={onChange}
+      />
     );
   else if (item.kind === "text")
     ctl = (

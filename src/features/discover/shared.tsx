@@ -117,8 +117,13 @@ export function Thumb({
           loading="lazy"
           decoding="async"
           draggable={false}
+          // fades in once loaded; an image already in the cache shows at once
+          ref={(el) => {
+            if (el?.complete) el.style.opacity = "1";
+          }}
+          onLoad={(e) => (e.currentTarget.style.opacity = "1")}
           onError={() => setFailed(src)}
-          className="absolute inset-0 size-full object-cover"
+          className="absolute inset-0 size-full object-cover opacity-0 transition-opacity duration-[var(--dur-base)]"
         />
       )}
       {children}
@@ -158,7 +163,7 @@ export const PanelEmpty = ({ children }: { children: ReactNode }) => (
 export function PanelTitle({ title, sub }: { title: string; sub?: ReactNode }) {
   return (
     <div className="min-w-0">
-      <h2 className="truncate text-[1.125rem] leading-tight font-semibold text-text-1">{title}</h2>
+      <h2 className="truncate text-16 leading-tight font-semibold text-text-1">{title}</h2>
       {sub && <p className="mt-0.5 truncate text-12 text-text-3">{sub}</p>}
     </div>
   );
@@ -187,14 +192,13 @@ export const FieldLabel = ({ children }: { children: ReactNode }) => (
 /** A list row that can be the picked one. */
 export const pickedCls = (on: boolean) =>
   clsx(
-    "rounded-control text-left transition-colors",
-    on
-      ? "bg-surface-3 shadow-[inset_0_0_0_1px_var(--hairline)] focus-visible:shadow-[var(--focus-ring)]"
-      : "hover:bg-surface-3/60",
+    // inset ring: these rows sit flush against their scroller, which clips an outer one
+    "rounded-control text-left transition-colors duration-[var(--dur-quick)] focus-visible:shadow-[inset_0_0_0_2px_var(--accent-text)]",
+    on ? "bg-surface-3 shadow-[inset_0_0_0_1px_var(--hairline)]" : "hover:bg-surface-3/60",
   );
 
 export const inputCls =
-  "h-[var(--control-h)] min-w-0 rounded-control border border-transparent bg-surface-3 px-2.5 text-13 text-text-1 placeholder:text-text-3 transition-colors hover:bg-surface-4 focus:border-hairline-strong disabled:opacity-40";
+  "h-[var(--control-h)] min-w-0 rounded-control border border-transparent bg-surface-3 px-2.5 text-13 text-text-1 placeholder:text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 focus:border-hairline-strong disabled:opacity-40";
 
 export function ErrorLine({ message, retry }: { message: string; retry: () => void }) {
   return (

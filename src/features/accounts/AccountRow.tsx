@@ -1,4 +1,5 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
+import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import { useSortable } from "@dnd-kit/sortable";
 import clsx from "clsx";
 import { Folder, FolderOpen, GripVertical, Pin } from "lucide-react";
@@ -7,6 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { runHere, useElsewhere, useMoving } from "@/features/devices/elsewhere";
 import { fileSrc, type AccountView, type LaunchTarget, type PresenceState } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
+import { SORT } from "@/lib/sort";
 import { DestLabel } from "./DestLabel";
 import { ago, initials, label } from "./model";
 import { GroupMenu, MoreMenu, RowMenu } from "./AccountMenu";
@@ -91,32 +93,160 @@ export function SessionBadge({ a }: { a: AccountView }) {
 /** Group header height at 100% UI scale (3.25rem): 40px row plus the gap above it. */
 export const HEAD_H = 52;
 
-/** Sortable wrapper styles: virtual offset plus the drag transform. */
-function place(start: number, transform: { y: number } | null, dragging: boolean): CSSProperties {
+/** Sortable wrapper styles. The virtual offset is `top`, not a transform: dnd-kit measures rows
+ * with their own transform ignored, so an offset inside it puts every row at the top of the list. */
+function place(
+  start: number,
+  s: { transform: { y: number } | null; transition?: string },
+): CSSProperties {
   return {
-    transform: `translate3d(0, ${start + (transform?.y ?? 0)}px, 0)`,
-    zIndex: dragging ? 2 : undefined,
+    top: start,
+    transform: s.transform ? `translate3d(0, ${s.transform.y}px, 0)` : undefined,
+    transition: s.transition,
   };
 }
 
-/** Memoised: scrolling re-renders the list, rows only re-render when their own props change. */
-export const AccountRow = memo(function AccountRow({
+const ROW_BOX = "relative mx-2 flex h-full items-center gap-3 rounded-control pr-2 pl-[1.875rem]";
+
+/** A row's tag tick, identity and status cells: the list row and its drag ghost draw the same. */
+function RowCells({
   a,
-  index,
-  start,
-  selected,
-  active,
-  selIds,
   dest,
-  calm,
-  dragDisabled,
-  onPick,
-  onOpen,
+  device,
 }: {
+  a: AccountView;
+  dest: LaunchTarget | null | undefined;
+  /** paired computer it runs on: presence still says "In game", so say where too */
+  device?: string;
+}) {
+  const state = a.presence?.state ?? "offline";
+  const game = state === "in_game" ? a.presence?.gameName : null;
+  return (
+    <>
+      {a.color && (
+        <span
+          aria-hidden
+          className="absolute top-3 bottom-3 left-1.5 w-[3px] rounded-full"
+          style={{ background: `var(--tag-${a.color})` }}
+        />
+      )}
+      {/* the name keeps room first: presence text and destination give way when narrow */}
+      <span role="gridcell" className="flex min-w-[6rem] flex-1 items-center gap-3">
+        <span className="relative shrink-0">
+          <Avatar a={a} size={28} round />
+          <span
+            aria-hidden
+            className={clsx(
+              "absolute -right-px -bottom-px size-2 rounded-full shadow-[0_0_0_2px_var(--glass)]",
+              presenceDot[state],
+            )}
+          />
+        </span>
+        <span className="flex min-w-0 flex-1 items-baseline gap-3">
+          <span data-pii className="truncate text-14 font-semibold text-text-1">
+            {label(a)}
+          </span>
+          {a.pinned && (
+            <Pin
+              size={12}
+              strokeWidth={2}
+              className="shrink-0 self-center text-text-3"
+              aria-label={t("accounts.pinned")}
+            />
+          )}
+          <span className="shrink-0 text-12 text-text-3 @max-[26rem]:sr-only">
+            {t(presenceKey[state])}
+          </span>
+          {game && <span className="sr-only">, {game}</span>}
+          {device && (
+            // a long computer name gives way to the account name, not the other way round
+            <span className="max-w-[40%] min-w-0 truncate text-12 text-text-3 @max-[26rem]:sr-only">
+              {t("elsewhere.on", { device })}
+            </span>
+          )}
+        </span>
+      </span>
+      <span role="gridcell" className="flex max-w-[40%] min-w-0 shrink-[3] items-center gap-2">
+        {a.friendPaused && (
+          <span className="shrink-0 rounded-chip border border-warn/40 px-1.5 py-px text-12 font-medium whitespace-nowrap text-warn">
+            {t("friend.paused")}
+          </span>
+        )}
+        <SessionBadge a={a} />
+        {dest && (
+          <span className="min-w-0 truncate text-12 text-text-3 @max-[30rem]:hidden">
+            <DestLabel d={dest} />
+          </span>
+        )}
+      </span>
+    </>
+  );
+}
+
+/** The row in the air (DragOverlay): the same cells, no menus or handlers. */
+export function RowGhost({ a, dest }: { a: AccountView; dest: LaunchTarget | null | undefined }) {
+  const where = useElsewhere().get(a.userId ?? NaN);
+  return (
+    // the plain outer box is what dnd-kit measures for the drop; the lift scale is on the inner one
+    <div className="h-full">
+      <div className={clsx(ROW_BOX, "drag-ghost")}>
+        <RowCells a={a} dest={dest} device={where?.device} />
+        <span className="flex shrink-0 items-center pr-7 text-text-1">
+          <span className="inline-grid h-7 w-5 place-items-center">
+            <GripVertical size={14} strokeWidth={1.75} />
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** A group header in the air: its name and count. */
+export function GroupGhost({ name, count }: { name: string; count: number }) {
+  return (
+    <div className="flex h-full items-end px-2">
+      <div className="drag-ghost flex h-10 flex-1 items-center gap-1 rounded-control px-2">
+        <span className="inline-grid size-8 shrink-0 place-items-center text-text-2">
+          <Folder size={16} strokeWidth={1.75} aria-hidden />
+        </span>
+        <span className="flex min-w-0 flex-1 items-center gap-2.5 px-1">
+          <span data-pii className="truncate text-14 font-semibold text-text-1">
+            {name}
+          </span>
+          <span className="shrink-0 text-12 font-medium text-text-3 tnum">{count}</span>
+        </span>
+        <span className="flex shrink-0 items-center pr-7 text-text-1">
+          <span className="inline-grid h-7 w-5 place-items-center">
+            <GripVertical size={14} strokeWidth={1.75} />
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** The sortable shell. dnd-kit re-renders it on every drag step, so the row itself is a memoised
+ * child (`Row`): scrolling and dragging only re-render a row when its own props change. */
+export const AccountRow = memo(function AccountRow({
+  start,
+  ...row
+}: RowProps & { start: number }) {
+  const s = useSortable({ id: row.a.id, disabled: row.dragDisabled, transition: SORT });
+  return (
+    <div
+      ref={s.setNodeRef}
+      className={clsx("absolute inset-x-0", s.isDragging && "drag-slot")}
+      style={{ ...place(start, s), height: "var(--row-h)" }}
+    >
+      <Row {...row} gripRef={s.setActivatorNodeRef} grip={s.listeners} />
+    </div>
+  );
+});
+
+type RowProps = {
   a: AccountView;
   /** 0-based position in the flat list (aria-rowindex is 1-based) */
   index: number;
-  start: number;
   selected: boolean;
   /** keyboard cursor: aria-activedescendant target, and the row whose "…" is tabbable */
   active: boolean;
@@ -129,11 +259,26 @@ export const AccountRow = memo(function AccountRow({
   dragDisabled: boolean;
   onPick: (e: MouseEvent, id: string, force?: "replace") => void;
   onOpen: (id: string) => void;
+};
+
+const Row = memo(function Row({
+  a,
+  index,
+  selected,
+  active,
+  selIds,
+  dest,
+  calm,
+  dragDisabled,
+  onPick,
+  onOpen,
+  gripRef,
+  grip,
+}: RowProps & {
+  gripRef: (el: HTMLElement | null) => void;
+  grip: DraggableSyntheticListeners;
 }) {
-  const s = useSortable({ id: a.id, disabled: dragDisabled });
   const menuIds = selected ? selIds : [a.id];
-  const state = a.presence?.state ?? "offline";
-  const game = state === "in_game" ? a.presence?.gameName : null;
   // a row menu is open: no "Last played" tooltip on top of it
   const [menu, setMenu] = useState(false);
   // always controlled: switching `open` between undefined and false makes Radix warn
@@ -142,143 +287,76 @@ export const AccountRow = memo(function AccountRow({
   const where = useElsewhere().get(a.userId ?? NaN);
   const moving = useMoving((m) => m.ids.includes(a.id));
   return (
-    <div
-      ref={s.setNodeRef}
-      className={clsx("absolute inset-x-0 top-0", s.isDragging && "opacity-90")}
-      style={{
-        ...place(start, s.transform, s.isDragging),
-        height: "var(--row-h)",
-        transition: s.transition,
-      }}
-    >
-      <Tooltip.Root delayDuration={700} open={!menu && tip} onOpenChange={setTip}>
-        <RowMenu a={a} ids={menuIds} onOpenChange={setMenu}>
-          <Tooltip.Trigger asChild>
-            <div
-              id={`row-${a.id}`}
-              role="row"
-              aria-rowindex={index + 1}
-              aria-selected={selected}
-              onMouseDown={(e) => e.button === 0 && e.preventDefault()}
-              onClick={(e) => onPick(e, a.id)}
-              onDoubleClick={() => onOpen(a.id)}
-              // replace: macOS Ctrl+click is a right-click and must not toggle into the selection
-              onContextMenu={(e) => !selected && onPick(e, a.id, "replace")}
-              className={clsx(
-                "group/row relative mx-2 flex h-full items-center gap-3 rounded-control pr-2 pl-[1.875rem] transition-colors duration-[var(--dur-quick)]",
-                selected && !calm
-                  ? "bg-surface-3 shadow-[inset_0_0_0_1px_var(--hairline-strong)]"
-                  : "hover:bg-surface-2",
-                active && "row-active",
-                s.isDragging && "bg-surface-3 shadow-float",
-              )}
-            >
-              {a.color && (
-                <span
-                  aria-hidden
-                  className="absolute top-3 bottom-3 left-1.5 w-[3px] rounded-full"
-                  style={{ background: `var(--tag-${a.color})` }}
-                />
-              )}
-              {/* the name keeps room first: presence text and destination give way when narrow */}
-              <span role="gridcell" className="flex min-w-[6rem] flex-1 items-center gap-3">
-                <span className="relative shrink-0">
-                  <Avatar a={a} size={28} round />
-                  <span
-                    aria-hidden
-                    className={clsx(
-                      "absolute -right-px -bottom-px size-2 rounded-full shadow-[0_0_0_2px_var(--glass)]",
-                      presenceDot[state],
-                    )}
-                  />
-                </span>
-                <span className="flex min-w-0 flex-1 items-baseline gap-3">
-                  <span data-pii className="truncate text-14 font-semibold text-text-1">
-                    {label(a)}
-                  </span>
-                  {a.pinned && (
-                    <Pin
-                      size={12}
-                      strokeWidth={2}
-                      className="shrink-0 self-center text-text-3"
-                      aria-label={t("accounts.pinned")}
-                    />
-                  )}
-                  <span className="shrink-0 text-12 text-text-3 @max-[26rem]:sr-only">
-                    {t(presenceKey[state])}
-                  </span>
-                  {game && <span className="sr-only">, {game}</span>}
-                  {where && (
-                    <span className="shrink-0 text-12 text-text-3 @max-[26rem]:sr-only">
-                      {t("elsewhere.on", { device: where.device })}
-                    </span>
-                  )}
-                </span>
-              </span>
-              <span
-                role="gridcell"
-                className="flex max-w-[40%] min-w-0 shrink-[3] items-center gap-2"
-              >
-                {a.friendPaused && (
-                  <span className="shrink-0 rounded-chip border border-warn/40 px-1.5 py-px text-12 font-medium whitespace-nowrap text-warn">
-                    {t("friend.paused")}
-                  </span>
-                )}
-                <SessionBadge a={a} />
-                {dest && (
-                  <span className="min-w-0 truncate text-12 text-text-3 @max-[30rem]:hidden">
-                    <DestLabel d={dest} />
-                  </span>
-                )}
-              </span>
-              <span role="gridcell" className="flex shrink-0 items-center">
-                {where && (
-                  <Button
-                    sm
-                    variant="primary"
-                    className="mr-1"
-                    tabIndex={active ? 0 : -1}
-                    disabled={moving}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void runHere([a]);
-                    }}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                  >
-                    {t(moving ? "elsewhere.moving" : "elsewhere.runHere")}
-                  </Button>
-                )}
-                <button
-                  type="button"
-                  ref={s.setActivatorNodeRef}
-                  {...s.listeners}
-                  tabIndex={-1}
-                  aria-hidden
-                  disabled={dragDisabled}
-                  onClick={(e) => e.stopPropagation()}
-                  className="inline-grid h-7 w-5 cursor-grab touch-none place-items-center text-text-3 opacity-0 group-hover/row:opacity-100 hover:text-text-1 disabled:hidden"
-                >
-                  <GripVertical size={14} strokeWidth={1.75} />
-                </button>
-                <MoreMenu a={a} ids={menuIds} tabbable={active} onOpenChange={setMenu} />
-              </span>
-            </div>
-          </Tooltip.Trigger>
-        </RowMenu>
-        <Tooltip.Portal>
-          <Tooltip.Content
-            side="top"
-            align="end"
-            sideOffset={-6}
-            className="glass z-50 rounded-chip px-2 py-1 text-12 text-text-1 tnum"
+    <Tooltip.Root delayDuration={700} open={!menu && tip} onOpenChange={setTip}>
+      <RowMenu a={a} ids={menuIds} onOpenChange={setMenu}>
+        <Tooltip.Trigger asChild>
+          <div
+            id={`row-${a.id}`}
+            role="row"
+            aria-rowindex={index + 1}
+            aria-selected={selected}
+            onMouseDown={(e) => e.button === 0 && e.preventDefault()}
+            onClick={(e) => onPick(e, a.id)}
+            onDoubleClick={() => onOpen(a.id)}
+            // replace: macOS Ctrl+click is a right-click and must not toggle into the selection
+            onContextMenu={(e) => !selected && onPick(e, a.id, "replace")}
+            className={clsx(
+              ROW_BOX,
+              "group/row transition-colors duration-[var(--dur-quick)]",
+              selected && !calm
+                ? "bg-surface-3 shadow-[inset_0_0_0_1px_var(--hairline-strong)]"
+                : "hover:bg-surface-2",
+              active && "row-active",
+            )}
           >
-            {a.lastLaunchedAt
-              ? t("accounts.lastPlayed", { when: ago(a.lastLaunchedAt) })
-              : t("accounts.neverPlayed")}
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </div>
+            <RowCells a={a} dest={dest} device={where?.device} />
+            <span role="gridcell" className="flex shrink-0 items-center">
+              {where && (
+                <Button
+                  sm
+                  variant="primary"
+                  className="mr-1"
+                  tabIndex={active ? 0 : -1}
+                  disabled={moving}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void runHere([a]);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  {t(moving ? "elsewhere.moving" : "elsewhere.runHere")}
+                </Button>
+              )}
+              <button
+                type="button"
+                ref={gripRef}
+                {...grip}
+                tabIndex={-1}
+                aria-hidden
+                disabled={dragDisabled}
+                onClick={(e) => e.stopPropagation()}
+                className="inline-grid h-7 w-5 cursor-grab touch-none place-items-center text-text-3 opacity-0 transition-colors duration-[var(--dur-quick)] group-hover/row:opacity-100 hover:text-text-1 disabled:hidden"
+              >
+                <GripVertical size={14} strokeWidth={1.75} />
+              </button>
+              <MoreMenu a={a} ids={menuIds} tabbable={active} onOpenChange={setMenu} />
+            </span>
+          </div>
+        </Tooltip.Trigger>
+      </RowMenu>
+      <Tooltip.Portal>
+        <Tooltip.Content
+          side="top"
+          align="end"
+          sideOffset={-6}
+          className="glass z-50 rounded-chip px-2 py-1 text-12 text-text-1 tnum"
+        >
+          {a.lastLaunchedAt
+            ? t("accounts.lastPlayed", { when: ago(a.lastLaunchedAt) })
+            : t("accounts.neverPlayed")}
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
   );
 });
 
@@ -315,7 +393,7 @@ export function GroupHeader({
   onPlay: () => void;
   onRename: (to: string) => void;
 }) {
-  const s = useSortable({ id: `group:${name}`, disabled: dragDisabled });
+  const s = useSortable({ id: `group:${name}`, disabled: dragDisabled, transition: SORT });
   const Icon = collapsed ? Folder : FolderOpen;
   const [renaming, setRenaming] = useState(false);
   // Enter/Esc then the unmount blur: only the first one counts
@@ -332,12 +410,12 @@ export function GroupHeader({
       ref={s.setNodeRef}
       role="row"
       aria-rowindex={index + 1}
-      className="group/head absolute inset-x-0 top-0 flex items-end px-2"
-      style={{
-        ...place(start, s.transform, s.isDragging),
-        height: `${HEAD_H / 16}rem`,
-        transition: s.transition,
-      }}
+      className={clsx(
+        // the slot covers the 40px bar, not the gap above it
+        "group/head absolute inset-x-0 flex items-end px-2 [--slot-inset:0.75rem_0.5rem_0]",
+        s.isDragging && "drag-slot",
+      )}
+      style={{ ...place(start, s), height: `${HEAD_H / 16}rem` }}
     >
       <div
         role="gridcell"
@@ -346,7 +424,6 @@ export function GroupHeader({
           selected
             ? "bg-surface-3 shadow-[inset_0_0_0_1px_var(--hairline-strong)]"
             : "hover:bg-surface-2",
-          s.isDragging && "opacity-40",
         )}
       >
         <button
@@ -392,7 +469,7 @@ export function GroupHeader({
             <span data-pii className="truncate text-14 font-semibold text-text-1">
               {name}
             </span>
-            <span className="text-12 font-medium text-text-3 tnum">
+            <span className="shrink-0 text-12 font-medium whitespace-nowrap text-text-3 tnum">
               {count === total ? total : t("accounts.countOf", { n: count, total })}
             </span>
           </button>
@@ -428,8 +505,9 @@ export function GroupHeader({
 
 export function SkeletonRows({ n = 8 }: { n?: number }) {
   return (
-    // same offsets as the loaded list: toolbar, then rows (round avatar, name, trailing label)
-    <div aria-hidden className="flex flex-col pt-11">
+    // same offsets as the loaded list: toolbar and the first group header, then rows (round
+    // avatar, name, trailing label)
+    <div aria-hidden className="flex flex-col pt-24">
       {Array.from({ length: n }, (_, i) => (
         <div
           key={i}

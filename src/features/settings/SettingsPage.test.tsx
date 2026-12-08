@@ -486,6 +486,42 @@ test("Show usernames saves at once, never drafted", async () => {
   );
 });
 
+test("the graphics card picker lists the cards, drafts the pick and saves its id", async () => {
+  const user = userEvent.setup();
+  setup();
+  await tab(user, "roblox");
+  const box = await screen.findByRole("combobox", { name: t("set.client.gpu") });
+  expect(box).toHaveValue("");
+  await within(box).findByRole("option", { name: "NVIDIA GeForce GTX 1660" });
+  expect(within(box).getByRole("option", { name: t("opt.gpuAuto") })).toBeInTheDocument();
+  await user.selectOptions(box, "10DE&2184&00005678");
+  expect(screen.getByText(t("settings.unsaved1"))).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: t("settings.save") }));
+  await vi.waitFor(async () => {
+    const s = (await mockCall("settings_get")) as { client: { gpu: string } };
+    expect(s.client.gpu).toBe("10DE&2184&00005678");
+  });
+});
+
+test("a saved graphics card that is gone says Windows decides", async () => {
+  const user = userEvent.setup();
+  await mockCall("settings_set", { patch: { client: { gpu: "1002&13C0&00000001" } } });
+  setup();
+  await tab(user, "roblox");
+  const box = await screen.findByRole("combobox", { name: t("set.client.gpu") });
+  expect(await within(box).findByRole("option", { name: t("opt.gpuGone") })).toBeInTheDocument();
+  expect(box).toHaveValue("1002&13C0&00000001");
+});
+
+test.each(["macos", "linux"] as const)("the graphics card picker is hidden on %s", async (os) => {
+  const user = userEvent.setup();
+  Object.assign(mockCaps, { os });
+  setup();
+  await tab(user, "roblox");
+  await screen.findByRole("switch", { name: t("set.fps.unlock") });
+  expect(screen.queryByRole("combobox", { name: t("set.client.gpu") })).toBeNull();
+});
+
 test("on Linux a Windows-only control is disabled and says why", async () => {
   const user = userEvent.setup();
   Object.assign(mockCaps, { os: "linux", multiInstance: false, cookieLock: false });

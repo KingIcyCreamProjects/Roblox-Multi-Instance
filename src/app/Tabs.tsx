@@ -48,7 +48,11 @@ export function Tabs({ automation }: { automation: boolean }) {
     <nav
       aria-label={t("nav.main")}
       inert={remoteOpen}
-      className="flex gap-0.5 rounded-full bg-surface-3 p-1 shadow-[inset_0_0_0_1px_var(--hairline),inset_0_1px_0_rgb(255_255_255/0.18)]"
+      className={clsx(
+        "flex gap-0.5 rounded-full bg-surface-3 p-1 shadow-[inset_0_0_0_1px_var(--hairline),inset_0_1px_0_rgb(255_255_255/0.18)] transition-opacity duration-[var(--dur-base)]",
+        // blocked during a remote session: dimmed like the buttons beside it
+        remoteOpen && "opacity-40",
+      )}
     >
       {tabOrder(s)
         .filter((r) => r !== "automation" || automation)
@@ -64,7 +68,8 @@ export function Tabs({ automation }: { automation: boolean }) {
                   onClick={() => go(r)}
                   aria-current={active ? "page" : undefined}
                   className={clsx(
-                    "flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-13 font-semibold transition-colors duration-[var(--dur-quick)]",
+                    // box-shadow too: the active tab's glow fades with its fill
+                    "flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-13 font-semibold transition-[color,background-color,box-shadow] duration-[var(--dur-quick)]",
                     active
                       ? "bg-accent text-accent-ink shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_4px_12px_color-mix(in_oklch,var(--accent)_35%,transparent)]"
                       : "text-text-2 hover:bg-surface-3 hover:text-text-1",
@@ -94,7 +99,7 @@ export function Tabs({ automation }: { automation: boolean }) {
 }
 
 const arrow =
-  "inline-grid size-8 place-items-center rounded-control text-text-2 hover:bg-surface-3 hover:text-text-1 aria-disabled:opacity-30";
+  "inline-grid size-8 place-items-center rounded-control text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1 aria-disabled:opacity-30 aria-disabled:hover:bg-transparent aria-disabled:hover:text-text-2";
 
 /** Move tabs up and down; saves on every move. Used by the tour and Settings. */
 export function TabOrder() {
@@ -144,7 +149,7 @@ export function TabOrder() {
               aria-label={t("tabs.up", { name })}
               onClick={() => move(i, -1)}
             >
-              <ChevronUp size={16} aria-hidden />
+              <ChevronUp size={16} strokeWidth={1.75} aria-hidden />
             </button>
             <button
               type="button"
@@ -154,7 +159,7 @@ export function TabOrder() {
               aria-label={t("tabs.down", { name })}
               onClick={() => move(i, 1)}
             >
-              <ChevronDown size={16} aria-hidden />
+              <ChevronDown size={16} strokeWidth={1.75} aria-hidden />
             </button>
           </li>
         );

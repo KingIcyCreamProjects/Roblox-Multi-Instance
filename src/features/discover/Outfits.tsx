@@ -93,7 +93,7 @@ export function Outfits({
     body = (
       <Grid>
         {Array.from({ length: 8 }, (_, i) => (
-          <CardSkeleton key={i} />
+          <CardSkeleton key={i} embedded={embedded} />
         ))}
       </Grid>
     );
@@ -212,7 +212,7 @@ export function Outfits({
             <Thumb
               key={cur.id}
               src={cur.thumbnail}
-              className="aspect-square w-56 max-h-56 shrink-0 self-center rounded-panel"
+              className="aspect-square max-h-56 w-56 max-w-full shrink-0 self-center rounded-panel"
             />
             <PanelTitle
               title={cur.name}
@@ -241,7 +241,15 @@ function Grid({ children, label: l }: { children: React.ReactNode; label?: strin
   );
 }
 
-function CardSkeleton() {
+/** The shape of what loads in: the Tools card (thumb, name, button) or the Discover tile. */
+function CardSkeleton({ embedded }: { embedded?: boolean }) {
+  if (!embedded)
+    return (
+      <li aria-hidden className="animate-pulse p-2">
+        <div className="aspect-square rounded-chip bg-[var(--skeleton)]" />
+        <div className="mt-2 h-[1.2rem] w-2/3 rounded-full bg-[var(--skeleton)]" />
+      </li>
+    );
   return (
     <li aria-hidden className="animate-pulse">
       <div className="aspect-square rounded-panel bg-[var(--skeleton)]" />

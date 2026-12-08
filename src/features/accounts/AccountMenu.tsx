@@ -44,9 +44,10 @@ export async function openExternal(url: string) {
 }
 
 export const content =
-  "menu z-50 max-h-[calc(100vh-16px)] min-w-[220px] overflow-y-auto glass rounded-panel p-1 text-13 text-text-1";
+  "menu z-50 max-h-[calc(100vh-16px)] max-w-[min(20rem,calc(100vw-16px))] min-w-[220px] overflow-y-auto glass rounded-panel p-1 text-13 text-text-1";
 export const item = clsx(
-  "flex h-8 cursor-default items-center gap-2 rounded-chip px-2.5 outline-none select-none",
+  // min height: a long label wraps inside the menu's max width instead of stretching it
+  "flex min-h-8 cursor-default items-center gap-2 rounded-chip px-2.5 py-1.5 outline-none select-none",
   "focus-visible:shadow-none data-[highlighted]:bg-surface-4 data-[disabled]:text-text-3",
 );
 
@@ -105,7 +106,7 @@ function Items({ M, a, ids }: { M: M; a: AccountView; ids: string[] }) {
 
   const sub = (labelKey: MsgKey, children: ReactNode) => (
     <M.Sub>
-      <M.SubTrigger className={item}>
+      <M.SubTrigger className={clsx(item, "data-[state=open]:bg-surface-4")}>
         <span className="flex-1">{t(labelKey)}</span>
         <ChevronRight size={14} strokeWidth={1.75} className="text-text-3" />
       </M.SubTrigger>
@@ -320,7 +321,7 @@ export function MoreMenu({
         tabIndex={tabbable ? 0 : -1}
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
-        className="inline-grid size-7 place-items-center rounded-control text-text-3 opacity-0 group-hover/row:opacity-100 hover:bg-surface-4 hover:text-text-1 focus-visible:opacity-100 data-[state=open]:bg-surface-4 data-[state=open]:opacity-100"
+        className="inline-grid size-7 place-items-center rounded-control text-text-3 opacity-0 transition-colors duration-[var(--dur-quick)] group-hover/row:opacity-100 hover:bg-surface-4 hover:text-text-1 focus-visible:opacity-100 data-[state=open]:bg-surface-4 data-[state=open]:opacity-100"
       >
         <Ellipsis size={16} strokeWidth={1.75} />
       </DropdownMenu.Trigger>
@@ -374,7 +375,7 @@ export function GroupMenu({
     <DropdownMenu.Root modal={false}>
       <DropdownMenu.Trigger
         aria-label={t("group.menu", { name })}
-        className="inline-grid size-7 place-items-center rounded-control text-text-3 opacity-0 group-hover/head:opacity-100 hover:bg-surface-4 hover:text-text-1 focus-visible:opacity-100 data-[state=open]:bg-surface-4 data-[state=open]:opacity-100"
+        className="inline-grid size-7 place-items-center rounded-control text-text-3 opacity-0 transition-colors duration-[var(--dur-quick)] group-hover/head:opacity-100 hover:bg-surface-4 hover:text-text-1 focus-visible:opacity-100 data-[state=open]:bg-surface-4 data-[state=open]:opacity-100"
       >
         <Ellipsis size={16} strokeWidth={1.75} />
       </DropdownMenu.Trigger>

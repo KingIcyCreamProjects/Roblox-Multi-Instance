@@ -133,7 +133,12 @@ export function RemoteExtras() {
         : t("rs.waiting");
 
   return (
-    <div className={clsx("border-b border-hairline py-3.5", !on && "opacity-60")}>
+    <div
+      className={clsx(
+        "border-b border-hairline py-3.5 transition-opacity duration-[var(--dur-base)]",
+        !on && "opacity-60",
+      )}
+    >
       {isError ? (
         <div role="alert" className="flex items-center gap-3 text-13 text-error">
           <p>{errMessage(error)}</p>
@@ -179,7 +184,7 @@ export function RemoteExtras() {
           <>
             <code
               aria-label={t("rs.code")}
-              className="rounded-control bg-surface-2 px-3 py-1 font-mono text-20 font-semibold tracking-[0.2em] text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] select-text"
+              className="inline-flex h-[var(--control-h)] items-center rounded-control bg-surface-2 px-3 font-mono text-20 leading-none font-semibold tracking-[0.2em] text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] select-text"
             >
               {code.code.slice(0, 4)} {code.code.slice(4)}
             </code>
@@ -247,10 +252,15 @@ export function RemoteExtras() {
       <SubHeading>{t("rs.log")}</SubHeading>
       {st?.log.length === 0 && <p className="py-2.5 text-13 text-text-3">{t("rs.noLog")}</p>}
       <ul className="-mx-3">
-        {st?.log.map((l, i) => (
+        {st?.log.map((l, i, all) => (
           <li
-            // same start second and peer can repeat; the index makes it unique
-            key={`${l.startedAt}|${l.peer}|${i}`}
+            // same start second and peer can repeat: count the older twins. Not the list index:
+            // the log is newest first, so a new session would remount every row and close an
+            // open file list
+            key={`${l.startedAt}|${l.peer}|${
+              all.slice(i + 1).filter((o) => o.startedAt === l.startedAt && o.peer === l.peer)
+                .length
+            }`}
             className={clsx("flex items-center justify-between gap-6", listRowCls)}
           >
             <div className="min-w-0">

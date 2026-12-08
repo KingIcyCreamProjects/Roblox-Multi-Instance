@@ -2,7 +2,7 @@
 //! disables what the platform can't do, with `*_reason` as the tooltip.
 
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
@@ -35,6 +35,14 @@ pub struct RobloxInstall {
     pub version_dir: Option<PathBuf>,
     /// Name of a third-party bootstrapper owning the protocol handler, if any.
     pub bootstrapper: Option<String>,
+}
+
+/// A graphics card Roblox can be started on (Windows).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Gpu {
+    /// `VEN&DEV&SUBSYS` in hex (`10DE&2B85&205710DE`), as Windows' graphics settings store it.
+    pub id: String,
+    pub name: String,
 }
 
 pub trait Platform: Send + Sync {
@@ -111,6 +119,14 @@ pub trait Platform: Send + Sync {
     fn nudge(&self) -> usize {
         0
     }
+    /// Graphics cards to pick from (Windows only). Blocking.
+    fn gpus(&self) -> Vec<Gpu> {
+        vec![]
+    }
+    /// Right before a launch: start the Roblox player on card `id` (`/client/gpu`; "" or a
+    /// card that is gone = Windows decides). `data_dir` keeps the record of what RMI wrote.
+    /// Blocking. Logs problems, never fails the launch.
+    fn set_gpu(&self, _data_dir: &Path, _id: &str) {}
 }
 
 /// Tests: no OS side effects. The real platform shares named OS objects (the Roblox mutex

@@ -175,10 +175,18 @@ function Defender({ dir }: { dir: string }) {
             type="button"
             aria-expanded={open}
             onClick={() => setOpen(!open)}
-            className="inline-flex items-center gap-1 self-start text-13 text-text-2 hover:text-text-1"
+            className="inline-flex min-h-6 items-center gap-1 self-start text-13 text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1"
           >
             {t("tour.def.show")}
-            <ChevronDown size={14} className={clsx(open && "rotate-180")} aria-hidden />
+            <ChevronDown
+              size={14}
+              strokeWidth={1.75}
+              className={clsx(
+                "transition-transform duration-[var(--dur-quick)]",
+                open && "rotate-180",
+              )}
+              aria-hidden
+            />
           </button>
         )}
         {dir && open && (
@@ -308,7 +316,8 @@ function Perf({ s, set }: { s: Settings; set: (patch: unknown) => void }) {
 }
 
 // Look A: white primary like the HomeLab wizard, not the app accent.
-const white = "!bg-text-1 !text-bg hover:!opacity-90 disabled:!bg-surface-3 disabled:!text-text-1";
+const white =
+  "!bg-text-1 !text-bg hover:!bg-text-1/90 disabled:!bg-surface-3 disabled:!text-text-1";
 
 type Step = "welcome" | "add" | "pick" | "perf" | "tabs" | "friend" | "remote" | "def" | "mac";
 
@@ -406,7 +415,9 @@ export function Tour({ caps }: { caps: Capabilities }) {
           onOpenAutoFocus={(e) => e.preventDefault()}
           // a "Sign in" / "Import" choice opens its sheet as the tour goes: focus stays there
           onCloseAutoFocus={(e) => e.preventDefault()}
-          className="sheet-pop fixed top-1/2 left-1/2 glass z-50 flex max-h-[calc(100vh-48px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-panel"
+          // centred below the title bar, and one height for every step: Next, Back and the header
+          // stay where they are from step to step
+          className="sheet-pop fixed top-[calc(50%+var(--titlebar-h)/2)] left-1/2 glass z-50 flex h-[min(38rem,calc(100vh-var(--titlebar-h)-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-panel"
           style={{ width: "min(36.25rem, calc(100vw - 48px))" }}
         >
           {/* header and footer stay put; only the middle scrolls when the window is short */}
@@ -417,7 +428,7 @@ export function Tour({ caps }: { caps: Capabilities }) {
               </span>
               <Dialog.Close
                 aria-label={t("tour.close")}
-                className="-mr-2 inline-grid size-8 place-items-center rounded-control text-text-2 hover:bg-surface-3 hover:text-text-1"
+                className="-mr-2 inline-grid size-8 place-items-center rounded-control text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1"
               >
                 <X size={16} strokeWidth={1.75} />
               </Dialog.Close>
@@ -426,12 +437,16 @@ export function Tour({ caps }: { caps: Capabilities }) {
               {Array.from({ length: total }, (_, n) => (
                 <i
                   key={n}
-                  className={clsx("h-1 flex-1 rounded-sm", n <= i ? "bg-text-1" : "bg-surface-3")}
+                  className={clsx(
+                    "h-1 flex-1 rounded-sm transition-colors duration-[var(--dur-base)]",
+                    n <= i ? "bg-text-1" : "bg-surface-3",
+                  )}
                 />
               ))}
             </div>
           </div>
-          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-auto px-7 py-5">
+          {/* keyed: each step starts scrolled to its top */}
+          <div key={step} className="flex min-h-0 flex-1 flex-col gap-5 overflow-auto px-7 py-5">
             <div>
               <Dialog.Title className="text-28 font-semibold tracking-[-0.02em] text-text-1">
                 {t(title)}
@@ -472,10 +487,10 @@ export function Tour({ caps }: { caps: Capabilities }) {
                       key={label}
                       type="button"
                       onClick={() => leaveTo(open)}
-                      className="flex min-h-[10.5rem] flex-col items-start gap-1.5 rounded-control bg-surface-2 p-5 text-left shadow-[inset_0_0_0_1px_var(--hairline)] hover:bg-surface-3"
+                      className="flex min-h-[10.5rem] flex-col items-start gap-1.5 rounded-control bg-surface-2 p-5 text-left shadow-[inset_0_0_0_1px_var(--hairline)] transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 focus-visible:shadow-[var(--focus-ring)]"
                     >
                       <span className={clsx(tile, "mb-2.5 size-10.5")}>
-                        <Icon size={20} aria-hidden />
+                        <Icon size={20} strokeWidth={1.75} aria-hidden />
                       </span>
                       <b className="text-14 font-semibold text-text-1">{t(label)}</b>
                       <span className="text-13 text-text-3">{t(hint)}</span>
@@ -560,15 +575,26 @@ export function Tour({ caps }: { caps: Capabilities }) {
             {step === "def" && <Defender dir={dir} />}
 
             {step === "mac" && <MacHelp />}
+
+            {step === "perf" && (
+              <p className="text-center text-13 text-text-3">{t("tour.perf.note")}</p>
+            )}
+            {(step === "pick" || step === "tabs") && (
+              <p className="text-center text-13 text-text-3">{t("tour.pick.note")}</p>
+            )}
           </div>
 
+          {/* the same footer on every step (Back and Skip keep their place when hidden): a second
+              click where Next was never lands on a button that just appeared */}
           <div className="flex flex-col gap-2.5 px-7 pb-5">
             <div className="flex gap-2.5">
-              {i > 0 && (
-                <Button className="h-10 flex-1" onClick={() => setI(i - 1)}>
-                  {t("tour.back")}
-                </Button>
-              )}
+              <Button
+                className={clsx("h-10 flex-1", i === 0 && "invisible")}
+                disabled={i === 0}
+                onClick={() => setI(i - 1)}
+              >
+                {t("tour.back")}
+              </Button>
               <Button
                 variant="primary"
                 autoFocus
@@ -578,21 +604,17 @@ export function Tour({ caps }: { caps: Capabilities }) {
                 {t(last ? "tour.start" : "tour.next")}
               </Button>
             </div>
-            {!last && (
-              <button
-                type="button"
-                className="self-center rounded-control px-2 py-1 text-13 text-text-2 underline-offset-2 hover:text-text-1 hover:underline"
-                onClick={done}
-              >
-                {t("tour.skip")}
-              </button>
-            )}
-            {step === "perf" && (
-              <p className="text-center text-13 text-text-3">{t("tour.perf.note")}</p>
-            )}
-            {(step === "pick" || step === "tabs") && (
-              <p className="text-center text-13 text-text-3">{t("tour.pick.note")}</p>
-            )}
+            <button
+              type="button"
+              disabled={last}
+              className={clsx(
+                "self-center rounded-control px-2 py-1 text-13 text-text-2 underline-offset-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 hover:underline",
+                last && "invisible",
+              )}
+              onClick={done}
+            >
+              {t("tour.skip")}
+            </button>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

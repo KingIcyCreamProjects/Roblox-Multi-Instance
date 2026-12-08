@@ -35,6 +35,7 @@ export function Sheet({
   title,
   description,
   width = 440,
+  height,
   centered = false,
   children,
 }: {
@@ -43,6 +44,9 @@ export function Sheet({
   title: string;
   description?: string;
   width?: number;
+  /** Centered only: a fixed height (px at 100%), for content that changes size while open.
+   * The pop-up is centred, so a height change would move its title and buttons. */
+  height?: number;
   /** Centered pop-up instead of right-side sheet. */
   centered?: boolean;
   children: ReactNode;
@@ -58,14 +62,17 @@ export function Sheet({
           {...(description ? {} : { "aria-describedby": undefined })}
           className={
             centered
-              ? "sheet-pop fixed top-1/2 left-1/2 glass z-50 flex max-h-[calc(100vh-48px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-panel"
+              ? // centred in the space below the title bar, which the scrim leaves clear
+                "sheet-pop fixed top-[calc(50%+var(--titlebar-h)/2)] left-1/2 glass z-50 flex max-h-[calc(100vh-var(--titlebar-h)-48px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-panel"
               : "sheet-slide fixed top-[var(--titlebar-h)] right-3 bottom-3 glass z-50 flex flex-col rounded-panel"
           }
           style={{
             // rem, so the UI scale grows the sheet with its text (`width` is px at 100%)
             width: centered
               ? `min(${width / 16}rem, calc(100vw - 48px))`
-              : `min(${width / 16}rem, 100vw)`,
+              : // 24px: the sheet sits 12px in from the right edge
+                `min(${width / 16}rem, calc(100vw - 24px))`,
+            height: centered && height ? `${height / 16}rem` : undefined,
           }}
         >
           <header className="flex items-start gap-3 px-6 pt-6 pb-4">
@@ -81,7 +88,7 @@ export function Sheet({
             </div>
             <Dialog.Close
               aria-label={t("sheet.close")}
-              className="-mt-1 -mr-2 inline-grid size-8 place-items-center rounded-control text-text-2 hover:bg-surface-3 hover:text-text-1"
+              className="-mt-1 -mr-2 inline-grid size-8 place-items-center rounded-control text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1"
             >
               <X size={16} strokeWidth={1.75} />
             </Dialog.Close>

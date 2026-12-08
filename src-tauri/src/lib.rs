@@ -266,6 +266,7 @@ pub fn run() {
             commands::defender_exclude_cmd,
             commands::ax_trusted,
             commands::platform_capabilities,
+            commands::gpu_list,
             commands::grid_arrange,
             commands::monitors_list,
             commands::grid_suggest,
@@ -388,6 +389,7 @@ pub fn run() {
             tools::site::account_open_site,
             shell::update_check,
             shell::update_install,
+            shell::update_phase,
         ])
         .setup(move |app| {
             // First, before anything can start Roblox (relaunch engine, automation, watcher):

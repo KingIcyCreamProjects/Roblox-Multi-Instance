@@ -23,7 +23,7 @@ type Use = { accounts: boolean; settings: boolean; recents: boolean; favorites: 
 type Done = { results: ImportResult[]; notes: string[]; retry: boolean };
 
 const input =
-  "h-9 w-full rounded-control bg-field shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus:shadow-[var(--focus-ring)] px-3 text-13 text-text-1 placeholder:text-text-3";
+  "h-9 w-full rounded-control bg-field shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus:shadow-[var(--focus-ring)] px-3 text-13 text-text-1 placeholder:text-text-3 disabled:opacity-40";
 const ROW_H = 48;
 /** Rust waits up to 5 min for a validation slot, then the check itself runs: allow for it. */
 const CHECK_MS = 360_000;
@@ -229,11 +229,16 @@ function Flow({
             spellCheck={false}
             autoComplete="off"
             placeholder={t("imp.folderPlaceholder")}
-            className={clsx(input, "font-mono text-12")}
+            className={clsx(input, "font-mono placeholder:font-sans")}
             // fixed while any step runs: a detect or preview can't land on a newer folder
             disabled={!!busy}
           />
-          <Button onClick={() => void browse()} className="shrink-0" disabled={!!busy || picking}>
+          <Button
+            onClick={() => void browse()}
+            // the height of the field beside it
+            className="h-9 shrink-0"
+            disabled={!!busy || picking}
+          >
             <FolderOpen size={16} strokeWidth={1.75} />
             {t("imp.browse")}
           </Button>
@@ -404,7 +409,12 @@ function Pick({
       <div
         ref={ref}
         className="overflow-auto rounded-control bg-surface-1"
-        style={{ height: Math.min(rows.length * ROW_H, 360) }}
+        // capped by the window too: in a short one the sheet would scroll around this list, and
+        // Import would sit below the fold
+        style={{
+          height: Math.min(rows.length * ROW_H, 360),
+          maxHeight: "max(9rem, calc(100vh - 38rem))",
+        }}
       >
         <ul className="relative" style={{ height: v.getTotalSize() }}>
           {v.getVirtualItems().map((vi) => {
@@ -418,24 +428,31 @@ function Pick({
                 className="absolute inset-x-0 top-0 flex items-center gap-3 border-t border-hairline px-3 first:border-t-0"
                 style={{ height: ROW_H, transform: `translateY(${vi.start}px)` }}
               >
-                <input
-                  type="checkbox"
-                  aria-label={r.alias || r.username}
-                  checked={sel.has(r.key)}
-                  onChange={() => toggle(r.key)}
-                  className="size-4 accent-[var(--accent)]"
-                />
-                <span
-                  data-pii
-                  aria-hidden
-                  className="inline-grid size-7 shrink-0 place-items-center overflow-hidden rounded-control bg-surface-4 text-[10px] font-semibold text-text-2"
-                >
-                  {src ? <img src={src} alt="" className="size-full object-cover" /> : initials(r)}
-                </span>
-                <span data-pii className="min-w-0 flex-1 truncate text-13 text-text-1">
-                  {r.alias || r.username}
-                  {r.alias && <span className="text-text-3"> @{r.username}</span>}
-                </span>
+                {/* the whole row toggles, not just the 16px box */}
+                <label className="flex h-full min-w-0 flex-1 items-center gap-3">
+                  <input
+                    type="checkbox"
+                    aria-label={r.alias || r.username}
+                    checked={sel.has(r.key)}
+                    onChange={() => toggle(r.key)}
+                    className="size-4 shrink-0 accent-[var(--accent)]"
+                  />
+                  <span
+                    data-pii
+                    aria-hidden
+                    className="inline-grid size-7 shrink-0 place-items-center overflow-hidden rounded-control bg-surface-4 text-[10px] font-semibold text-text-2"
+                  >
+                    {src ? (
+                      <img src={src} alt="" className="size-full object-cover" />
+                    ) : (
+                      initials(r)
+                    )}
+                  </span>
+                  <span data-pii className="min-w-0 flex-1 truncate text-13 text-text-1">
+                    {r.alias || r.username}
+                    {r.alias && <span className="text-text-3"> @{r.username}</span>}
+                  </span>
+                </label>
                 {r.willUpdate && (
                   <span className="shrink-0 rounded-full bg-surface-4 px-2 py-0.5 text-12 font-medium text-text-2">
                     {t("imp.willUpdate")}
@@ -519,7 +536,7 @@ function Results({
               )}
               {(a?.session === "expired" || a?.session === "pending") && (
                 <Button className="-my-1 shrink-0" onClick={() => void signIn(a.id, a.username)}>
-                  <LogIn size={14} strokeWidth={2} />
+                  <LogIn size={14} strokeWidth={1.75} />
                   {a.session === "expired" ? t("imp.signInAgain") : t("imp.signIn")}
                 </Button>
               )}

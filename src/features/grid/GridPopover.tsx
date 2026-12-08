@@ -3,7 +3,7 @@ import * as Toggle from "@radix-ui/react-toggle-group";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Eye, Grid2X2, X } from "lucide-react";
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode, type Ref } from "react";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
@@ -131,12 +131,22 @@ function Thumb({ layout, n }: { layout: GridLayout; n: number }) {
             >
               <div
                 className={clsx(
-                  "flex size-full items-center justify-center overflow-hidden rounded-chip leading-[1.15] shadow-[inset_0_0_0_1px_rgb(255_255_255/0.2)]",
-                  cas ? "items-start justify-start gap-1.5 px-1.5 py-[3px]" : "flex-col",
+                  "flex size-full overflow-hidden rounded-chip leading-[1.15]",
+                  cas
+                    ? "items-start justify-start gap-1.5 px-1.5 py-[3px]"
+                    : "flex-col items-center justify-center",
+                  // one class per property: two would leave the winner to Tailwind's sort order
                   main
-                    ? "bg-accent/30 shadow-[inset_0_0_0_1px_rgb(120_160_255/0.6)]"
-                    : "bg-white/15",
-                  cas && (main ? "bg-[rgb(52_82_150)]" : "bg-[rgb(70_72_80/0.95)]"),
+                    ? "shadow-[inset_0_0_0_1px_rgb(120_160_255/0.6)]"
+                    : "shadow-[inset_0_0_0_1px_rgb(255_255_255/0.2)]",
+                  // cascade windows overlap, so their tiles are opaque
+                  cas
+                    ? main
+                      ? "bg-[rgb(52_82_150)]"
+                      : "bg-[rgb(70_72_80/0.95)]"
+                    : main
+                      ? "bg-accent/30"
+                      : "bg-white/15",
                 )}
               >
                 <b
@@ -241,7 +251,7 @@ function PickLayout({
             className={clsx(
               "flex flex-col gap-3 rounded-panel px-3 pt-3 pb-3.5 text-left transition-colors duration-[var(--dur-quick)]",
               i === idx
-                ? "bg-surface-4 shadow-[inset_0_0_0_1.5px_var(--accent)]"
+                ? "bg-surface-4 shadow-[inset_0_0_0_1.5px_var(--accent)] focus-visible:shadow-[inset_0_0_0_1.5px_var(--accent),var(--focus-ring)]"
                 : "bg-surface-2 hover:bg-surface-3",
             )}
           >
@@ -307,13 +317,18 @@ function PickLayout({
 /** One focus handler set per open (the loading shell and the wizard are separate Contents). */
 const Focus = createContext<ReturnType<typeof useModalFocus> | null>(null);
 
-function Shell({ wide, children }: { wide: boolean; children: ReactNode }) {
+/** `ref` reaches Dialog.Content: the portal waits on that node for the close animation. */
+type Popup = { ref?: Ref<HTMLDivElement> };
+
+function Shell({ wide, children, ref }: Popup & { wide: boolean; children: ReactNode }) {
   const focus = useContext(Focus);
   return (
     <Dialog.Content
+      ref={ref}
       {...focus}
       style={{ width: `min(${wide ? 53.75 : 43.75}rem, calc(100vw - 48px))` }}
-      className="glass fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-48px)] overflow-y-auto -translate-x-1/2 -translate-y-1/2 flex-col gap-5 rounded-panel p-6"
+      // centred in the space below the title bar, like a centered Sheet
+      className="sheet-pop glass fixed top-[calc(50%+var(--titlebar-h)/2)] left-1/2 z-50 flex max-h-[calc(100vh-var(--titlebar-h)-48px)] overflow-y-auto -translate-x-1/2 -translate-y-1/2 flex-col gap-5 rounded-panel p-6"
     >
       {children}
     </Dialog.Content>
@@ -324,7 +339,8 @@ function Wizard({
   accounts,
   saved,
   onClose,
-}: {
+  ref,
+}: Popup & {
   accounts: AccountView[];
   saved: GridArrangeDefault | undefined;
   onClose: () => void;
@@ -350,7 +366,7 @@ function Wizard({
   const live = order.filter((id) => running.has(id)).length + (win?.unknown ?? 0);
   const count = live || order.length;
   return (
-    <Shell wide={step === 2}>
+    <Shell wide={step === 2} ref={ref}>
       <div className="flex items-start justify-between">
         <div>
           <Dialog.Title className="text-20 font-semibold tracking-[-0.01em] text-text-1">
@@ -370,7 +386,7 @@ function Wizard({
                 <button
                   type="button"
                   onClick={() => setStep(1)}
-                  className="underline underline-offset-[3px] hover:text-text-1"
+                  className="underline underline-offset-[3px] transition-colors duration-[var(--dur-quick)] hover:text-text-1"
                 >
                   {t("grid.editOrder")}
                 </button>
@@ -383,7 +399,7 @@ function Wizard({
           {/* same close control as Sheet */}
           <Dialog.Close
             aria-label={t("sheet.close")}
-            className="-mt-1 -mr-2 inline-grid size-8 place-items-center rounded-control text-text-2 hover:bg-surface-3 hover:text-text-1"
+            className="-mt-1 -mr-2 inline-grid size-8 place-items-center rounded-control text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1"
           >
             <X size={16} strokeWidth={1.75} />
           </Dialog.Close>
@@ -418,23 +434,24 @@ export function GridPopover({
   const focus = useModalFocus();
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className={SCRIM} />
-        <Focus.Provider value={focus}>
+      {/* the provider sits outside the portal: a portal child must be the element that animates out */}
+      <Focus.Provider value={focus}>
+        <Dialog.Portal>
+          <Dialog.Overlay className={SCRIM} />
           <Body onClose={() => onOpenChange(false)} />
-        </Focus.Provider>
-      </Dialog.Portal>
+        </Dialog.Portal>
+      </Focus.Provider>
     </Dialog.Root>
   );
 }
 
 /** Mounted only while open: a fresh start (step, picks) each time. Waits for the saved order. */
-function Body({ onClose }: { onClose: () => void }) {
+function Body({ onClose, ref }: Popup & { onClose: () => void }) {
   const accounts = useAccounts().data?.accounts;
   const { data: settings } = useSettings();
   if (!accounts || !settings) {
     return (
-      <Shell wide={false}>
+      <Shell wide={false} ref={ref}>
         <Dialog.Title className="sr-only">{t("grid.arrange")}</Dialog.Title>
         <Dialog.Description className="sr-only">{t("grid.arrange")}</Dialog.Description>
         <div className="h-40" />
@@ -443,6 +460,7 @@ function Body({ onClose }: { onClose: () => void }) {
   }
   return (
     <Wizard
+      ref={ref}
       accounts={accounts}
       saved={settings.gridArrange as GridArrangeDefault | undefined}
       onClose={onClose}

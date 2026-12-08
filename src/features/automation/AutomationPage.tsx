@@ -211,7 +211,7 @@ export function RelaunchDelay({ a }: { a: AutomationAccount }) {
         type="number"
         min={0}
         max={86400}
-        className={clsx(inputCls, "ml-auto h-7 w-20")}
+        className={clsx(inputCls, "ml-auto w-20")}
         value={draft ?? String(seconds)}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={commit}
@@ -346,6 +346,8 @@ function ConsoleView({ a }: { a: AutomationAccount }) {
       <div
         ref={box}
         role="log"
+        // output can be selected and copied
+        data-selectable
         aria-label={t("auto.console")}
         tabIndex={0}
         onScroll={(e) => {
@@ -455,7 +457,7 @@ function Panel({ a }: { a: AutomationAccount }) {
       className="glass-panel flex w-[clamp(300px,38%,26.25rem)] shrink-0 flex-col gap-3.5 overflow-y-auto rounded-panel p-5"
     >
       <div>
-        <h2 data-pii className="truncate text-[1.125rem] font-semibold text-text-1">
+        <h2 data-pii className="truncate text-16 font-semibold text-text-1">
           {a.account}
         </h2>
         <p className="mt-0.5 flex items-center gap-1.5 text-12 text-text-3">
@@ -463,7 +465,7 @@ function Panel({ a }: { a: AutomationAccount }) {
             aria-hidden
             className={clsx("size-[7px] rounded-full", a.connected ? "bg-online" : "bg-text-3")}
           />
-          <span className={clsx("truncate", place && "font-mono")}>
+          <span data-selectable className={clsx("truncate", place && "font-mono")}>
             {place || t("auto.noPlace")}
           </span>
         </p>

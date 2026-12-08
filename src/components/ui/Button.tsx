@@ -12,7 +12,7 @@ const styles: Record<Variant, string> = {
     "bg-surface-3 text-text-1 shadow-[inset_0_1px_0_rgb(255_255_255/0.14)] hover:bg-surface-4 active:bg-surface-2 disabled:opacity-40",
   ghost: "text-text-2 hover:bg-surface-3 hover:text-text-1 active:bg-surface-2 disabled:opacity-40",
   danger:
-    "bg-surface-3 text-error shadow-[inset_0_1px_0_rgb(255_255_255/0.14)] hover:bg-surface-4 disabled:opacity-40",
+    "bg-surface-3 text-error shadow-[inset_0_1px_0_rgb(255_255_255/0.14)] hover:bg-surface-4 active:bg-surface-2 disabled:opacity-40",
 };
 
 export function Button({

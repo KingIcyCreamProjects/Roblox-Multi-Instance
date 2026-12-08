@@ -94,6 +94,13 @@ export type Capabilities = {
   audio: boolean;
 };
 
+/** Rust `shell::Phase`: the update check as RMI opens, an install, or the app itself. */
+export type UpdatePhase =
+  { phase: "checking" } | { phase: "installing"; version: string } | { phase: "done" };
+
+/** A graphics card Roblox can start on. `id`: `VEN&DEV&SUBSYS` hex, saved as `client.gpu`. */
+export type Gpu = { id: string; name: string };
+
 export type WatcherClient = {
   pid: number;
   accountId: string | null;
@@ -550,6 +557,8 @@ type Commands = {
   /** Available update version. `force` checks now, else the last check's result. */
   update_check: [{ force: boolean }, string | null];
   update_install: [Record<string, never>, void];
+  /** What the update screen shows; refetched on `state_changed(["updatePhase"])`. */
+  update_phase: [Record<string, never>, UpdatePhase];
 
   vault_status: [Record<string, never>, VaultStatus];
   vault_create: [{ mode: "os" | "password"; password: string | null }, void];
@@ -573,6 +582,8 @@ type Commands = {
   vault_export_plain: [{ path: string; confirm: string; password: string | null }, void];
   vault_import_file: [{ path: string; password: string | null }, void];
   platform_capabilities: [Record<string, never>, Capabilities];
+  /** Graphics cards for `client.gpu` (Windows; empty elsewhere). */
+  gpu_list: [Record<string, never>, Gpu[]];
   /** Missing fields fall back to the saved `gridArrange` setting. Returns windows handled. */
   grid_arrange: [{ monitor?: string; order?: string[]; layout?: GridLayout }, number];
   monitors_list: [Record<string, never>, MonitorInfo[]];
@@ -689,6 +700,8 @@ export const FAVORITES_CHANGED = "favorites://changed";
 /** Tray menu: `{ placeId }` = recent with the current accounts, `{ accountId }` = play one. */
 export const TRAY_PLAY = "tray://play";
 export const TRAY_HINT = "tray://hint";
+/** Update download: `[bytes so far, total bytes or null]`. */
+export const UPDATE_PROGRESS = "update://progress";
 export type Preview = {
   kind: "place" | "private" | "follow" | "share" | "job" | "query" | "invalid";
   placeId?: number;

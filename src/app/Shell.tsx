@@ -17,6 +17,7 @@ import { PlayBar, RunningBar } from "@/features/playbar/PlayBar";
 import { useLaunch } from "@/features/playbar/usePlay";
 import { Tour, tourSteps } from "@/features/onboarding/Tour";
 import { UpdateLog, useWhatsNew } from "@/features/updates/UpdateLog";
+import { UpdateBanner } from "@/features/updates/UpdateGate";
 import { Palette } from "./Palette";
 import { Tabs, tabOrder } from "./Tabs";
 import { TitleBar } from "./TitleBar";
@@ -194,15 +195,17 @@ export function Shell() {
   }, [s, setSettings]);
 
   return (
-    // unlocking fades the app in rather than swapping it in on one frame
-    <div className="app-win flex animate-[fade-in_var(--dur-hero)_var(--ease-out)] flex-col">
+    <div className="app-win flex flex-col">
       <div className="grain" aria-hidden />
       <TitleBar os={caps?.os}>
         <Tabs automation={!!s?.automation.enabled} />
       </TitleBar>
-      <div className="flex min-h-0 flex-1">
+      {/* unlocking fades the content in rather than swapping it in on one frame. Not the window
+          itself: its tint and rim would cut to the bare backdrop first */}
+      <div className="flex min-h-0 flex-1 animate-[fade-in_var(--dur-hero)_var(--ease-out)]">
         <main className="flex min-w-0 flex-1 flex-col">
           <ErrorBanner queryError={settingsErr ?? capsErr} retry={retry} />
+          <UpdateBanner />
           <TosNote />
           <div className="min-h-0 flex-1 overflow-auto">
             {route === "home" ? (

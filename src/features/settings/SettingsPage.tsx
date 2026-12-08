@@ -81,9 +81,12 @@ function Updates() {
     meta: { silent: true },
   });
   const [note, setNote] = useState<string | null>(null);
+  /** the note is an error: drawn as one */
+  const [bad, setBad] = useState(false);
   const [busy, setBusy] = useState(false);
   const check = () => {
     setBusy(true);
+    setBad(false);
     setNote(null);
     call("update_check", { force: true })
       .then(
@@ -92,18 +95,25 @@ function Updates() {
           setNote(v ? null : t("settings.upToDate"));
         },
         // Rust's text is user-facing (portable mode says why it can't update)
-        (e) => setNote(errMessage(e)),
+        (e) => {
+          setBad(true);
+          setNote(errMessage(e));
+        },
       )
       .finally(() => setBusy(false));
   };
   const install = () => {
     setBusy(true);
+    setBad(false);
     setNote(t("settings.updateDownloading"));
     // failure keeps the update pending in Rust, so the button stays valid for a retry
     call("update_install").catch((e) => {
       // UPDATE_BUSY: an install started before this section remounted is still running
       setBusy(hasCode(e, "UPDATE_BUSY"));
+      setBad(true);
       setNote(errMessage(e));
+      // the update screen unmounted this page meanwhile: the app's error bar keeps the reason
+      if (!hasCode(e, "UPDATE_BUSY")) useUi.getState().setError(errMessage(e));
       void qc.invalidateQueries({ queryKey: ["update"] });
     });
   };
@@ -118,7 +128,11 @@ function Updates() {
           {t("settings.updates")}
         </Button>
       )}
-      <span id="upd-note" role="status" className="text-13 text-text-3">
+      <span
+        id="upd-note"
+        role="status"
+        className={clsx("text-13", bad ? "text-error" : "text-text-3")}
+      >
         {note ?? (version ? t("settings.updateAvailable", { v: version }) : null)}
       </span>
     </div>
@@ -246,7 +260,7 @@ const GROUP_ICON = {
 } as const;
 
 const navItem =
-  "relative flex h-[var(--control-h)] w-full items-center gap-3 rounded-panel px-3 text-left text-14 font-medium transition-colors duration-[var(--dur-quick)] focus-visible:shadow-[var(--focus-ring)]";
+  "relative flex h-[var(--control-h)] w-full items-center gap-3 rounded-control px-3 text-left text-14 font-medium transition-colors duration-[var(--dur-quick)] focus-visible:shadow-[var(--focus-ring)]";
 
 export function SettingsPage() {
   const [gid, setGid] = useState<(typeof GROUPS)[number]["id"]>("general");
@@ -304,7 +318,7 @@ export function SettingsPage() {
   // remote access hosting needs screen capture (Windows and macOS only): Linux shows only
   // what it uses to view and sync (port, device name), not the hosting rows or pairing
   const noHost = caps?.os === "linux";
-  const hidden = (it: Item) => !!it.host && noHost;
+  const hidden = (it: Item) => (!!it.host && noHost) || (!!it.win && caps?.os !== "windows");
   const shown = (id: SectionId) =>
     id === "remote" ? !!caps : (id !== "watcher" && id !== "friend") || !!caps?.watcher;
   const group = GROUPS.find((g) => g.id === gid)!;
@@ -375,7 +389,11 @@ export function SettingsPage() {
       setJumpTo(null);
       return;
     }
-    el.scrollIntoView({ block: "center", behavior: scrollBehavior() });
+    // a whole section is taller than the view: land on its heading, not its middle
+    el.scrollIntoView({
+      block: el.matches("[data-sub]") ? "start" : "center",
+      behavior: scrollBehavior(),
+    });
     setJumpTo(null);
     setFlash(jumpTo);
   }, [jumpTo, q, gid, caps]);
@@ -386,6 +404,8 @@ export function SettingsPage() {
     return () => clearTimeout(id);
   }, [flash]);
 
+  /** section a sub-nav click is gliding to */
+  const goal = useRef<SectionId | null>(null);
   const place = (el: Element) => {
     const sc = scroller.current!;
     return sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top;
@@ -393,6 +413,7 @@ export function SettingsPage() {
   const goSub = (id: SectionId) => {
     const el = scroller.current?.querySelector(`[data-sub="${id}"]`);
     if (!el) return;
+    goal.current = id;
     setActive(id);
     scroller.current!.scrollTo({ top: place(el) - 36, behavior: scrollBehavior() });
   };
@@ -407,7 +428,18 @@ export function SettingsPage() {
       if (b.getBoundingClientRect().top <= line) k = i;
     });
     if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) k = blocks.length - 1;
-    setActive(blocks[k]!.dataset.sub as SectionId);
+    const next = blocks[k]!.dataset.sub as SectionId;
+    // a sub-nav click glides to its section: the ones it passes do not take the highlight back.
+    // Once there, the scroll-spy follows again
+    if (goal.current) {
+      if (next !== goal.current) return;
+      goal.current = null;
+    }
+    setActive(next);
+  };
+  /** the glide ended short of its section (the page's end), or the user scrolls on their own */
+  const free = () => {
+    goal.current = null;
   };
 
   const value = (path: string) => (path in edits ? edits[path] : get(s, path));
@@ -430,7 +462,7 @@ export function SettingsPage() {
         key={it.path}
         data-path={it.path}
         className={clsx(
-          "rounded-control transition-colors duration-700",
+          "rounded-control transition-[background-color,opacity] duration-[var(--dur-hero)]",
           flash === it.path && "bg-accent/15",
           idle && "opacity-60",
         )}
@@ -538,7 +570,7 @@ export function SettingsPage() {
                 if (e.key === "Enter" && first) jump(first.g.id, first.items[0]!.path);
                 if (e.key === "Escape") setQuery("");
               }}
-              className="min-w-0 flex-1 bg-transparent text-13 text-text-1 shadow-none outline-0 placeholder:text-text-3"
+              className="min-w-0 flex-1 bg-transparent text-13 text-text-1 shadow-none outline-0 placeholder:text-text-3 [&::-webkit-search-cancel-button]:hidden"
             />
           </label>
           {nav}
@@ -546,9 +578,14 @@ export function SettingsPage() {
         <div
           ref={scroller}
           onScroll={spy}
+          onScrollEnd={free}
+          onWheel={free}
+          onPointerDown={free}
+          onKeyDown={free}
           className="min-h-0 flex-1 overflow-y-auto px-10 pt-9 pb-[360px]"
         >
-          <div className="mx-auto w-full max-w-[700px]">
+          {/* rem: the column grows with the UI scale, so rows keep room for their controls */}
+          <div className="mx-auto w-full max-w-[43.75rem]">
             {info?.settingsReadOnly && (
               <p role="note" className="pb-3 text-13 text-text-2">
                 {t("settings.readOnly")}
@@ -598,9 +635,16 @@ export function SettingsPage() {
                     key={id}
                     data-sub={id}
                     aria-labelledby={`sub-${id}`}
-                    className="pt-2 [&+&]:mt-14"
+                    className="scroll-mt-9 pt-2 [&+&]:mt-14"
                   >
-                    <h2 id={`sub-${id}`} className="text-20 font-semibold text-text-1">
+                    <h2
+                      id={`sub-${id}`}
+                      className={clsx(
+                        "rounded-control text-20 font-semibold text-text-1 transition-colors duration-[var(--dur-hero)]",
+                        // a search hit inside this section's own block (vault, friend, remote)
+                        flash === `#${id}` && "bg-accent/15",
+                      )}
+                    >
                       {t(`sec.${id}` as MsgKey)}
                     </h2>
                     <p className="mt-0.5 mb-2.5 text-13 text-text-2">

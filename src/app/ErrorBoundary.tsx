@@ -35,7 +35,13 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
               className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-8"
             >
               <h1 className="text-16 font-semibold text-text-1">{t("error.title")}</h1>
-              <p className="max-w-[480px] text-center text-13 text-text-2">{error.message}</p>
+              {/* long paths wrap, long text scrolls, and the message can be selected to copy */}
+              <p
+                data-selectable
+                className="max-h-[40vh] max-w-[480px] overflow-auto text-center text-13 break-words text-text-2"
+              >
+                {error.message}
+              </p>
               <div className="flex gap-2">
                 <Button onClick={() => window.location.reload()}>{t("error.reload")}</Button>
                 {/* App (Ctrl+L, the title-bar Lock) is gone: never leave the vault open with no way to lock */}

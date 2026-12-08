@@ -7,7 +7,7 @@ import { call, pickOpenPath, pickSavePath } from "@/lib/ipc";
 import { reportError } from "@/lib/report";
 import { LOCALE, t, type MsgKey } from "@/lib/i18n";
 import { PasswordField } from "@/features/vault/PasswordField";
-import { inputCls, listRowCls, SubHeading } from "./controls";
+import { listRowCls, SubHeading } from "./controls";
 import { useVaultStatus, vaultError } from "@/features/vault/useVault";
 
 const PHRASE = "export plaintext";
@@ -405,7 +405,8 @@ function ExportPlain({ needPassword }: { needPassword: boolean }) {
             autoComplete="off"
             spellCheck={false}
             onChange={(e) => setPhrase(e.target.value)}
-            className={clsx(inputCls, "w-full")}
+            // the look of the password fields it sits with
+            className="h-9 w-full rounded-control bg-field px-3 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus:shadow-[var(--focus-ring)]"
           />
         </div>
         {needPassword && (

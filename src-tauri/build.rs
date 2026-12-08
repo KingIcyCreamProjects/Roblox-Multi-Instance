@@ -11,6 +11,7 @@ fn main() {
             "defender_exclude_cmd",
             "ax_trusted",
             "platform_capabilities",
+            "gpu_list",
             "grid_arrange",
             "monitors_list",
             "grid_suggest",
@@ -133,6 +134,7 @@ fn main() {
             "account_open_site",
             "update_check",
             "update_install",
+            "update_phase",
         ]),
     ))
     .expect("tauri build failed");

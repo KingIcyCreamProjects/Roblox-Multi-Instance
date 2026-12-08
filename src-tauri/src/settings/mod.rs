@@ -21,7 +21,9 @@ pub fn defaults() -> Value {
         // Each client starts capped at 60 FPS and graphics level 1 (lightest); both changeable.
         "fps": { "unlock": true, "value": 60 },
         "graphics": { "set": true, "level": 1 },
-        "client": { "customSettingsPath": null, "bootstrapperPassthrough": true },
+        // `gpu`: graphics card the Roblox clients RMI starts render on (Windows), as
+        // `VEN&DEV&SUBSYS` hex; "" lets Windows decide.
+        "client": { "customSettingsPath": null, "bootstrapperPassthrough": true, "gpu": "" },
         "presence": { "enabled": true, "intervalSec": 30 },
         "session": { "validateIntervalMin": 30 },
         "images": { "enabled": true },
@@ -185,6 +187,9 @@ pub fn normalize(v: &Value) -> Value {
             *x = Value::Null;
         }
     }
+    if let Some(x) = out.pointer_mut("/client/gpu") {
+        *x = json!(gpu_id(x.as_str().unwrap_or_default()));
+    }
     for (ptr, allowed) in ENUMS {
         if let Some(x) = out.pointer_mut(ptr) {
             if !x.as_str().is_some_and(|s| allowed.contains(&s)) {
@@ -193,6 +198,22 @@ pub fn normalize(v: &Value) -> Value {
         }
     }
     out
+}
+
+/// A card id the way Windows stores it (`10DE&2B85&205710DE`, upper case), else "" (Windows
+/// decides). It goes into a registry value, so nothing else gets through.
+fn gpu_id(s: &str) -> String {
+    let s = s.trim().to_ascii_uppercase();
+    let parts: Vec<&str> = s.split('&').collect();
+    let ok = parts.iter().map(|p| p.len()).eq([4, 4, 8])
+        && parts
+            .iter()
+            .all(|p| p.chars().all(|c| c.is_ascii_hexdigit()));
+    if ok {
+        s
+    } else {
+        String::new()
+    }
 }
 
 /// Reject patch values whose JSON type differs from the default's. Null defaults accept
@@ -411,6 +432,28 @@ mod tests {
             at(&normalize(&json!({})), "/launch/startMinimized"),
             &json!(false)
         );
+    }
+
+    #[test]
+    fn gpu_defaults_to_windows_and_keeps_only_a_card_id() {
+        assert_eq!(at(&normalize(&json!({})), "/client/gpu"), "");
+        for (given, want) in [
+            (json!("10de&2b85&205710de"), "10DE&2B85&205710DE"),
+            (json!(" 1002&13C0&88771043 "), "1002&13C0&88771043"),
+            (json!("10DE&2B85&205710DE;GpuPreference=2"), ""),
+            (json!("10DE&2B85"), ""),
+            (json!("ZZZZ&2B85&205710DE"), ""),
+            (json!(7), ""),
+        ] {
+            let v = normalize(&json!({ "client": { "gpu": given } }));
+            assert_eq!(at(&v, "/client/gpu"), want);
+        }
+        let v = apply_patch(
+            &defaults(),
+            &json!({ "client": { "gpu": "10DE&21C4&C75A1462" } }),
+        );
+        assert_eq!(at(&v.unwrap(), "/client/gpu"), "10DE&21C4&C75A1462");
+        assert!(apply_patch(&defaults(), &json!({ "client": { "gpu": 1 } })).is_err());
     }
 
     #[test]

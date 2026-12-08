@@ -45,7 +45,11 @@ export function CopyButton({
       onClick={() => void copy()}
     >
       {done ? <Check size={14} strokeWidth={1.75} /> : <Copy size={14} strokeWidth={1.75} />}
-      {done ? t("auto.copied") : t("auto.copy")}
+      {/* both labels share one cell: the button keeps its width while it says "Copied" */}
+      <span className="grid *:col-start-1 *:row-start-1">
+        <span className={done ? "invisible" : undefined}>{t("auto.copy")}</span>
+        <span className={done ? undefined : "invisible"}>{t("auto.copied")}</span>
+      </span>
     </Button>
   );
 }
@@ -102,7 +106,7 @@ export function TokenRows() {
         desc={t("settings.tokenNote")}
         note={confirm ? t("set.regenConfirm") : null}
       >
-        <code className="rounded-control bg-surface-2 px-3 py-2 font-mono text-13 text-text-1">
+        <code className="inline-flex h-[var(--control-h)] items-center rounded-control bg-surface-2 px-3 font-mono text-13 text-text-1">
           {maskToken(tok)}
         </code>
         <CopyButton label={t("settings.token")} />

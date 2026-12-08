@@ -206,7 +206,7 @@ export function ToolsSheet() {
                       key={x.id}
                       value={x.id}
                       aria-disabled={off || undefined}
-                      className="flex min-h-[34px] flex-col items-start justify-center rounded-control px-3 py-1 text-left text-13 font-semibold text-text-2 transition-colors hover:bg-surface-3 hover:text-text-1 aria-disabled:cursor-not-allowed aria-disabled:font-medium aria-disabled:text-text-3 aria-disabled:hover:bg-transparent aria-disabled:hover:text-text-3 data-[state=active]:bg-surface-4 data-[state=active]:text-text-1 data-[state=active]:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] data-[state=active]:focus-visible:shadow-[var(--focus-ring)]"
+                      className="flex min-h-[34px] flex-col items-start justify-center rounded-control px-3 py-1 text-left text-13 font-semibold text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1 aria-disabled:cursor-not-allowed aria-disabled:font-medium aria-disabled:text-text-3 aria-disabled:hover:bg-transparent aria-disabled:hover:text-text-3 data-[state=active]:bg-surface-4 data-[state=active]:text-text-1 data-[state=active]:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] data-[state=active]:focus-visible:shadow-[var(--focus-ring)]"
                     >
                       {t(x.key)}
                       {!ready && (

@@ -5,7 +5,8 @@ import type { MsgKey } from "@/lib/i18n";
 
 export type Item = {
   path: string;
-  kind: "bool" | "num" | "port" | "enum" | "text";
+  /** gpu: a graphics card from `gpu_list`, "" = Windows decides */
+  kind: "bool" | "num" | "port" | "enum" | "text" | "gpu";
   min?: number;
   max?: number;
   step?: number;
@@ -38,6 +39,8 @@ export type Item = {
   pii?: boolean;
   /** hosting remote access only: hidden where this OS cannot host (Linux) */
   host?: boolean;
+  /** Windows only: hidden on macOS and Linux */
+  win?: boolean;
 };
 
 export type SectionId =
@@ -105,6 +108,8 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
       n("fps.value", 1, 240, { cap: "clientHelpers", dep: ["fps.unlock"] }),
       b("graphics.set", { cap: "clientHelpers" }),
       n("graphics.level", 1, 10, { cap: "clientHelpers", dep: ["graphics.set"] }),
+      // Windows' per-app graphics choice, written for the exe each launch starts
+      { path: "client.gpu", kind: "gpu", win: true },
       {
         path: "client.customSettingsPath",
         kind: "text",
