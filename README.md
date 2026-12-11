@@ -16,7 +16,7 @@ All downloads are on [GitHub Releases][latest], under Assets.
 
 ### Windows
 
-Grab the `x64-setup.exe` installer (for example `Roblox.Multi.Instance_1.2.0_x64-setup.exe`) from the [latest release][latest] and run it. It installs for your user only and doesn't ask for admin. An `.msi` is there too; it may install somewhere else, so with it use the in-app "Add RMI to Windows Security" button instead of the folder below (the button finds RMI's real folder).
+Grab the `x64-setup.exe` installer (for example `Roblox.Multi.Instance_1.2.0_x64-setup.exe`) from the [latest release][latest] and run it. It installs for your user only. Its first page has "Add RMI to Windows Security exclusions" ticked: leave it ticked and it asks for admin once, so Windows Security stops deleting RMI ([here's why](#windows-security-says-its-a-virus)). Auto-updates never ask. An `.msi` is there too; it has no such box and may install somewhere else, so with it use the in-app "Add RMI to Windows Security" button instead of the folder below (the button finds RMI's real folder).
 
 Or paste this into PowerShell. It first adds RMI's folder to Windows Security's exclusions (one admin prompt, [here's why](#windows-security-says-its-a-virus)), then downloads the newest installer from the latest release and starts it. Click No on the admin prompt to skip the exclusion; the install still runs.
 
@@ -38,7 +38,7 @@ To stop it, add RMI's folder to the exclusions. Open PowerShell as admin and run
 Add-MpPreference -ExclusionPath "$env:LOCALAPPDATA\Roblox Multi Instance"
 ```
 
-Then run the installer again. The install line above already does this, and so does the "Add RMI to Windows Security" button in the app's first-run tutorial (Settings, About, Show tutorial again).
+Then run the installer again. The installer's "Add RMI to Windows Security exclusions" box and the install line above already do this, and so does the "Add RMI to Windows Security" button in the app's first-run tutorial (Settings, About, Show tutorial again).
 
 If you'd rather not add an exclusion, get it back each time instead: Windows Security, Virus & threat protection, Protection history, click the RMI entry, then Actions, Allow on device. A later update can get flagged again.
 
