@@ -5,7 +5,7 @@ use super::{
     logparse::{LogRules, Srv},
     persist_rect, pick_log,
     rules::{cooldown_open, decide, is_game_title, keep_skipped, rejoin, Cfg, Rejoin, Snap},
-    tracker_from_cmdline, AccountLookup, ClientInfo, VaultLookup, PROCESS_NAME,
+    tracker_from_cmdline, ClientInfo, VaultLookup, PROCESS_NAME,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -19,6 +19,8 @@ struct Win {
     /// left, top, right, bottom; `None` while minimized.
     rect: Option<[i32; 4]>,
     title: String,
+    /// True for a Roblox game window (false for popups/dialogs so they never overwrite saved rects).
+    is_game: bool,
 }
 
 impl Win {
@@ -48,6 +50,7 @@ mod sys {
                     Win {
                         rect: w::rect(h),
                         title: w::title(h),
+                        is_game: w::is_game_window(h),
                     },
                 )
             })
@@ -127,7 +130,7 @@ mod sys {
 
     /// Watcher-off path: game windows first (no process snapshot), command lines only of
     /// the few whose title may be wrong. `accounts`: (tracker id, username).
-    pub fn retitle_all(accounts: &[(String, String)], hidden: bool) {
+    pub fn retitle_all(accounts: &[(String, String)], hidden: bool, unlocked: &dyn Fn() -> bool) {
         for (pid, h) in w::all_game_windows() {
             let cur = w::title(h);
             if !super::retitle_candidate(&cur, hidden, accounts) {
@@ -141,7 +144,11 @@ mod sys {
             };
             let want = if hidden { "Roblox" } else { name.as_str() };
             if super::needs_retitle(&cur, name, want) && w::set_title(h, want) {
-                log::info!("window of {name} retitled");
+                if !hidden && unlocked() {
+                    log::info!("window of {name} retitled");
+                } else {
+                    log::info!("window of pid {pid} retitled");
+                }
             }
         }
     }
@@ -165,7 +172,14 @@ mod sys {
                     .flatten()
                     .map(|[x, y, w, h]| [x, y, x + w, y + h]);
                 let title = m::ax::title(&w).unwrap_or_default();
-                (p, Win { rect, title })
+                (
+                    p,
+                    Win {
+                        rect,
+                        title,
+                        is_game: true,
+                    },
+                )
             })
             .collect()
     }
@@ -219,7 +233,10 @@ mod sys {
     }
 
     /// Closes the whole client the process belongs to (several processes per Sober client).
-    pub fn close_verified(pid: u32, _started: i64) -> Result<bool, String> {
+    pub fn close_verified(pid: u32, started: i64) -> Result<bool, String> {
+        if start_ms(pid).is_some_and(|ms| (ms.div_euclid(1000) - started).abs() > 2) {
+            return Err("That process is no longer this Roblox client.".into());
+        }
         let cmd = cmdline(pid).ok_or("The client is gone.")?;
         let tracker = super::tracker_from_cmdline(&cmd).ok_or("Not a client RMI launched.")?;
         Ok(crate::platform::linux::stop(&tracker) > 0)
@@ -324,8 +341,12 @@ pub fn spawn_retitle(app: AppHandle) {
             None => continue,
         };
         // catch_unwind: debug builds only (release aborts on panic).
+        let is_unlocked = || super::lock(&st.vault).is_some();
         if !accounts.is_empty()
-            && std::panic::catch_unwind(|| sys::retitle_all(&accounts, hidden)).is_err()
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sys::retitle_all(&accounts, hidden, &is_unlocked)
+            }))
+            .is_err()
         {
             log::error!("retitle pass panicked; continuing");
         }
@@ -341,22 +362,30 @@ fn start_ms_or(pid: u32, started_s: i64) -> i64 {
         .unwrap_or(started_s * 1000)
 }
 
-/// Running Roblox clients as (pid, start time) pairs.
-pub fn running_clients() -> HashSet<(u32, i64)> {
+/// Running Roblox clients as (pid, start time) pairs. `None` if the process snapshot is
+/// incomplete (missing RMI's own PID).
+pub fn running_clients() -> Option<HashSet<(u32, i64)>> {
     let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::All, true);
-    sys.processes()
-        .values()
-        .filter(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
-        .map(|p| (p.pid().as_u32(), p.start_time() as i64))
-        .collect()
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    sys.process(Pid::from_u32(std::process::id()))?;
+    Some(
+        sys.processes()
+            .values()
+            .filter(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
+            .map(|p| (p.pid().as_u32(), p.start_time() as i64))
+            .collect(),
+    )
 }
 
 /// `watcher_kill`: only RobloxPlayerBeta.exe game clients (never the tray/desktop app);
 /// Err if it survived.
 pub fn kill_client(pid: u32) -> Result<(), String> {
     let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
     let started = sys
         .process(Pid::from_u32(pid))
         .filter(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
@@ -431,18 +460,32 @@ impl Track {
     }
 
     /// The last join was a plain public join of the start place, so its jobId is rejoinable.
+    /// A cut (>1 MiB) log may have skipped an earlier private-server or teleport marker.
     fn plain_join(&self) -> bool {
-        !self.marked && self.last_join.as_ref().map(|j| j.0) == self.start_place
+        !self.cut && !self.marked && self.last_join.as_ref().map(|j| j.0) == self.start_place
     }
 }
 
 /// Wait after a failed close before trying that client again.
 const RETRY_FAILED_CLOSE_SECS: i64 = 60;
 
+/// Immutable per-client metadata parsed once per `(pid, started)`.
+#[derive(Clone)]
+struct CmdInfo {
+    tracker: Option<String>,
+    game: bool,
+    home: bool,
+    start_ms: i64,
+}
+
 struct Scanner {
     sys: System,
     /// Keyed by (pid, start time) so a reused pid is a new client.
     tracks: HashMap<(u32, i64), Track>,
+    /// Cached immutable command-line parse + precise start time per live client.
+    cmd_cache: HashMap<(u32, i64), CmdInfo>,
+    /// Cached Linux isolation flag so scan doesn't shell out to `capabilities()` repeatedly.
+    isolated_linux: Option<bool>,
     rules: LogRules,
     /// A join was matched on some client this run, so the rules are known to work.
     proven: bool,
@@ -490,6 +533,9 @@ fn log_dirs() -> Vec<PathBuf> {
 /// last MiB. At most `READ_CAP` per read; a line longer than that is skipped.
 fn read_new(p: &Path, pos: &mut u64) -> Option<(String, bool)> {
     const READ_CAP: u64 = 4 << 20;
+    if *pos > 0 && std::fs::metadata(p).ok()?.len() == *pos {
+        return Some((String::new(), false));
+    }
     let mut f = std::fs::File::open(p).ok()?;
     let len = f.metadata().ok()?.len();
     if len < *pos {
@@ -546,13 +592,35 @@ impl Scanner {
             (Cfg::from_settings(&s), crate::settings::names_hidden(&s))
         };
         let lookup = VaultLookup(app.clone());
-        let unlocked = lookup.unlocked();
-        // Memory for everyone (cheap), command lines only for Roblox clients.
+        // Single vault snapshot per scan: tracker -> (id, username, friend_paused).
+        let vault_snap: Option<HashMap<String, (String, String, bool)>> =
+            super::lock(&st.vault).as_ref().map(|v| {
+                v.payload()
+                    .accounts
+                    .iter()
+                    .map(|a| {
+                        (
+                            a.tracker_id.clone(),
+                            (a.id.clone(), a.username.clone(), a.friend_paused),
+                        )
+                    })
+                    .collect()
+            });
+        let unlocked = vault_snap.is_some();
+        // Pass 1: cheap name-only refresh (no OpenProcess handles for unrelated processes).
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing().with_memory(),
+            ProcessRefreshKind::nothing(),
         );
+        if self
+            .sys
+            .process(Pid::from_u32(std::process::id()))
+            .is_none()
+        {
+            log::warn!("watcher: process snapshot incomplete; skipping scan");
+            return;
+        }
         let pids: Vec<Pid> = self
             .sys
             .processes()
@@ -560,16 +628,38 @@ impl Scanner {
             .filter(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
             .map(|p| p.pid())
             .collect();
+        // Pass 2: memory only for Roblox clients.
+        if !pids.is_empty() {
+            self.sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&pids),
+                true,
+                ProcessRefreshKind::nothing().with_memory(),
+            );
+        }
         let t_now = now();
-        // (pid, start secs, private MB, (tracker id, game client, launched to home))
+        // (pid, start secs, private MB, CmdInfo)
         let live: Vec<_> = pids
             .iter()
             .filter_map(|pid| {
                 let p = self.sys.process(*pid)?;
-                let cmd = cmdline(pid.as_u32()).unwrap_or_default();
+                let pid_u = pid.as_u32();
+                let started = p.start_time() as i64;
+                let info = self
+                    .cmd_cache
+                    .entry((pid_u, started))
+                    .or_insert_with(|| {
+                        let cmd = cmdline(pid_u).unwrap_or_default();
+                        CmdInfo {
+                            tracker: tracker_from_cmdline(&cmd),
+                            game: is_game_client(&cmd),
+                            home: super::is_home_launch(&cmd),
+                            start_ms: start_ms_or(pid_u, started),
+                        }
+                    })
+                    .clone();
                 Some((
-                    pid.as_u32(),
-                    p.start_time() as i64,
+                    pid_u,
+                    started,
                     // Windows: PagefileUsage = private bytes; working set shrinks when idle.
                     // Linux and macOS: virtual size is address space (many GB); resident is
                     // the real use.
@@ -578,25 +668,42 @@ impl Scanner {
                     } else {
                         p.memory()
                     } / (1024 * 1024),
-                    (
-                        tracker_from_cmdline(&cmd),
-                        is_game_client(&cmd),
-                        super::is_home_launch(&cmd),
-                    ),
+                    info,
                 ))
             })
             .collect();
         let keys: HashSet<(u32, i64)> = live.iter().map(|c| (c.0, c.1)).collect();
+        self.cmd_cache.retain(|k, _| keys.contains(k));
+        // If startup snapshot failed, fall back to the first valid scan's clients.
+        if st.watcher.existing.get().is_none() {
+            let _ = st.watcher.existing.set(keys.clone());
+        }
+        // Prune exited clients BEFORE log picking so their logs leave `claimed` immediately.
+        let w = &st.watcher;
+        self.tracks.retain(|k, t| {
+            let alive = keys.contains(k);
+            if !alive {
+                emit_rect(app, &cfg, t);
+                super::lock(&w.shared)
+                    .fires
+                    .remove(&format!("pid:{}:{}", k.0, k.1));
+            }
+            alive
+        });
         let mut main_win: HashMap<u32, Win> = HashMap::new();
         for (pid, w) in windows_of(&keys.iter().map(|k| k.0).collect()) {
             let visible_titled = !w.title.is_empty();
-            if visible_titled && main_win.get(&pid).is_none_or(|b| w.area() > b.area()) {
+            if visible_titled
+                && main_win
+                    .get(&pid)
+                    .is_none_or(|b| (w.is_game, w.area()) > (b.is_game, b.area()))
+            {
                 main_win.insert(pid, w);
             }
         }
         let existing = st.watcher.existing.get();
-        for (pid, started, _, (_, game, _)) in &live {
-            if !game {
+        for (pid, started, _, info) in &live {
+            if !info.game {
                 continue;
             }
             let pre = existing.is_some_and(|s| s.contains(&(*pid, *started)));
@@ -637,43 +744,51 @@ impl Scanner {
             // ponytail: nearest-log guess for non-game pids, same heuristic as for clients.
             let tray: HashSet<PathBuf> = live
                 .iter()
-                .filter(|c| !c.3 .1)
-                .filter_map(|c| pick_log(&files, start_ms_or(c.0, c.1), &HashSet::new()))
+                .filter(|c| !c.3.game)
+                .filter_map(|c| pick_log(&files, c.3.start_ms, &HashSet::new()))
                 .map(PathBuf::from)
                 .collect();
             // Linux without pasta: every client runs on the user's own Sober profile (as
             // `open_uri`), tracker or not.
-            let isolated = !cfg!(target_os = "linux") || st.platform.capabilities().multi_instance;
+            let isolated = if !cfg!(target_os = "linux") {
+                true
+            } else {
+                *self
+                    .isolated_linux
+                    .get_or_insert_with(|| st.platform.capabilities().multi_instance)
+            };
             let trackers: HashMap<(u32, i64), Option<&str>> = live
                 .iter()
-                .map(|c| ((c.0, c.1), c.3 .0.as_deref().filter(|_| isolated)))
+                .map(|c| ((c.0, c.1), c.3.tracker.as_deref().filter(|_| isolated)))
                 .collect();
             // Oldest first, so a later client can't take an earlier one's log first.
-            let mut order: Vec<_> = keys.iter().map(|k| (start_ms_or(k.0, k.1), *k)).collect();
+            let mut order: Vec<_> = live.iter().map(|c| (c.3.start_ms, (c.0, c.1))).collect();
             order.sort_unstable();
-            for (_, k) in &order {
+            for &(start_ms, k) in &order {
                 let mut claimed: HashSet<PathBuf> = self
                     .tracks
                     .iter()
-                    .filter(|(o, _)| *o != k)
+                    .filter(|(o, _)| **o != k)
                     .filter_map(|(_, t)| t.log.clone())
                     .collect();
                 claimed.extend(tray.iter().cloned());
-                let Some(t) = self.tracks.get_mut(k) else {
+                let Some(t) = self.tracks.get_mut(&k) else {
                     continue;
                 };
-                if unsettled(k, t) {
+                if unsettled(&k, t) {
                     // Linux: clients started seconds apart each write to their own profile;
                     // timing alone swapped their logs.
                     let own: Vec<(PathBuf, i64)> = files
                         .iter()
-                        .filter(|(f, _)| own_log(f, trackers.get(k).copied().flatten()))
+                        .filter(|(f, _)| own_log(f, trackers.get(&k).copied().flatten()))
                         .cloned()
                         .collect();
-                    let pick = pick_log(&own, start_ms_or(k.0, k.1), &claimed);
+                    let pick = pick_log(&own, start_ms, &claimed);
                     if pick != t.log.as_deref() {
                         let settled = pick.is_some_and(|p| {
-                            files.iter().any(|(f, c)| f == p && log_settled(*c, k.1))
+                            files
+                                .iter()
+                                .any(|(f, c)| f == p && log_settled(*c, start_ms))
                         });
                         t.repick(pick.map(PathBuf::from), settled, k.1);
                     }
@@ -681,12 +796,12 @@ impl Scanner {
                 }
             }
         }
-        let w = &st.watcher;
         let (epoch, my) = (self.epoch.clone(), self.my);
         let is_live = || epoch.load(Ordering::SeqCst) == my;
         let mut infos = vec![];
         let mut fired = vec![];
-        for (pid, started, mem_mb, (tracker, game, home)) in &live {
+        for (pid, started, mem_mb, info) in &live {
+            let (tracker, game, home) = (&info.tracker, info.game, info.home);
             if !game {
                 infos.push(ClientInfo {
                     pid: *pid,
@@ -705,36 +820,45 @@ impl Scanner {
             };
             // Fresh each scan while unlocked: a renamed or deleted account must not act on a
             // stale match.
-            if unlocked {
-                t.account = tracker.as_deref().and_then(|k| lookup.by_tracker(k));
+            let mut snap_paused = false;
+            if let Some(ref map) = vault_snap {
+                match tracker.as_deref().and_then(|k| map.get(k)) {
+                    Some((id, name, fp)) => {
+                        t.account = Some((id.clone(), name.clone()));
+                        snap_paused = *fp;
+                    }
+                    None => t.account = None,
+                }
             }
             // Locked vault: no names on screen, even cached ones.
             let shown = t.account.as_ref().filter(|_| unlocked);
             let mut reason = None;
             if let Some((text, cut)) = t.log.as_deref().and_then(|p| read_new(p, &mut t.log_pos)) {
                 t.cut |= cut;
-                t.evidence |= !text.is_empty();
-                let (join, r, marked) = super::logparse::rejoin_events(&text);
-                t.marked |= marked;
-                if let Some(j) = join {
-                    t.start_place.get_or_insert(j.0);
-                    t.last_join = Some(j);
-                    t.reason = None; // a later join supersedes an old disconnect
-                }
-                t.reason = r.or(t.reason);
-                reason = r;
-                let new = self.rules.state_of(&text, t.srv);
-                if new != t.srv {
-                    t.srv = new;
-                    self.proven |= new == Srv::Joined;
-                    t.last_event = Some(t_now);
-                    if matches!(new, Srv::Left | Srv::Disconnected) {
-                        t.idle_since = t_now;
+                if !text.is_empty() {
+                    t.evidence = true;
+                    let (join, r, marked) = super::logparse::rejoin_events(&text);
+                    t.marked |= marked;
+                    if let Some(j) = join {
+                        t.start_place.get_or_insert(j.0);
+                        t.last_join = Some(j);
+                        t.reason = None; // a later join supersedes an old disconnect
+                    }
+                    t.reason = r.or(t.reason);
+                    reason = r;
+                    let new = self.rules.state_of(&text, t.srv);
+                    if new != t.srv {
+                        t.srv = new;
+                        self.proven |= new == Srv::Joined;
+                        t.last_event = Some(t_now);
+                        if matches!(new, Srv::Left | Srv::Disconnected) {
+                            t.idle_since = t_now;
+                        }
                     }
                 }
             }
             let main = main_win.get(pid);
-            if cfg.save_window_rects {
+            if cfg.save_window_rects && main.is_some_and(|w| w.is_game) {
                 t.rect = main.and_then(|w| w.rect).or(t.rect);
             }
             let title = main.map(|w| w.title.clone());
@@ -747,13 +871,19 @@ impl Scanner {
                     name.as_str()
                 };
                 if needs_retitle(cur, name, want) && retitle(*pid, name, want) {
-                    log::info!("watcher: window of {name} retitled");
+                    if !names_hidden && lookup.unlocked() {
+                        log::info!("watcher: window of {name} retitled");
+                    } else {
+                        log::info!("watcher: window of pid {pid} retitled");
+                    }
                 }
             }
             // Launch and Grid Arrange title the window with the username ("Roblox" in privacy
             // mode): not a wrong title.
             let rule_title = title.clone().map(|x| match &t.account {
-                Some(a) if a.1 == x.trim() || x.trim() == "Roblox" => cfg.expected_title.clone(),
+                Some(a) if a.1 == x.trim() || (names_hidden && x.trim() == "Roblox") => {
+                    cfg.expected_title.clone()
+                }
                 _ => x,
             });
             t.game_title_seen |= rule_title
@@ -780,9 +910,10 @@ impl Scanner {
                 .close_failed
                 .is_some_and(|f| t_now - f < RETRY_FAILED_CLOSE_SECS);
             // Handed over: another computer runs it now, so no rejoin here either.
-            let paused = t.account.as_ref().is_some_and(|(id, _)| {
-                super::friend_paused(&st, id) || st.automation.handed_over(id)
-            });
+            let paused = t
+                .account
+                .as_ref()
+                .is_some_and(|(id, _)| snap_paused || st.automation.handed_over(id));
             if paused {
                 // Drop it: a later unpause or take-back must not fire a stale rejoin.
                 t.reason = None;
@@ -807,9 +938,10 @@ impl Scanner {
                 backoff,
             ) {
                 t.reason = None;
+                let now_unlocked = lookup.unlocked();
                 let d = rejoin(
                     r,
-                    unlocked,
+                    now_unlocked,
                     super::lock(&w.shared)
                         .rejoins
                         .entry(id.clone())
@@ -832,11 +964,11 @@ impl Scanner {
                     // Rate limit: keep it too (rechecked each scan, uncounted), so the client
                     // reconnects once the hour frees up; see `keep_skipped`.
                     Rejoin::Skip(why) => {
-                        if keep_skipped(r, unlocked) {
+                        if keep_skipped(r, now_unlocked) {
                             t.reason = Some(r);
                         }
                         // Locked: the cached name stays out of the log.
-                        let who = if unlocked {
+                        let who = if lookup.unlocked() {
                             name.clone()
                         } else {
                             format!("pid {pid}")
@@ -848,7 +980,8 @@ impl Scanner {
                         }
                     }
                     Rejoin::Go { .. } if !dest() => {
-                        log::info!("watcher: not reconnecting {name}: no destination known");
+                        let who = super::log_who(&st, &id, &name);
+                        log::info!("watcher: not reconnecting {who}: no destination known");
                     }
                     Rejoin::Go {
                         delay_s,
@@ -857,7 +990,8 @@ impl Scanner {
                         if !is_live() {
                             return;
                         }
-                        log::info!("watcher: {name} disconnected (reason {r}); reconnecting");
+                        let who = super::log_who(&st, &id, &name);
+                        log::info!("watcher: {who} disconnected (reason {r}); reconnecting");
                         // Before the close: auto-relaunch must not read this exit as a crash
                         // and launch a second client.
                         st.automation
@@ -865,6 +999,7 @@ impl Scanner {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .quiet(&name);
+                        let elsewhere = super::rules::joined_elsewhere(r);
                         match close_verified(*pid, *started) {
                             Ok(true) => {
                                 super::lock(&w.shared)
@@ -883,6 +1018,9 @@ impl Scanner {
                                         start_place: t.start_place,
                                         same_server,
                                         delay_s,
+                                        elsewhere,
+                                        epoch: self.epoch.clone(),
+                                        my_epoch: self.my,
                                     },
                                 ));
                                 continue;
@@ -893,13 +1031,14 @@ impl Scanner {
                         }
                         t.reason = Some(r);
                         t.close_failed = Some(t_now);
-                        // Hand the account back to auto-relaunch (a live client clears the
-                        // handback; a later Skip must not leave it quiet forever).
-                        st.automation
-                            .relaunch
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .unquiet(&name);
+                        // Hand the account back to auto-relaunch unless quieted for joined_elsewhere.
+                        if !elsewhere {
+                            st.automation
+                                .relaunch
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .unquiet(&name);
+                        }
                     }
                 }
             }
@@ -910,7 +1049,7 @@ impl Scanner {
                 joined: t.srv == Srv::Joined,
                 // A home-screen client (empty Play bar) is never judged for No server: it
                 // has none on purpose, before and after any game it joins from there.
-                evidence: t.no_server_evidence(*home),
+                evidence: t.no_server_evidence(home),
                 left: matches!(t.srv, Srv::Left | Srv::Disconnected),
                 proven: self.proven,
                 idle_s: (t_now - t.idle_since).max(0) as u64,
@@ -923,7 +1062,7 @@ impl Scanner {
             let who = t
                 .account
                 .as_ref()
-                .filter(|_| unlocked)
+                .filter(|_| lookup.unlocked())
                 .map_or("unknown account", |a| &a.1);
             if !is_live() {
                 return;
@@ -966,17 +1105,6 @@ impl Scanner {
                 }
             }
         }
-        // Exited clients: hand over their last window rect, drop their unmapped cooldown key.
-        self.tracks.retain(|k, t| {
-            let alive = keys.contains(k);
-            if !alive {
-                emit_rect(app, &cfg, t);
-                super::lock(&w.shared)
-                    .fires
-                    .remove(&format!("pid:{}:{}", k.0, k.1));
-            }
-            alive
-        });
         {
             let mut sh = super::lock(&w.shared);
             // Under the lock: `stop()` bumps the epoch, then clears clients under it.
@@ -1026,6 +1154,8 @@ pub async fn run(app: AppHandle, epoch: Arc<AtomicU64>, my: u64, wake: Arc<tokio
     let mut sc = Scanner {
         sys: System::new(),
         tracks: HashMap::new(),
+        cmd_cache: HashMap::new(),
+        isolated_linux: None,
         rules,
         proven: false,
         epoch: epoch.clone(),
@@ -1190,6 +1320,7 @@ mod tests {
         let w = |rect| super::Win {
             rect,
             title: String::new(),
+            is_game: true,
         };
         assert_eq!(w(Some([0, 0, 10, 20])).area(), 200);
         assert_eq!(w(None).area(), 0, "minimized");
@@ -1212,7 +1343,7 @@ mod tests {
             log_settled: true,
             log_pos: 42,
             evidence: true,
-            cut: true,
+            cut: false,
             rect: Some([1, 2, 3, 4]),
             game_title_seen: true,
             close_failed: None,
@@ -1249,6 +1380,9 @@ mod tests {
             !track(j(1), Some(1), true).plain_join(),
             "private/teleport marker"
         );
+        let mut cut = track(j(1), Some(1), false);
+        cut.cut = true;
+        assert!(!cut.plain_join(), "cut log may have skipped a marker");
     }
 
     #[test]

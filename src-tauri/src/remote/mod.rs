@@ -73,6 +73,8 @@ const MAX_UNACKED: usize = 4;
 const MAX_FPS: u32 = 60;
 /// Waiting for Tailscale to come up (or the port to free).
 const RETRY: Duration = Duration::from_secs(15);
+/// Running/handover/launch JSON body (holds up to 2 x 256 user IDs + metadata).
+const MAX_RUN_BODY: usize = 16 * 1024;
 /// Pair request body.
 const MAX_TEXT: usize = 4096;
 /// One viewer text message (spec: hosts accept `text` up to 8 KB).
@@ -288,6 +290,8 @@ struct Inner {
     saved: Mutex<u64>,
     code: Mutex<Option<Code>>,
     live: Mutex<Option<Live>>,
+    /// Sessions currently flushing `bye`/`Close` before returning from `session()`.
+    finishing: AtomicUsize,
     stop: Mutex<Option<oneshot::Sender<&'static str>>>,
     desk: Arc<dyn Desk>,
     bound: Mutex<Option<SocketAddr>>,
@@ -306,8 +310,8 @@ struct Inner {
     hosts: Mutex<HashMap<String, Report>>,
     /// Hand-overs waiting for a paired computer's next report, by paired id.
     wants: Mutex<HashMap<String, (Instant, Vec<u64>)>>,
-    /// When the report that carried the last hand-over ask to each paired computer came.
-    carried: Mutex<HashMap<String, Instant>>,
+    /// When the report that carried the last hand-over ask for `(paired id, user id)` came.
+    carried: Mutex<HashMap<(String, u64), Instant>>,
     /// Sends (Run on) waiting for a paired computer's next report, by paired id.
     launches: Mutex<HashMap<String, (Instant, Vec<u64>)>>,
     /// A waiting send's operation and `launched` answer, by paired id.
@@ -315,7 +319,9 @@ struct Inner {
     /// Paired ids removed this session: a Run here / Run on waiting for one ends at once.
     /// (A report gone stale is not that: a new one may still come.)
     unpaired: Mutex<HashSet<String>>,
-    /// Woken after every stored report (a queued hand-over checks it).
+    /// Bumped on vault lock so queued handover/launch waits abort immediately.
+    lock_gen: AtomicU64,
+    /// Woken after every stored report or vault lock.
     tick: Notify,
 }
 
@@ -524,10 +530,27 @@ impl Inner {
     /// Ends the live session (if any) with `bye{code}`. Under the `live` lock: a session
     /// claiming the slot right now either sees the stop / off first or is kicked here.
     fn kick(&self, code: &'static str) {
-        let _live = lock(&self.live);
-        if let Some(tx) = lock(&self.stop).take() {
-            let _ = tx.send(code);
+        self.kick_if(code, |_| true);
+    }
+
+    /// Atomically checks the live session's paired id under the `live` lock before kicking.
+    fn kick_if(&self, code: &'static str, pred: impl FnOnce(&str) -> bool) {
+        let live = lock(&self.live);
+        if live.as_ref().is_some_and(|l| pred(&l.id)) {
+            if let Some(tx) = lock(&self.stop).take() {
+                let _ = tx.send(code);
+            }
         }
+    }
+
+    /// Clear all peer report/queue state for a removed, replaced, or evicted paired id.
+    fn drop_peer_state(&self, id: &str) {
+        lock(&self.unpaired).insert(id.to_owned());
+        lock(&self.peers).remove(id);
+        lock(&self.wants).remove(id);
+        lock(&self.carried).retain(|(k, _), _| k != id);
+        lock(&self.launches).remove(id);
+        self.tick.notify_waiters();
     }
 
     /// Drops `ids` from what the computer at `ip` last said it runs (both directions).
@@ -599,6 +622,7 @@ impl Remote {
                 saved: Mutex::new(0),
                 code: Mutex::default(),
                 live: Mutex::default(),
+                finishing: AtomicUsize::new(0),
                 stop: Mutex::default(),
                 desk,
                 bound: Mutex::default(),
@@ -614,6 +638,7 @@ impl Remote {
                 launches: Mutex::default(),
                 acks: Mutex::default(),
                 unpaired: Mutex::default(),
+                lock_gen: AtomicU64::new(0),
                 tick: Notify::new(),
             }),
             running: tokio::sync::Mutex::new(None),
@@ -696,6 +721,7 @@ impl Remote {
                 }
             }
         }
+        out.sort_by(|a, b| (a.user_id, &a.ip).cmp(&(b.user_id, &b.ip)));
         out
     }
 
@@ -811,31 +837,41 @@ impl Remote {
             let new: Vec<u64> = ids.iter().filter(|i| !e.1.contains(i)).copied().collect();
             e.1.extend(new);
         }
+        let start_lock = self.c.lock_gen.load(SeqCst);
         let gone = async {
             loop {
                 // registered before the check: a report landing in between still wakes it
                 let n = self.c.tick.notified();
                 tokio::pin!(n);
                 n.as_mut().enable();
+                if self.c.lock_gen.load(SeqCst) != start_lock {
+                    return Err(crate::commands::WAS_LOCKED.to_owned());
+                }
                 // removed (Settings, Remove) while waiting: it will never report again
                 if !self.c.paired(&id) {
-                    return None;
+                    return Err(format!("{name} is no longer paired."));
                 }
                 {
                     // the order the `running` route takes them in
                     let w = lock(&self.c.wants);
-                    let carried = lock(&self.c.carried).get(&id).copied();
+                    let carried = lock(&self.c.carried);
                     let p = lock(&self.c.peers);
                     let waiting = w
                         .get(&id)
                         .is_some_and(|e| e.1.iter().any(|i| ids.contains(i)));
                     // only a report after the one that carried the ask shows the closes (the
                     // carrier may already miss an account that stopped on its own)
-                    if let (false, Some(t), Some(r)) = (waiting, carried, p.get(&id)) {
-                        let g: Vec<u64> =
-                            ids.iter().filter(|i| !r.ids.contains(i)).copied().collect();
-                        if r.at > t && !g.is_empty() {
-                            return Some(g);
+                    if let (false, Some(r)) = (waiting, p.get(&id)) {
+                        let g: Vec<u64> = ids
+                            .iter()
+                            .copied()
+                            .filter(|u| {
+                                carried.get(&(id.clone(), *u)).is_some_and(|&t| r.at > t)
+                                    && !r.ids.contains(u)
+                            })
+                            .collect();
+                        if !g.is_empty() {
+                            return Ok(g);
                         }
                     }
                 }
@@ -854,8 +890,8 @@ impl Remote {
             }
         }
         match r {
-            Ok(Some(g)) => Ok(g),
-            Ok(None) => Err(format!("{name} is no longer paired.")),
+            Ok(Ok(g)) => Ok(g),
+            Ok(Err(e)) => Err(e),
             Err(_) => Err(format!("{name} did not answer. Is RMI open there?")),
         }
     }
@@ -874,6 +910,7 @@ impl Remote {
                 }
             }
         }
+        out.sort_by(|a, b| (a.device.to_lowercase(), &a.ip).cmp(&(b.device.to_lowercase(), &b.ip)));
         out
     }
 
@@ -912,8 +949,12 @@ impl Remote {
         };
         let name = t.device;
         // Where else it runs must be able to let go (an RMI before Run here cannot, unless
-        // this one holds its token): sent anyway, it would run in two places.
-        let direct: Vec<String> = lock(&self.c.hosts).keys().cloned().collect();
+        // this one holds a fresh token for it): sent anyway, it would run in two places.
+        let direct: Vec<String> = lock(&self.c.hosts)
+            .iter()
+            .filter(|(_, r)| r.at.elapsed() < PEER_TTL)
+            .map(|(k, _)| k.clone())
+            .collect();
         let stuck = |i: &u64| {
             lock(&self.c.peers)
                 .values()
@@ -1049,6 +1090,7 @@ impl Remote {
             acks.insert(id.clone(), Ack { op, launched: None });
         }
         lock(&self.c.launches).insert(id.clone(), (Instant::now(), ids));
+        let start_lock = self.c.lock_gen.load(SeqCst);
         let ack = async {
             loop {
                 // registered before the check: an ack landing in between still wakes it
@@ -1057,11 +1099,14 @@ impl Remote {
                 n.as_mut().enable();
                 let got = lock(&self.c.acks).get(&id).and_then(|s| s.launched.clone());
                 if let Some(v) = got {
-                    return Some(v);
+                    return Ok(v);
+                }
+                if self.c.lock_gen.load(SeqCst) != start_lock {
+                    return Err(crate::commands::WAS_LOCKED.to_owned());
                 }
                 // removed (Settings, Remove) while waiting: it will never report again
                 if !self.c.paired(&id) {
-                    return None;
+                    return Err(format!("{name} is no longer paired."));
                 }
                 n.await;
             }
@@ -1071,8 +1116,8 @@ impl Remote {
         lock(&self.c.launches).remove(&id);
         lock(&self.c.acks).remove(&id);
         match r {
-            Ok(Some(v)) => Ok(v),
-            Ok(None) => Err(format!("{name} is no longer paired.")),
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(e)) => Err(e),
             Err(_) => Err(format!("{name} did not answer. Is RMI open there?")),
         }
     }
@@ -1139,15 +1184,8 @@ impl Remote {
             self.c.snap(&st)
         };
         // what it reported and anything still asked of it: gone at once, not after PEER_TTL
-        lock(&self.c.unpaired).insert(id.to_owned());
-        lock(&self.c.peers).remove(id);
-        lock(&self.c.wants).remove(id);
-        lock(&self.c.carried).remove(id);
-        lock(&self.c.launches).remove(id);
-        self.c.tick.notify_waiters();
-        if lock(&self.c.live).as_ref().is_some_and(|l| l.id == id) {
-            self.c.kick("removed");
-        }
+        self.c.drop_peer_state(id);
+        self.c.kick_if("removed", |live_id| live_id == id);
         self.c.changed();
         save(&self.c, snap).await.map_err(|e| {
             format!("Removed until RMI restarts: the change could not be saved ({e}).")
@@ -1172,17 +1210,24 @@ impl Remote {
     pub async fn stop_and_wait(&self) {
         self.stop_session();
         for _ in 0..50 {
-            if self.live().is_none() {
+            if self.live().is_none() && self.c.finishing.load(SeqCst) == 0 {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
+    /// Wake any queued handover/launch waits when the vault locks.
+    pub fn on_lock(&self) {
+        self.c.lock_gen.fetch_add(1, SeqCst);
+        self.c.tick.notify_waiters();
+    }
+
     /// Match the settings: listen on the Tailscale IPv4 while remote access or account sync is
     /// on (retrying until Tailscale is up), rebind on a port change, stop when both are off.
     /// Remote access off ends any session, even while sync keeps the listener.
     pub async fn sync(&self) {
+        let mut run = self.running.lock().await;
         let (wanted, port) = (self.c.listens(), self.c.port());
         if !self.c.on() {
             self.c.kick("off");
@@ -1190,7 +1235,6 @@ impl Remote {
         if !wanted {
             *lock(&self.c.code) = None;
         }
-        let mut run = self.running.lock().await;
         if run
             .as_ref()
             .is_some_and(|r| wanted && r.port == port && !r.task.is_finished())
@@ -1200,6 +1244,7 @@ impl Remote {
         if let Some(r) = run.take() {
             let _ = r.stop.send(());
             r.task.abort();
+            let _ = r.task.await;
             *lock(&self.c.bound) = None;
             log::info!("remote access stopped");
             self.c.changed();
@@ -1306,7 +1351,12 @@ async fn serve(c: Ctx, l: tokio::net::TcpListener, stop: &mut oneshot::Receiver<
             false
         }
     };
-    *lock(&c.bound) = None;
+    {
+        let mut b = lock(&c.bound);
+        if *b == Some(addr) {
+            *b = None;
+        }
+    }
     c.changed();
     stopped
 }
@@ -1315,9 +1365,18 @@ fn router(c: Ctx) -> Router {
     Router::new()
         .route("/v1/remote/hello", get(hello))
         .route("/v1/remote/pair", post(pair))
-        .route("/v1/remote/running", post(running))
-        .route("/v1/remote/handover", post(handover))
-        .route("/v1/remote/launch", post(launch))
+        .route(
+            "/v1/remote/running",
+            post(running).layer(DefaultBodyLimit::max(MAX_RUN_BODY)),
+        )
+        .route(
+            "/v1/remote/handover",
+            post(handover).layer(DefaultBodyLimit::max(MAX_RUN_BODY)),
+        )
+        .route(
+            "/v1/remote/launch",
+            post(launch).layer(DefaultBodyLimit::max(MAX_RUN_BODY)),
+        )
         // a whole account list: reads its own body, up to mirror::MAX_BYTES, after the token
         .route("/v1/remote/accounts", post(accounts))
         .route("/v1/remote/ws", get(ws))
@@ -1479,7 +1538,10 @@ async fn running(
             let want = wants.remove(&id);
             if let Some((_, ids)) = want.filter(|(at, _)| at.elapsed() < HANDOVER_WAIT / 2) {
                 v["handover"] = json!(ids);
-                lock(&c.carried).insert(id.clone(), r.at);
+                let mut carried = lock(&c.carried);
+                for &u in &ids {
+                    carried.insert((id.clone(), u), r.at);
+                }
             }
             // asked once: the next report says which started. Only in the first half of the
             // wait: asked later, it could launch there after the send gave up (runs in both).
@@ -1673,14 +1735,16 @@ async fn pair(
             "That computer could not save the pairing. Try again.",
         ));
     }
-    let live = lock(&c.live).as_ref().map(|l| l.id.clone());
-    if let Some(id) = live {
-        // the same device's stale session: replaced, its new token stays; evicted: removed
-        if gone.0.contains(&id) {
-            c.kick("replaced");
-        } else if gone.1.as_ref() == Some(&id) {
-            c.kick("removed");
-        }
+    for old_id in &gone.0 {
+        c.drop_peer_state(old_id);
+    }
+    if let Some(evicted) = &gone.1 {
+        c.drop_peer_state(evicted);
+    }
+    // Atomically check live id under the live lock before kicking.
+    c.kick_if("replaced", |live_id| gone.0.iter().any(|x| x == live_id));
+    if let Some(evicted) = &gone.1 {
+        c.kick_if("removed", |live_id| live_id == evicted);
     }
     log::info!("remote: a device was paired");
     c.changed();
@@ -1818,17 +1882,19 @@ async fn session(
     };
     let _ = save(&c, snap).await; // logged
                                   // input is released already; free the slot (stop first: a waiting replacement then
-                                  // finds both empty) before the goodbye
+                                  // finds both empty) before the goodbye, while `finishing` keeps stop_and_wait waiting.
+    c.finishing.fetch_add(1, SeqCst);
     *lock(&c.stop) = None;
     *lock(&c.live) = None;
     log::info!("remote: session ended");
     c.changed();
     if let Some(code) = end.code {
-        let _ = end.out.try_send(ctl_msg(&bye_msg(code, None)));
+        let _ = tokio::time::timeout(SEND_WAIT, end.out.send(ctl_msg(&bye_msg(code, None)))).await;
     }
-    let _ = end.out.try_send(Message::Close(None));
+    let _ = tokio::time::timeout(SEND_WAIT, end.out.send(Message::Close(None))).await;
     drop(end.out);
     let _ = tokio::time::timeout(SEND_WAIT, end.writer).await;
+    c.finishing.fetch_sub(1, SeqCst);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
@@ -2122,6 +2188,21 @@ enum Ev {
     Key(String, bool),
     Text(String),
     Lock,
+    ReleaseAll,
+}
+
+fn is_modifier(code: &str) -> bool {
+    matches!(
+        code,
+        "ControlLeft"
+            | "ControlRight"
+            | "ShiftLeft"
+            | "ShiftRight"
+            | "AltLeft"
+            | "AltRight"
+            | "MetaLeft"
+            | "MetaRight"
+    )
 }
 
 /// 0..1 of `s` to absolute input coordinates; non-finite: `None`.
@@ -2186,8 +2267,10 @@ impl Held {
             Ev::Move(x, y) => i.move_to(x, y),
             Ev::Button(b, d) => {
                 if let Some(s) = self.buttons.get_mut(usize::from(b)) {
-                    *s = d;
-                    i.button(b, d);
+                    if d || *s {
+                        *s = d;
+                        i.button(b, d);
+                    }
                 }
             }
             Ev::Wheel(dx, dy) => i.wheel(dx, dy),
@@ -2204,9 +2287,20 @@ impl Held {
                     i.key(&code, false);
                 }
             }
-            // the viewer's line ends: each `\n` is an Enter press, not a typed line feed
+            // the viewer's line ends: each `\n` is an Enter press, not a typed line feed.
+            // Spec: type `text` with no modifier keys held; normalize CRLF/CR.
             Ev::Text(s) => {
-                for (n, part) in s.split('\n').enumerate() {
+                let mods: Vec<String> = self
+                    .keys
+                    .iter()
+                    .filter(|k| is_modifier(k))
+                    .cloned()
+                    .collect();
+                for k in mods.iter().rev() {
+                    i.key(k, false);
+                }
+                let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
+                for (n, part) in normalized.split('\n').enumerate() {
                     if n > 0 {
                         i.key("Enter", true);
                         i.key("Enter", false);
@@ -2215,8 +2309,12 @@ impl Held {
                         i.text(part);
                     }
                 }
+                for k in &mods {
+                    i.key(k, true);
+                }
             }
             Ev::Lock => i.lock(),
+            Ev::ReleaseAll => self.release(i),
         }
     }
 
@@ -2265,8 +2363,12 @@ fn spawn_input(
 }
 
 /// `img` resized to `w` x `h` (SIMD bilinear, like `FilterType::Triangle`).
+/// Reuses one `Resizer` per thread so SIMD dispatch tables and scratch buffers aren't rebuilt per frame.
 fn scale(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     use fast_image_resize::{images, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
+    thread_local! {
+        static RESIZER: std::cell::RefCell<Resizer> = std::cell::RefCell::new(Resizer::new());
+    }
     let mut out = RgbaImage::new(w, h);
     let mut r = || -> Result<(), Box<dyn std::error::Error>> {
         let src = images::ImageRef::new(img.width(), img.height(), img.as_raw(), PixelType::U8x4)?;
@@ -2274,7 +2376,7 @@ fn scale(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
         let o = ResizeOptions::new()
             .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
             .use_alpha(false); // screens are opaque
-        Ok(Resizer::new().resize(&src, &mut dst, &o)?)
+        RESIZER.with_borrow_mut(|resizer| Ok(resizer.resize(&src, &mut dst, &o)?))
     };
     if let Err(e) = r() {
         log::warn!("remote: resize failed: {e}");
@@ -2315,23 +2417,50 @@ pub fn encode(img: &RgbaImage, screen: u8, q: u8, max_w: u32) -> Bytes {
     out.into()
 }
 
+/// Direct opaque RGBA row blit (`src` placed at `(ox, oy)` inside `dst`), avoiding alpha blend.
+fn blit_opaque(dst: &mut RgbaImage, src: &RgbaImage, ox: i32, oy: i32) {
+    let (dw, dh) = (dst.width() as i32, dst.height() as i32);
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let x0 = ox.max(0);
+    let y0 = oy.max(0);
+    let x1 = (ox + sw).min(dw);
+    let y1 = (oy + sh).min(dh);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let sx0 = (x0 - ox) as usize;
+    let copy_bytes = (x1 - x0) as usize * 4;
+    let dst_stride = dw as usize * 4;
+    let src_stride = sw as usize * 4;
+    let dst_raw = dst.as_mut();
+    let src_raw = src.as_raw();
+    for y in y0..y1 {
+        let sy = (y - oy) as usize;
+        let d_off = y as usize * dst_stride + x0 as usize * 4;
+        let s_off = sy * src_stride + sx0 * 4;
+        dst_raw[d_off..d_off + copy_bytes].copy_from_slice(&src_raw[s_off..s_off + copy_bytes]);
+    }
+}
+
 /// The picture of `t`: one monitor, or every monitor placed by its position (`ALL`, in
 /// `Screen` units, so Retina captures are scaled to points).
-fn grab(desk: &dyn Desk, screens: &[Screen], t: &Screen) -> Option<RgbaImage> {
+fn grab(desk: &dyn Desk, screens: &[Screen], t: &Screen) -> Option<(Arc<RgbaImage>, bool)> {
     if t.id != ALL {
-        return desk.grab(t.id);
+        return desk.grab_arc(t.id);
     }
     let mut img = RgbaImage::new(t.w, t.h);
+    let mut any_proved = false;
     for s in screens {
-        let g = desk.grab(s.id)?;
-        let g = if (g.width(), g.height()) == (s.w, s.h) {
-            g
+        let (g, proved) = desk.grab_arc(s.id)?;
+        any_proved |= proved;
+        if (g.width(), g.height()) == (s.w, s.h) {
+            blit_opaque(&mut img, &g, s.x - t.x, s.y - t.y);
         } else {
-            scale(&g, s.w, s.h)
-        };
-        image::imageops::overlay(&mut img, &g, i64::from(s.x - t.x), i64::from(s.y - t.y));
+            let scaled = scale(&g, s.w, s.h);
+            blit_opaque(&mut img, &scaled, s.x - t.x, s.y - t.y);
+        }
     }
-    Some(img)
+    Some((Arc::new(img), any_proved))
 }
 
 /// The last picture sent: its stream, the pointer drawn into it, the image.
@@ -2358,7 +2487,7 @@ fn snap(
     {
         return None;
     }
-    let mut img = grab(desk, screens, &s)?;
+    let (mut img, proved_changed) = grab(desk, screens, &s)?;
     if let Some((cx, cy)) = cur {
         // screen coordinates to image pixels (the capture can be scaled, e.g. Retina)
         let px = |c: i32, o: i32, size: u32, img: u32| {
@@ -2368,15 +2497,15 @@ fn snap(
             px(cx, s.x, s.w, img.width()),
             px(cy, s.y, s.h, img.height()),
         );
-        desk::draw_cursor(&mut img, x, y);
+        desk::draw_cursor(Arc::make_mut(&mut img), x, y);
     }
-    if last
-        .as_ref()
-        .is_some_and(|(w, _, l)| *w == want && **l == img)
+    if !proved_changed
+        && last
+            .as_ref()
+            .is_some_and(|(w, _, l)| *w == want && **l == *img)
     {
         return None;
     }
-    let img = Arc::new(img);
     *last = Some((want, cur, img.clone()));
     Some((s.id, img))
 }
@@ -2398,6 +2527,10 @@ struct Capture {
     screens: watch::Sender<Vec<Screen>>,
     want: watch::Receiver<Option<Stream>>,
     frames: mpsc::Sender<Bytes>,
+    /// Notified when the writer pops a frame so `encoder` wakes immediately instead of polling.
+    frame_space: Arc<(Mutex<()>, Condvar)>,
+    /// Notified on `In::Ack` / `In::Start` / `In::Idr` / stop so `grabber` wakes immediately.
+    grab_wake: Arc<(Mutex<()>, Condvar)>,
     /// The viewer asked for an H.264 keyframe (`idr`).
     idr: Arc<AtomicBool>,
     /// Control messages to the viewer (`cur`).
@@ -2406,6 +2539,36 @@ struct Capture {
     inflight: Arc<AtomicUsize>,
     tune: Arc<Mutex<Tune>>,
     alive: Arc<AtomicBool>,
+}
+
+/// Raises Windows system timer resolution to 1 ms strictly while a remote capture session runs,
+/// avoiding 15.6 ms sleep stalls on 60 fps pacing and async MFT waits.
+#[cfg(windows)]
+struct TimerRes;
+
+#[cfg(windows)]
+impl TimerRes {
+    fn new() -> Self {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeBeginPeriod(u: u32) -> u32;
+        }
+        // SAFETY: paired with timeEndPeriod(1) in Drop.
+        unsafe { timeBeginPeriod(1) };
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TimerRes {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeEndPeriod(u: u32) -> u32;
+        }
+        // SAFETY: matches timeBeginPeriod(1) in new().
+        unsafe { timeEndPeriod(1) };
+    }
 }
 
 /// A captured picture waiting for the encoder (screen id, image, codec, widest); a newer one
@@ -2418,13 +2581,23 @@ type Slot = (Mutex<Option<(u8, Arc<RgbaImage>, Codec, u32)>>, Condvar);
 /// and the monitor list every second and follows the pointer (`cursor`). A second thread
 /// encodes the newest picture meanwhile, so grabbing and encoding overlap.
 fn capture(c: Capture) {
+    #[cfg(windows)]
+    let _timer = TimerRes::new();
     let slot: Slot = Default::default();
     std::thread::scope(|sc| {
-        let (slot, frames, tune, alive) = (&slot, &c.frames, &*c.tune, &*c.alive);
+        let (slot, frames, frame_space, tune, alive) =
+            (&slot, &c.frames, &*c.frame_space, &*c.tune, &*c.alive);
         let enc = std::thread::Builder::new()
             .name("remote-encode".into())
             .spawn_scoped(sc, move || {
-                encoder(slot, frames, tune, alive, Default::default())
+                encoder_loop(
+                    slot,
+                    frames,
+                    Some(frame_space),
+                    tune,
+                    alive,
+                    Default::default(),
+                )
             });
         match enc {
             Ok(_) => {
@@ -2433,6 +2606,8 @@ fn capture(c: Capture) {
                 // done, and a session taking over wants it at once
                 drop(lock(&slot.0));
                 slot.1.notify_one();
+                drop(lock(&frame_space.0));
+                frame_space.1.notify_one();
             }
             Err(e) => log::error!("remote: encode thread failed to start: {e}"),
         }
@@ -2456,9 +2631,21 @@ fn offer(slot: &Slot, job: (u8, Arc<RgbaImage>, Codec, u32)) {
 
 /// Encodes what the grabber leaves in `slot` until the session ends or the writer is gone.
 /// Each frame waits for the writer to take the one before (never replaced once encoded).
+#[cfg(test)]
 fn encoder(
     slot: &Slot,
     frames: &mpsc::Sender<Bytes>,
+    tune: &Mutex<Tune>,
+    alive: &AtomicBool,
+    h264: h264::State,
+) {
+    encoder_loop(slot, frames, None, tune, alive, h264);
+}
+
+fn encoder_loop(
+    slot: &Slot,
+    frames: &mpsc::Sender<Bytes>,
+    frame_space: Option<&(Mutex<()>, Condvar)>,
     tune: &Mutex<Tune>,
     alive: &AtomicBool,
     mut h264: h264::State,
@@ -2512,7 +2699,14 @@ fn encoder(
                     Ok(()) => break,
                     Err(mpsc::error::TrySendError::Full(b)) if alive.load(SeqCst) => {
                         f = b;
-                        std::thread::sleep(Duration::from_millis(1));
+                        if let Some(cv) = frame_space {
+                            let g = lock(&cv.0);
+                            let _ =
+                                cv.1.wait_timeout(g, Duration::from_millis(20))
+                                    .unwrap_or_else(PoisonError::into_inner);
+                        } else {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
                     }
                     Err(_) => return,
                 }
@@ -2625,11 +2819,19 @@ fn grabber(c: &Capture, slot: &Slot) {
         }
         let wait = match (can, streaming) {
             (Some(_), _) => next.saturating_duration_since(Instant::now()),
-            // window full: an ack can come any moment
-            (None, Some(_)) => Duration::from_millis(2),
+            // window full: woken immediately by `grab_wake` on In::Ack
+            (None, Some(_)) => CUR_EVERY,
             (None, None) => Duration::from_millis(30),
         };
-        std::thread::sleep(wait.min(CUR_EVERY));
+        let wait = wait.min(CUR_EVERY);
+        if !wait.is_zero() && c.alive.load(SeqCst) {
+            let g = lock(&c.grab_wake.0);
+            let _ = c
+                .grab_wake
+                .1
+                .wait_timeout(g, wait)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 }
 
@@ -2646,6 +2848,7 @@ struct End {
 /// What the writer task sends besides control messages.
 struct Feeds {
     frames: mpsc::Receiver<Bytes>,
+    frame_space: Arc<(Mutex<()>, Condvar)>,
     inflight: Arc<AtomicUsize>,
     acked: Arc<Notify>,
     tune: Arc<Mutex<Tune>>,
@@ -2665,6 +2868,7 @@ async fn writer(
 ) {
     let Feeds {
         mut frames,
+        frame_space,
         inflight,
         acked,
         tune,
@@ -2690,6 +2894,8 @@ async fn writer(
                     capturing = false;
                     continue;
                 };
+                drop(lock(&frame_space.0));
+                frame_space.1.notify_one();
                 inflight.fetch_add(1, SeqCst);
                 lock(&tune).on_sent(f.len());
                 (Message::Binary(f), FRAME_WAIT)
@@ -2732,17 +2938,21 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
     let (out, out_rx) = mpsc::channel::<Message>(64);
     // one encoded frame waits for the writer; the encoder holds the next until it is taken
     let (frame_tx, frame_rx) = mpsc::channel::<Bytes>(1);
+    let frame_space = Arc::new((Mutex::new(()), Condvar::new()));
+    let grab_wake = Arc::new((Mutex::new(()), Condvar::new()));
     let idr = Arc::new(AtomicBool::new(false));
     let inflight = Arc::new(AtomicUsize::new(0));
     let acked = Arc::new(Notify::new());
     let tune = Arc::new(Mutex::new(Tune::default()));
     let (bulk, bulk_rx) = mpsc::channel::<Message>(4);
     let sound = Arc::new(audio::AudioQ::default());
+    let audio_gate = Arc::new(Mutex::new(()));
     let writer = tokio::spawn(writer(
         sink,
         out_rx,
         Feeds {
             frames: frame_rx,
+            frame_space: frame_space.clone(),
             inflight: inflight.clone(),
             acked: acked.clone(),
             tune: tune.clone(),
@@ -2758,7 +2968,8 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
     // and the viewer offers All screens only with 2 or more
     let mut caps = vec!["screens", "cursor", "stats", "takeover", "media", "all"];
     // the first call probes the encoders (driver DLLs): off the async threads
-    if tokio::task::spawn_blocking(h264::available)
+    let desk_h264 = desk.clone();
+    if tokio::task::spawn_blocking(move || desk_h264.has_h264())
         .await
         .unwrap_or(false)
     {
@@ -2785,6 +2996,8 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
         screens: screens_tx,
         want: want_rx,
         frames: frame_tx,
+        frame_space: frame_space.clone(),
+        grab_wake: grab_wake.clone(),
         idr: idr.clone(),
         out: out.clone(),
         state: state_tx,
@@ -2828,11 +3041,11 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
             _ = out.closed() => break,
             _ = stats.tick() => {
                 // settings switched off mid-session take effect here
-                if !c.audio_on()
-                    && sound_on.take().is_some_and(|s| s.swap(false, SeqCst))
-                    && !say(json!({ "t": "audio", "on": false }))
-                {
-                    break;
+                if !c.audio_on() && sound_on.take().is_some_and(|s| s.swap(false, SeqCst)) {
+                    sound.clear();
+                    if !say(json!({ "t": "audio", "on": false })) {
+                        break;
+                    }
                 }
                 if !c.files_on() {
                     files.stop_all("File transfer was switched off on the device.");
@@ -2862,11 +3075,16 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
                 let msg = serde_json::from_str::<In>(&t).unwrap_or(In::Other);
                 let ev = match msg {
                     In::Start { screen: id, quality, max_fps, cursor, codecs } => {
+                        let fps = max_fps.clamp(1, MAX_FPS);
+                        // H.264 when the viewer offers it, else JPEG (older viewers)
+                        let h264 = codecs.iter().any(|c| c == "h264");
                         if let Some(s) = target(&screens, id) {
                             screen = Some(s);
-                            let fps = max_fps.clamp(1, MAX_FPS);
-                            // H.264 when the viewer offers it, else JPEG (older viewers)
-                            let h264 = codecs.iter().any(|c| c == "h264");
+                            let _ = want_tx.send(Some(Stream { screen: id, quality, fps, cursor, h264 }));
+                            drop(lock(&grab_wake.0));
+                            grab_wake.1.notify_one();
+                        } else if screens.is_empty() {
+                            // Displays asleep at connect: record intent so waking starts streaming.
                             let _ = want_tx.send(Some(Stream { screen: id, quality, fps, cursor, h264 }));
                         }
                         continue;
@@ -2875,6 +3093,8 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
                     In::Idr if last_idr.is_none_or(|t| t.elapsed() >= IDR_EVERY) => {
                         last_idr = Some(Instant::now());
                         idr.store(true, SeqCst);
+                        drop(lock(&grab_wake.0));
+                        grab_wake.1.notify_one();
                         continue;
                     }
                     In::Idr => continue,
@@ -2886,6 +3106,8 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
                         let _ = inflight.try_update(SeqCst, SeqCst, |n| n.checked_sub(1));
                         lock(&tune).on_ack();
                         acked.notify_one();
+                        drop(lock(&grab_wake.0));
+                        grab_wake.1.notify_one();
                         continue;
                     }
                     In::Ping { n } => {
@@ -2895,6 +3117,9 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
                         continue;
                     }
                     In::View { on } => {
+                        if on && !view_only {
+                            let _ = input.send(Ev::ReleaseAll);
+                        }
                         view_only = on;
                         continue;
                     }
@@ -2903,9 +3128,24 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
                             if let Some(s) = sound_on.take() {
                                 s.store(false, SeqCst);
                             }
+                            sound.clear();
+                        } else if !c.audio_on() {
+                            if !say(json!({
+                                "t": "audio",
+                                "on": false,
+                                "err": "Sound is switched off on that computer."
+                            })) {
+                                break;
+                            }
                         // a capture that failed stored false: a new request tries again
-                        } else if !sound_on.as_ref().is_some_and(|s| s.load(SeqCst)) && c.audio_on() {
-                            sound_on = Some(audio::start(desk.clone(), alive.clone(), out.clone(), sound.clone()));
+                        } else if !sound_on.as_ref().is_some_and(|s| s.load(SeqCst)) {
+                            sound_on = Some(audio::start(
+                                desk.clone(),
+                                alive.clone(),
+                                out.clone(),
+                                sound.clone(),
+                                audio_gate.clone(),
+                            ));
                         }
                         continue;
                     }
@@ -2972,6 +3212,9 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
                     break;
                 }
                 let (s, ci) = *state_rx.borrow_and_update();
+                if can && !ci {
+                    let _ = input.send(Ev::ReleaseAll);
+                }
                 can = ci;
                 if !say(json!({ "t": "state", "state": s, "canInput": ci })) {
                     break;
@@ -2980,6 +3223,10 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
         }
     }
     alive.store(false, SeqCst); // also stops the capture and sound threads
+    drop(lock(&grab_wake.0));
+    grab_wake.1.notify_one();
+    drop(lock(&frame_space.0));
+    frame_space.1.notify_one();
     files.end(); // partial uploads are deleted
     drop(input); // the input thread drops its backlog, releases held keys and buttons, ends
     if let Some(h) = input_thread {
@@ -3007,21 +3254,27 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
 use crate::AppState;
 use tauri::Manager;
 
-/// Hook target: show or hide the "being controlled" indicator, refresh the UI. Serialized,
-/// and the window is built once then only shown and hidden: an ending session can never
-/// remove the bar a replacing one just asked for.
+/// Hook target: show or hide the "being controlled" indicator, refresh the UI. Coalesced off
+/// Tokio async workers onto a single serialized blocking pass so window creation never stalls
+/// the WebSocket reader loop or IPC handlers.
 pub fn on_change(app: &tauri::AppHandle) {
-    static ONE: Mutex<()> = Mutex::new(());
-    {
-        let _one = lock(&ONE);
-        let live = app.state::<AppState>().remote.live().is_some();
-        match (live, app.get_webview_window(INDICATOR)) {
-            (true, None) => open_indicator(app),
+    static DIRTY: AtomicBool = AtomicBool::new(false);
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    DIRTY.store(true, SeqCst);
+    if RUNNING.swap(true, SeqCst) {
+        return;
+    }
+    let h = app.clone();
+    tauri::async_runtime::spawn_blocking(move || loop {
+        DIRTY.store(false, SeqCst);
+        let live = h.state::<AppState>().remote.live().is_some();
+        match (live, h.get_webview_window(INDICATOR)) {
+            (true, None) => open_indicator(&h),
             (true, Some(w)) => {
                 if let Err(e) = show_quietly(&w, true) {
                     // never controlled without the bar: fail closed
                     log::error!("remote: indicator failed to show, ending the session: {e}");
-                    app.state::<AppState>().remote.stop_session();
+                    h.state::<AppState>().remote.stop_session();
                 }
             }
             (false, Some(w)) => {
@@ -3031,8 +3284,14 @@ pub fn on_change(app: &tauri::AppHandle) {
             }
             (false, None) => {}
         }
-    }
-    crate::commands::state_changed(app, &["remoteStatus"]);
+        crate::commands::state_changed(&h, &["remoteStatus"]);
+        if !DIRTY.load(SeqCst) {
+            RUNNING.store(false, SeqCst);
+            if !DIRTY.load(SeqCst) || RUNNING.swap(true, SeqCst) {
+                break;
+            }
+        }
+    });
 }
 
 /// Show without taking focus from what the viewer is controlling (tao's `show` activates

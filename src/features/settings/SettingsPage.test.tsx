@@ -190,7 +190,7 @@ test("subsection click scrolls; scroll-spy marks the block in view", async () =>
   expect(sub("appearance")).toHaveAttribute("aria-current", "location");
   tops[1] = 500;
   fireEvent.scroll(sc);
-  expect(sub("general")).toHaveAttribute("aria-current", "location");
+  await waitFor(() => expect(sub("general")).toHaveAttribute("aria-current", "location"));
   expect(sub("appearance")).not.toHaveAttribute("aria-current");
 });
 

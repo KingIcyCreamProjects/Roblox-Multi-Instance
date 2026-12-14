@@ -11,28 +11,52 @@ fn num(s: &Value, p: &str, d: u64) -> u64 {
     s.pointer(p).and_then(Value::as_u64).unwrap_or(d)
 }
 
-/// Due when enabled, the interval passed and the user has been idle long enough.
+const RETRY_BACKOFF: Duration = Duration::from_secs(60);
+
+fn read_cfg(s: &Value) -> (bool, u64, u64) {
+    (
+        s.pointer("/antiAfk/enabled").and_then(Value::as_bool) == Some(true),
+        num(s, "/antiAfk/everyMin", 10),
+        num(s, "/antiAfk/idleSec", 5),
+    )
+}
+
+/// Due when enabled, the interval (or zero-nudge retry backoff) passed, and the user has been
+/// idle long enough.
+fn due_cfg(
+    (enabled, every_min, idle_sec): (bool, u64, u64),
+    last: Option<Instant>,
+    retry_at: Option<Instant>,
+    idle_ms: Option<u64>,
+    now: Instant,
+) -> bool {
+    enabled
+        && retry_at.is_none_or(|t| now >= t)
+        && last.is_none_or(|t| now >= t + Duration::from_secs(every_min * 60))
+        && idle_ms.is_some_and(|ms| ms >= idle_sec * 1000)
+}
+
+#[cfg(test)]
 fn due(s: &Value, last: Option<Instant>, idle_ms: Option<u64>, now: Instant) -> bool {
-    s.pointer("/antiAfk/enabled").and_then(Value::as_bool) == Some(true)
-        && last.is_none_or(|t| now >= t + Duration::from_secs(num(s, "/antiAfk/everyMin", 10) * 60))
-        && idle_ms.is_some_and(|ms| ms >= num(s, "/antiAfk/idleSec", 5) * 1000)
+    due_cfg(read_cfg(s), last, None, idle_ms, now)
 }
 
 pub fn spawn(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let mut last = None;
+        let mut retry_at = None;
         loop {
             std::thread::sleep(Duration::from_secs(2));
             let st = app.state::<AppState>();
-            let s = st
-                .settings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+            let cfg = {
+                let s = st
+                    .settings
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                read_cfg(&s)
+            };
             // checked first: idle tracking (input hooks on Windows) only starts once enabled
-            if s.pointer("/antiAfk/enabled") != Some(&Value::Bool(true))
-                || !due(&s, last, st.platform.idle_ms(), Instant::now())
-            {
+            if !cfg.0 || !due_cfg(cfg, last, retry_at, st.platform.idle_ms(), Instant::now()) {
                 continue;
             }
             if st.platform.roblox_running() != Some(true) {
@@ -40,7 +64,14 @@ pub fn spawn(app: tauri::AppHandle) {
             }
             let n = st.platform.nudge();
             log::info!("anti-AFK: nudged {n} client(s)");
-            last = Some(Instant::now()); // even on 0: never focus-swap every 2 s
+            if n > 0 {
+                last = Some(Instant::now());
+                retry_at = None;
+            } else {
+                // Deferred (e.g. fullscreen game in front): retry in 60 s instead of burning
+                // a full everyMin cycle and risking Roblox's 20-min idle kick.
+                retry_at = Some(Instant::now() + RETRY_BACKOFF);
+            }
         }
     });
 }

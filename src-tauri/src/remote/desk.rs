@@ -32,6 +32,11 @@ pub trait Desk: Send + Sync + 'static {
     fn os(&self) -> &'static str;
     fn screens(&self) -> Vec<Screen>;
     fn grab(&self, id: u8) -> Option<RgbaImage>;
+    /// Shared-buffer capture plus whether the capture source already proved the pixels changed
+    /// (Windows DXGI), avoiding an extra full-frame clone and byte compare.
+    fn grab_arc(&self, id: u8) -> Option<(std::sync::Arc<RgbaImage>, bool)> {
+        self.grab(id).map(|i| (std::sync::Arc::new(i), false))
+    }
     /// Monitor `id` surely shows what the last `grab` of it returned (Windows DXGI: no new
     /// frame), so that picture can be reused without a capture; false when unsure.
     fn unchanged(&self, _id: u8) -> bool {
@@ -49,6 +54,11 @@ pub trait Desk: Send + Sync + 'static {
     fn input(&self) -> Box<dyn Input>;
     /// Sound output capture (`audio` cap); without it the cap is not listed.
     fn has_audio(&self) -> bool {
+        false
+    }
+    /// Hardware/platform H.264 encoder availability (`h264` cap); fakes/Null stay false so
+    /// tests never open real GPU video encoders.
+    fn has_h264(&self) -> bool {
         false
     }
     /// Streams the sound output into `sink` while `run()` holds (on the caller's thread).
@@ -102,21 +112,35 @@ thread_local! {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn grab_monitor(id: u8) -> Option<RgbaImage> {
-    MONS.with_borrow_mut(|(at, list)| {
-        let stale = at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
-        if stale || list.len() <= id.into() {
-            *list = xcap::Monitor::all()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|m| (m.x().ok().zip(m.y().ok()), m))
-                .collect();
-            *at = Some(std::time::Instant::now());
+fn refresh_mons(
+    at: &mut Option<std::time::Instant>,
+    list: &mut Vec<(Option<(i32, i32)>, xcap::Monitor)>,
+    id: u8,
+) {
+    let stale = at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
+    if stale || list.len() <= id.into() {
+        *list = xcap::Monitor::all()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| (m.x().ok().zip(m.y().ok()), m))
+            .collect();
+        *at = Some(std::time::Instant::now());
+        #[cfg(windows)]
+        {
+            let keep: Vec<(i32, i32)> = list.iter().filter_map(|(p, _)| *p).collect();
+            dxgi::prune(&keep);
         }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn grab_monitor_arc(id: u8) -> Option<(std::sync::Arc<RgbaImage>, bool)> {
+    MONS.with_borrow_mut(|(at, list)| {
+        refresh_mons(at, list, id);
         let (_pos, m) = list.get(usize::from(id))?;
         #[cfg(windows)]
-        if let Some(img) = _pos.and_then(dxgi::grab) {
-            return Some(img);
+        if let Some(got) = _pos.and_then(dxgi::grab) {
+            return Some(got);
         }
         let img = m
             .capture_image()
@@ -125,8 +149,13 @@ fn grab_monitor(id: u8) -> Option<RgbaImage> {
         if img.is_none() {
             *at = None;
         }
-        img
+        img.map(|i| (std::sync::Arc::new(i), false))
     })
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn grab_monitor(id: u8) -> Option<RgbaImage> {
+    grab_monitor_arc(id).map(|(img, _)| (*img).clone())
 }
 
 #[cfg(windows)]
@@ -140,9 +169,16 @@ impl Desk for System {
     fn grab(&self, id: u8) -> Option<RgbaImage> {
         grab_monitor(id)
     }
+    fn grab_arc(&self, id: u8) -> Option<(std::sync::Arc<RgbaImage>, bool)> {
+        grab_monitor_arc(id)
+    }
     fn unchanged(&self, id: u8) -> bool {
-        MONS.with_borrow(|(_, l)| l.get(usize::from(id)).and_then(|m| m.0))
-            .is_some_and(dxgi::unchanged)
+        MONS.with_borrow_mut(|(at, list)| {
+            refresh_mons(at, list, id);
+            list.get(usize::from(id))
+                .and_then(|m| m.0)
+                .is_some_and(dxgi::unchanged)
+        })
     }
     fn cursor(&self) -> Option<(i32, i32)> {
         use windows_sys::Win32::Foundation::POINT;
@@ -209,6 +245,9 @@ impl Desk for System {
     }
     fn has_audio(&self) -> bool {
         true
+    }
+    fn has_h264(&self) -> bool {
+        super::h264::available()
     }
     fn audio(&self, run: &dyn Fn() -> bool, sink: &mut dyn FnMut(super::audio::Sound)) {
         super::audio::loopback(run, sink);
@@ -345,7 +384,10 @@ mod win {
                     ]
                 })
                 .collect();
-            send(&ev);
+            // Stay well below Windows' 10k USERPostMessageLimit on large pastes.
+            for chunk in ev.chunks(128) {
+                send(chunk);
+            }
         }
         fn lock(&mut self) {
             // SAFETY: plain call.
@@ -393,6 +435,9 @@ impl Desk for System {
             .map_err(|e| log::warn!("remote: input not allowed yet: {e}"))
             .ok();
         Box::new(mac::Mac(e, [0; 2]))
+    }
+    fn has_h264(&self) -> bool {
+        super::h264::available()
     }
 }
 
@@ -664,11 +709,11 @@ mod tests {
             );
         };
         assert!(dxgi::grab(at).is_some(), "DXGI unavailable here");
-        time("dxgi", &|| dxgi::grab(at));
+        time("dxgi", &|| dxgi::grab(at).map(|(img, _)| (*img).clone()));
         // open + first full copy each time: upper bound for a changed frame
         time("dxgi reopen", &|| {
             dxgi::reset();
-            dxgi::grab(at)
+            dxgi::grab(at).map(|(img, _)| (*img).clone())
         });
         time("xcap", &|| m.capture_image().ok());
         time("grab_monitor", &|| grab_monitor(0));

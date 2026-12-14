@@ -235,7 +235,8 @@ async fn fetch_sums(c: &reqwest::Client, url: &str, size: u64) -> Result<String,
     String::from_utf8(b).map_err(|_| BAD.into())
 }
 
-/// Streams `url` into `part`; refuses other hosts and any size but `size`. Returns the SHA-256 hex.
+/// Streams `url` into `part` via a blocking writer task (keeping up to 512 MiB of disk I/O
+/// off Tokio async workers); refuses other hosts and any size but `size`. Returns SHA-256 hex.
 async fn fetch(
     c: &reqwest::Client,
     url: &str,
@@ -243,24 +244,45 @@ async fn fetch(
     part: &std::path::Path,
 ) -> Result<String, String> {
     let mut r = get(c, url).await?;
-    let mut f = std::fs::File::create(part)
-        .map_err(|e| format!("Could not write to the Downloads folder: {e}"))?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+    let path = part.to_path_buf();
+    let writer = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let mut f = std::fs::File::create(&path)
+            .map_err(|e| format!("Could not write to the Downloads folder: {e}"))?;
+        while let Some(chunk) = rx.blocking_recv() {
+            f.write_all(&chunk)
+                .map_err(|e| format!("Could not write to the Downloads folder: {e}"))?;
+        }
+        f.flush().map_err(|e| e.to_string())
+    });
     let mut h = Sha256::new();
     let mut got = 0u64;
-    while let Some(chunk) = r
-        .chunk()
-        .await
-        .map_err(|_| "The download was interrupted.")?
-    {
+    let mut stream_err = None;
+    loop {
+        let chunk = match r.chunk().await {
+            Ok(Some(c)) => c,
+            Ok(None) => break,
+            Err(_) => {
+                stream_err = Some("The download was interrupted.".into());
+                break;
+            }
+        };
         got += chunk.len() as u64;
         if got > size {
-            return Err("The download is bigger than expected.".into());
+            stream_err = Some("The download is bigger than expected.".into());
+            break;
         }
         h.update(&chunk);
-        f.write_all(&chunk)
-            .map_err(|e| format!("Could not write to the Downloads folder: {e}"))?;
+        if tx.send(chunk.to_vec()).await.is_err() {
+            break;
+        }
     }
-    f.flush().map_err(|e| e.to_string())?;
+    drop(tx);
+    let write_res = writer.await.map_err(|e| format!("internal error: {e}"))?;
+    if let Some(e) = stream_err {
+        return Err(e);
+    }
+    write_res?;
     if got != size {
         return Err("The download is incomplete.".into());
     }
@@ -289,6 +311,16 @@ impl Drop for Busy {
     }
 }
 
+/// Deletes `.part` on error or cancellation unless disarmed after a successful rename.
+struct PartGuard(Option<std::path::PathBuf>);
+impl Drop for PartGuard {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// Saves the installer to Downloads under its own file name (an older copy is replaced) once
 /// its SHA-256 matches the release's SHA256SUMS, and returns the path. Windows marks it as
 /// downloaded from the internet and opens it; elsewhere it is shown in the file manager.
@@ -305,38 +337,41 @@ pub async fn homelab_download(app: tauri::AppHandle) -> Result<String, String> {
         .clone()
         .ok_or("The release has no SHA256SUMS, so the installer was not downloaded.")?;
     let c = client()?;
-    let want = sum_for(&fetch_sums(&c, &sums_url, sums_size).await?, &p.rel.asset);
+    // Verify the asset has an entry in SHA256SUMS before downloading up to 512 MiB.
+    let want = sum_for(&fetch_sums(&c, &sums_url, sums_size).await?, &p.rel.asset)
+        .ok_or("The release has no checksum for this installer, so it was not downloaded.")?;
     let dir = dirs::download_dir().ok_or("Could not find your Downloads folder.")?;
     let dest = dir.join(&p.rel.asset);
     let part = dir.join(format!("{}.part", p.rel.asset));
-    let checked = match fetch(&c, &p.url, p.rel.size, &part).await {
-        Ok(got) => check_sum(want, &got).map_err(String::from),
-        Err(e) => Err(e),
-    };
-    if let Err(e) = checked {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
-    }
-    // a virus scanner may still hold the older copy for a moment
-    let mut moved = std::fs::rename(&part, &dest);
-    for _ in 0..3 {
-        if moved.is_ok() {
-            break;
+    let mut part_guard = PartGuard(Some(part.clone()));
+    let got = fetch(&c, &p.url, p.rel.size, &part).await?;
+    check_sum(Some(want), &got).map_err(String::from)?;
+    // Apply Mark of the Web before rename so the final file is never visible without MOTW,
+    // and run blocking rename/retry off the async runtime.
+    let (part2, dest2) = (part.clone(), dest.clone());
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        if cfg!(windows) {
+            let zone = format!("{}:Zone.Identifier", part2.display());
+            if let Err(e) = std::fs::write(&zone, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+                log::warn!("could not mark the HomeLab installer as downloaded: {e}");
+            }
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        moved = std::fs::rename(&part, &dest);
-    }
-    if let Err(e) = moved {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("Could not replace the older download: {e}"));
-    }
+        // a virus scanner may still hold the older copy for a moment
+        let mut moved = std::fs::rename(&part2, &dest2);
+        for _ in 0..3 {
+            if moved.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            moved = std::fs::rename(&part2, &dest2);
+        }
+        moved.map_err(|e| format!("Could not replace the older download: {e}"))
+    })
+    .await
+    .map_err(|e| format!("internal error: {e}"))??;
+    part_guard.0 = None;
     let path = dest.display().to_string();
     let opened = if cfg!(windows) {
-        // Mark of the Web: SmartScreen and the UAC prompt treat it as from the internet
-        let zone = format!("{path}:Zone.Identifier");
-        if let Err(e) = std::fs::write(&zone, "[ZoneTransfer]\r\nZoneId=3\r\n") {
-            log::warn!("could not mark the HomeLab installer as downloaded: {e}");
-        }
         app.opener().open_path(&path, None::<&str>)
     } else {
         app.opener().reveal_item_in_dir(&dest)

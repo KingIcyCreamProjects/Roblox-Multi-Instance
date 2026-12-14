@@ -468,7 +468,10 @@ type Commands = {
   accounts_reorder: [{ group: string; ids: string[] }, void];
   groups_reorder: [{ groups: string[] }, void];
   group_rename: [{ from: string; to: string }, void];
-  group_target_set: [{ group: string; target: LaunchTarget | null }, void];
+  group_target_set: [
+    { group: string; target: LaunchTarget | null; applyToMembers?: boolean },
+    void,
+  ];
   account_copy: [{ id: string; field: CopyField }, void];
   account_reveal: [{ id: string; field: "cookie" | "password" }, string];
   reauth: [{ password: string | null }, void];
@@ -747,7 +750,16 @@ const CODE_TEXT: Record<string, MsgKey> = {
   IMPORT_TOO_MANY: "imp.tooMany",
 };
 const CODE = /^(\w+: )?([A-Z][A-Z0-9_]+)$/;
-const raw = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const raw = (e: unknown) =>
+  e instanceof Error
+    ? e.message
+    : typeof e === "object" && e !== null
+      ? "message" in e && typeof (e as { message: unknown }).message === "string"
+        ? (e as { message: string }).message
+        : "code" in e && typeof (e as { code: unknown }).code === "string"
+          ? (e as { code: string }).code
+          : String(e)
+      : String(e);
 
 /** The machine code an error (or batch row message) carries, else "". */
 export const errCode = (e: unknown) => CODE.exec(raw(e))?.[2] ?? "";

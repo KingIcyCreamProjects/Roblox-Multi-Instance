@@ -26,7 +26,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import clsx from "clsx";
 import { ArrowDownToLine, GripVertical, Link2, MapPin, Trash2 } from "lucide-react";
 import { useReducedMotionConfig } from "motion/react";
-import { useState, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
@@ -332,17 +332,19 @@ function InlineText({
   onCommit: (v: string) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const cancelled = useRef(false);
   const commit = () => {
-    if (draft !== null && draft !== value) onCommit(draft);
+    if (!cancelled.current && draft !== null && draft !== value) onCommit(draft);
+    cancelled.current = false;
     setDraft(null);
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") e.currentTarget.blur();
     if (e.key === "Escape") {
       e.stopPropagation();
+      cancelled.current = true;
       setDraft(null);
-      const el = e.currentTarget;
-      requestAnimationFrame(() => el.blur());
+      e.currentTarget.blur();
     }
   };
   return (
@@ -351,7 +353,10 @@ function InlineText({
       placeholder={placeholder}
       value={draft ?? value}
       maxLength={maxLength}
-      onChange={(e) => setDraft(e.target.value)}
+      onChange={(e) => {
+        cancelled.current = false;
+        setDraft(e.target.value);
+      }}
       onBlur={commit}
       onKeyDown={onKey}
       className={clsx(inputCls, "w-full", className)}

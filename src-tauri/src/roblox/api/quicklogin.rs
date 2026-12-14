@@ -48,7 +48,7 @@ pub async fn create(c: &RobloxClient) -> Result<Created> {
     let n: Created = c
         .post_json("apis", &format!("{BASE}/create"), &json!({}), None)
         .await?;
-    crate::logging::register_secret(&n.private_key);
+    crate::logging::register_ephemeral_secret(&n.private_key);
     Ok(n)
 }
 

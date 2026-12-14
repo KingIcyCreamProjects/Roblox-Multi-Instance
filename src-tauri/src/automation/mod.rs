@@ -244,11 +244,17 @@ const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 /// Allowed `Host` header names when LAN is off (DNS-rebinding guard).
 const LOOPBACK_HOSTS: &[&str] = &["127.0.0.1", "localhost", "[::1]"];
 
-fn host_name(host: &str) -> &str {
-    match host.strip_prefix('[') {
-        Some(rest) => rest.find(']').map_or(host, |i| &host[..i + 2]),
-        None => host.split(':').next().unwrap_or(host),
-    }
+/// Strict loopback `Host` header check (parsed as URL authority, rejecting userinfo/paths/bad ports).
+fn is_loopback_host(raw: &str) -> bool {
+    url::Url::parse(&format!("http://{raw}")).is_ok_and(|u| {
+        u.username().is_empty()
+            && u.password().is_none()
+            && u.path() == "/"
+            && u.query().is_none()
+            && u.fragment().is_none()
+            && u.host_str()
+                .is_some_and(|h| LOOPBACK_HOSTS.iter().any(|l| h.eq_ignore_ascii_case(l)))
+    })
 }
 
 /// Both servers: refuse browser origins (in-game/script clients send none or `null`),
@@ -260,15 +266,17 @@ pub(crate) async fn guard(
 ) -> axum::response::Response {
     use axum::http::header::{HOST, ORIGIN};
     use axum::response::IntoResponse;
-    let (origin_bad, host_ok) = {
-        let h = |n| req.headers().get(n).and_then(|v| v.to_str().ok());
-        let host_ok = h(HOST).is_some_and(|v| {
-            LOOPBACK_HOSTS
-                .iter()
-                .any(|l| host_name(v).eq_ignore_ascii_case(l))
-        });
-        (h(ORIGIN).is_some_and(|o| o != "null"), host_ok)
-    };
+    let origin_bad = req
+        .headers()
+        .get_all(ORIGIN)
+        .iter()
+        .any(|v| v.as_bytes() != b"null");
+    let host_ok = req.headers().get_all(HOST).iter().count() == 1
+        && req
+            .headers()
+            .get(HOST)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(is_loopback_host);
     if origin_bad {
         return ApiError::new(403, "forbidden_origin", "Browser origins are not allowed")
             .into_response();
@@ -606,7 +614,7 @@ impl Automation {
         Ok(())
     }
 
-    /// Signal both servers, drop WS clients, and wait (bounded) until the ports are free.
+    /// Signal both servers, drop WS clients, and wait (bounded, concurrently) until ports are free.
     async fn shutdown(&self, run: &mut Option<Running>) {
         let Some(r) = run.take() else { return };
         for s in r.stops {
@@ -617,12 +625,24 @@ impl Automation {
             .accepting
             .store(false, std::sync::atomic::Ordering::SeqCst);
         self.disconnect_all();
-        for t in r.tasks {
-            let abort = t.abort_handle();
-            if tokio::time::timeout(STOP_GRACE, t).await.is_err() {
+        let deadline = tokio::time::Instant::now() + STOP_GRACE;
+        let stop_one = |mut t: tokio::task::JoinHandle<()>| async move {
+            if tokio::time::timeout_at(deadline, &mut t).await.is_err() {
                 log::warn!("automation server did not stop in time; aborting it");
-                abort.abort();
+                t.abort();
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(500), t).await;
             }
+        };
+        let mut tasks = r.tasks.into_iter();
+        match (tasks.next(), tasks.next()) {
+            (Some(a), Some(b)) => {
+                tokio::join!(stop_one(a), stop_one(b));
+            }
+            (Some(a), None) => stop_one(a).await,
+            _ => {}
+        }
+        for t in tasks {
+            stop_one(t).await;
         }
         log::info!("automation servers stopped");
         self.status_changed.notify_one();
@@ -850,11 +870,16 @@ mod tests {
     }
 
     #[test]
-    fn host_name_strips_port() {
-        assert_eq!(host_name("127.0.0.1:7811"), "127.0.0.1");
-        assert_eq!(host_name("[::1]:7811"), "[::1]");
-        assert_eq!(host_name("localhost"), "localhost");
-        assert_eq!(host_name("evil.com:80"), "evil.com");
+    fn loopback_host_validates_strictly() {
+        assert!(is_loopback_host("127.0.0.1:7811"));
+        assert!(is_loopback_host("[::1]:7811"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("LOCALHOST:7811"));
+        assert!(!is_loopback_host("evil.com:80"));
+        assert!(!is_loopback_host("[::1]evil"));
+        assert!(!is_loopback_host("localhost:notaport"));
+        assert!(!is_loopback_host("localhost@evil.com"));
+        assert!(!is_loopback_host("127.0.0.1/path"));
     }
 
     #[tokio::test]

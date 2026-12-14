@@ -2,19 +2,18 @@
 //! URI → open → optional window rect, staggered by `/launch/delayMs`, cancellable.
 
 use super::clientsettings::write_fps;
+use super::dest::{parse_destination, Destination};
 use super::recents::{self, Recent};
 use super::resolve::{
-    cached_place, effective_bar, join_request, place_info, preview, Bar, Preview,
+    cached_place, effective_bar, join_request_checked, place_info, preview_checked, Bar, Preview,
+    ResolveError,
 };
 use super::uri::{build_launch_uri, build_place_launcher_url};
 use crate::accounts::cmds::{expire_session, mutate};
 use crate::accounts::{new_id, now_iso, SessionState};
 use crate::commands::{ensure_multi, guard, CmdResult, Gen, LOCKED};
 use crate::platform::RobloxInstall;
-use crate::roblox::{
-    api::{auth, users},
-    RobloxError, Secret,
-};
+use crate::roblox::{api::auth, RobloxError, Secret};
 use crate::AppState;
 use serde::Serialize;
 use serde_json::Value;
@@ -117,6 +116,8 @@ where
                 emit(p(&id, "launched", None, game));
             }
             Err(Fail::Error(m)) => {
+                // Failed before opening a client: don't hold the next account for the stagger delay.
+                next = tokio::time::Instant::now();
                 d.failed += 1;
                 emit(p(&id, "failed", Some(m), None));
             }
@@ -152,6 +153,9 @@ const EXPIRED: &str = "Session expired. Sign in again.";
 
 static BATCHES: LazyLock<Mutex<HashMap<String, CancellationToken>>> =
     LazyLock::new(Default::default);
+/// Process-global guard for tests that call `cancel_all()` vs tests asserting a real batch outcome.
+#[cfg(test)]
+pub(crate) static LIVE_BATCHES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Accounts with a launch in progress, across batches.
 static IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
@@ -341,6 +345,21 @@ async fn expire<H: Host>(h: &H, id: &str, cookie: &Secret) -> Fail {
     EXPIRED.into()
 }
 
+/// Batch-scoped state hoisted once across all accounts in a multi-account batch.
+#[derive(Default)]
+struct BatchCtx {
+    /// Cached once per batch (global client settings + GPU preference applied with it).
+    install_done: bool,
+    /// Pending `(account_id, iso_timestamp)` `lastLaunchedAt` updates flushed once per batch.
+    launched_at: Vec<(String, String)>,
+    /// Start lock generation for flushing `launched_at`.
+    start_gen: Option<Gen>,
+    /// Place IDs already queued for `push_recent` in this batch.
+    pushed_recents: HashSet<u64>,
+    /// True when more than 1 account is in the batch (defer per-account vault fsync).
+    defer_save: bool,
+}
+
 pub async fn launch_one<H: Host>(
     h: &H,
     cancel: &CancellationToken,
@@ -348,6 +367,18 @@ pub async fn launch_one<H: Host>(
     id: &str,
     bar: &Bar,
     use_bar_for_all: bool,
+) -> Result<Option<String>, Fail> {
+    launch_one_in(h, cancel, batch_id, id, bar, use_bar_for_all, None).await
+}
+
+async fn launch_one_in<H: Host>(
+    h: &H,
+    cancel: &CancellationToken,
+    batch_id: &str,
+    id: &str,
+    bar: &Bar,
+    use_bar_for_all: bool,
+    batch_ctx: Option<&std::sync::Mutex<BatchCtx>>,
 ) -> Result<Option<String>, Fail> {
     let _flight = Flight::take(id).ok_or(LAUNCH_BUSY)?;
     let st = h.st();
@@ -386,20 +417,30 @@ pub async fn launch_one<H: Host>(
     let tracker = acc.tracker_id.clone();
 
     step("validating");
-    match cancellable(cancel, users::authenticated(&st.roblox, &cookie)).await? {
-        Ok(_) => {}
-        Err(RobloxError::Unauthorized) => return Err(expire(h, id, &cookie).await),
-        Err(e) => return Err(user_err(e).into()),
-    }
     let bar = effective_bar(target.as_ref(), bar, use_bar_for_all);
     let max = num(&s, "/recents/max", 20) as usize;
     let pages = num(&s, "/launch/randomPages", 5) as u32;
-    let recents = blocking(h, move |st| recents::list(&library(st), max)).await?;
-    let (req, place) = cancellable(
+    let need_recents = matches!(
+        parse_destination(&bar.destination),
+        Some(Destination::Query(_))
+    );
+    let recents = if need_recents {
+        blocking(h, move |st| recents::list(&library(st), max)).await?
+    } else {
+        Vec::new()
+    };
+    let (req, place) = match cancellable(
         cancel,
-        join_request(&st.roblox, &bar, &cookie, &recents, pages),
+        join_request_checked(&st.roblox, &bar, &cookie, &recents, pages),
     )
-    .await??;
+    .await?
+    {
+        Ok(v) => v,
+        Err(ResolveError::Unauthorized) => return Err(expire(h, id, &cookie).await),
+        Err(ResolveError::Message(m)) => return Err(m.into()),
+    };
+    // `auth::ticket` validates the cookie directly (catching 401), saving a redundant
+    // `users/authenticated` round-trip per account.
     let ticket = match cancellable(cancel, auth::ticket(&st.roblox, &cookie)).await? {
         Ok(t) => Zeroizing::new(t),
         Err(RobloxError::Unauthorized) => return Err(expire(h, id, &cookie).await),
@@ -421,10 +462,20 @@ pub async fn launch_one<H: Host>(
     start.check(&st.lock_gen)?;
 
     step("launching");
-    let install = blocking(h, |st| st.platform.roblox_install()).await?;
-    if crate::commands::install_changed(install.as_ref()) {
-        h.emit_json("state://changed", serde_json::json!(["roblox"])); // Roblox updated or bootstrapper changed
-    }
+    let first_in_batch = batch_ctx.is_none_or(|c| {
+        !c.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .install_done
+    });
+    let install = if first_in_batch {
+        let install = blocking(h, |st| st.platform.roblox_install()).await?;
+        if crate::commands::install_changed(install.as_ref()) {
+            h.emit_json("state://changed", serde_json::json!(["roblox"])); // Roblox updated or bootstrapper changed
+        }
+        Some(install)
+    } else {
+        None
+    };
     // Again right before the close: a lock or pause landing now must not leave the account
     // with its client closed and nothing opened.
     start.check(&st.lock_gen)?;
@@ -441,33 +492,41 @@ pub async fn launch_one<H: Host>(
     }
     // After the close (the old client may have owned the mutex / cookie file). Logged inside;
     // without the mutex sequential launches still work. Idle tray players own the mutex:
-    // closed first, or the holder never gets it.
-    blocking(h, |st| {
-        st.platform.close_idle_trays();
+    // closed once per batch (before the holder tries to take it).
+    blocking(h, move |st| {
+        if first_in_batch {
+            st.platform.close_idle_trays();
+        }
         drop(ensure_multi(st))
     })
     .await?;
-    let dir = settings_dir(install.as_ref());
+    let dir = install.as_ref().and_then(|i| settings_dir(i.as_ref()));
     let (fps, quality) = start_caps(acc.fps_cap, acc.graphics, &s);
     let s2 = s.clone();
     blocking(h, move |st| {
-        // FPS goes through Roblox's own settings file now; None also clears our old flag.
-        // After the close: an exiting client writes that file back. Per-account values in a
-        // batch are best-effort: a client reads it at start, the next launch rewrites it (a
-        // launch with no override restores the user's value from before RMI's first one).
-        if let Some(dir) = dir {
-            if let Err(e) = write_fps(&dir, None, custom_settings(&s2, st).as_ref()) {
-                log::warn!("client settings not written: {e}");
+        // Global per-install settings (`ClientAppSettings.json` and Windows GPU preference)
+        // only need to be applied once per batch.
+        if first_in_batch {
+            if let Some(dir) = dir {
+                if let Err(e) = write_fps(&dir, None, custom_settings(&s2, st).as_ref()) {
+                    log::warn!("client settings not written: {e}");
+                }
             }
+            // Windows reads the card choice when the client starts: set for the exe about to start.
+            let gpu = s2.pointer("/client/gpu").and_then(Value::as_str);
+            st.platform.set_gpu(&st.paths.root, gpu.unwrap_or_default());
         }
+        // Per-account FPS/graphics go through Roblox's own settings file (best-effort in a batch).
         if let Err(e) = super::basicsettings::write(&st.paths.root, quality, fps) {
             log::warn!("graphics and FPS not written: {e}");
         }
-        // Windows reads the card choice when the client starts: set for the exe about to start.
-        let gpu = s2.pointer("/client/gpu").and_then(Value::as_str);
-        st.platform.set_gpu(&st.paths.root, gpu.unwrap_or_default());
     })
     .await?;
+    if let Some(c) = batch_ctx {
+        c.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .install_done = true;
+    }
     let t = tracker.clone();
     // `None`: process list unreadable, so a running client can't be told from the new one.
     let before = blocking(h, move |st| st.platform.tracked_pids(&t)).await?;
@@ -520,23 +579,43 @@ pub async fn launch_one<H: Host>(
 
     // Launched: nothing below can fail the account.
     let now = now_iso();
-    let (id2, now2) = (id.to_owned(), now.clone());
-    let saved = blocking(h, move |st| {
-        // Routine save: Vault::save throttles backups (one per 5 min at most).
-        mutate(st, start, |p| {
-            if let Some(a) = p.accounts.iter_mut().find(|a| a.id == id2) {
-                a.last_launched_at = Some(now2);
-            }
-            Ok(())
+    let deferred = batch_ctx.is_some_and(|c| {
+        let mut g = c.lock().unwrap_or_else(PoisonError::into_inner);
+        if g.defer_save {
+            g.launched_at.push((id.to_owned(), now.clone()));
+            g.start_gen.get_or_insert(start);
+            true
+        } else {
+            false
+        }
+    });
+    if !deferred {
+        let (id2, now2) = (id.to_owned(), now.clone());
+        let saved = blocking(h, move |st| {
+            // Routine save: Vault::save throttles backups (one per 5 min at most).
+            mutate(st, start, |p| {
+                if let Some(a) = p.accounts.iter_mut().find(|a| a.id == id2) {
+                    a.last_launched_at = Some(now2);
+                }
+                Ok(())
+            })
         })
-    })
-    .await;
-    match saved {
-        Ok(Ok(())) => h.emit_json("accounts://changed", Value::Null),
-        Ok(Err(e)) | Err(e) => log::debug!("lastLaunchedAt not saved: {e}"),
+        .await;
+        match saved {
+            Ok(Ok(())) => h.emit_json("accounts://changed", Value::Null),
+            Ok(Err(e)) | Err(e) => log::debug!("lastLaunchedAt not saved: {e}"),
+        }
     }
     if let Some(pid) = place {
-        tauri::async_runtime::spawn(push_recent(h.clone(), pid, now, max));
+        let should_push = batch_ctx.is_none_or(|c| {
+            c.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pushed_recents
+                .insert(pid)
+        });
+        if should_push {
+            tauri::async_runtime::spawn(push_recent(h.clone(), pid, now, max));
+        }
     }
     // Window titled with the username, "Roblox" in privacy mode (Grid Arrange relies on the
     // tracker, not the title).
@@ -548,14 +627,22 @@ pub async fn launch_one<H: Host>(
     let (h2, name) = (h.clone(), crate::settings::window_title(&s, &acc.username));
     let (id2, who) = (id.to_owned(), acc.username.clone());
     tauri::async_runtime::spawn_blocking(move || {
-        match before.map(|b| {
+        let res = before.map(|b| {
             h2.st()
                 .platform
                 .setup_window(&tracker, &name, rect, &b, minimize)
-        }) {
-            Some(Ok(())) => log::info!("window of {who} set up"),
-            Some(Err(e)) => log::info!("window of {who} not set up: {e}"),
-            None => log::info!("window of {who} not set up: running clients unknown"),
+        });
+        // Check vault lock state right before logging so a lock during the 45-195 s wait
+        // never leaks a username into the log file.
+        let label = if guard(&h2.st().vault).is_some() {
+            who.as_str()
+        } else {
+            id2.as_str()
+        };
+        match res {
+            Some(Ok(())) => log::info!("window of {label} set up"),
+            Some(Err(e)) => log::info!("window of {label} not set up: {e}"),
+            None => log::info!("window of {label} not set up: running clients unknown"),
         }
         close_if_paused(h2.st(), &id2, &tracker);
     });
@@ -753,9 +840,7 @@ pub fn start_batch_each<H: Host>(
         return Err(LOCKED.into());
     }
     // Another computer runs it: automation here must not pull it back (accounts flapping).
-    if clear_pause {
-        st.automation.take_back(&account_ids);
-    } else if account_ids.iter().any(|i| st.automation.handed_over(i)) {
+    if !clear_pause && account_ids.iter().any(|i| st.automation.handed_over(i)) {
         return Err(HANDED_OVER.into());
     }
     // Counted before the pause save: a second Reconnect during that save sees it running.
@@ -775,6 +860,10 @@ pub fn start_batch_each<H: Host>(
             return Err(format!("Could not clear the friend pause: {e}"));
         }
         h.emit_json("accounts://changed", Value::Null);
+    }
+    // Clear handed_over only once the pause save succeeded and the vault is still unlocked.
+    if clear_pause && gen.current(&st.lock_gen) {
+        st.automation.take_back(&account_ids);
     }
     let batch_id = new_id();
     let token = CancellationToken::new();
@@ -808,12 +897,38 @@ pub fn start_batch_each<H: Host>(
             token.run_until_cancelled(tokio::time::sleep_until(t)).await;
         }
         let emit_p = |p: Progress| emit(&a, PROGRESS, p);
-        let (ar, br, barr, tr, er) = (&a, &b, &bar, &token, &each);
+        let batch_ctx = std::sync::Mutex::new(BatchCtx {
+            defer_save: account_ids.len() > 1,
+            ..Default::default()
+        });
+        let (ar, br, barr, tr, er, ctxr) = (&a, &b, &bar, &token, &each, &batch_ctx);
         let d = run_batch(&b, account_ids, delay, &token, &emit_p, move |id| {
             let (bar, all) = er.get(&id).map_or((barr, use_bar_for_all), |b| (b, true));
-            async move { launch_one(ar, tr, br, &id, bar, all).await }
+            async move { launch_one_in(ar, tr, br, &id, bar, all, Some(ctxr)).await }
         })
         .await;
+        // Flush deferred lastLaunchedAt updates in a single vault save + event.
+        let (launched_at, start_gen) = {
+            let mut g = batch_ctx.lock().unwrap_or_else(PoisonError::into_inner);
+            (std::mem::take(&mut g.launched_at), g.start_gen)
+        };
+        if let (false, Some(start)) = (launched_at.is_empty(), start_gen) {
+            let saved = blocking(&a, move |st| {
+                mutate(st, start, |p| {
+                    for (id, ts) in launched_at {
+                        if let Some(acc) = p.accounts.iter_mut().find(|a| a.id == id) {
+                            acc.last_launched_at = Some(ts);
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .await;
+            match saved {
+                Ok(Ok(())) => a.emit_json("accounts://changed", Value::Null),
+                Ok(Err(e)) | Err(e) => log::debug!("lastLaunchedAt batch save: {e}"),
+            }
+        }
         if let Some(t) = turn.as_deref_mut().filter(|_| d.launched > 0) {
             *t = Some(tokio::time::Instant::now() + delay);
         }
@@ -871,17 +986,32 @@ pub fn wait_launched(id: &str, wait: Duration, settle: Duration) -> Vec<String> 
 }
 
 #[tauri::command]
-pub async fn destination_resolve(state: State<'_, AppState>, input: String) -> CmdResult<Preview> {
+pub async fn destination_resolve(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: String,
+) -> CmdResult<Preview> {
     // Share links need a signed-in account; public calls never send a cookie.
-    let cookie = guard(&state.vault).as_ref().and_then(|v| {
+    let picked = guard(&state.vault).as_ref().and_then(|v| {
         let p = v.payload();
         p.accounts
             .iter()
             .filter(|a| a.session == SessionState::Ok)
-            .find_map(|a| p.secrets.get(&a.id).filter(|s| !s.cookie.is_empty()))
-            .map(|s| Secret::new(s.cookie.as_str()))
+            .find_map(|a| {
+                p.secrets
+                    .get(&a.id)
+                    .filter(|s| !s.cookie.is_empty())
+                    .map(|s| (a.id.clone(), Secret::new(s.cookie.as_str())))
+            })
     });
-    Ok(preview(&state.roblox, &input, cookie.as_ref()).await)
+    let cookie = picked.as_ref().map(|(_, c)| c);
+    let (p, expired) = preview_checked(&state.roblox, &input, cookie).await;
+    if expired {
+        if let Some((id, ck)) = picked {
+            let _ = expire(&app, &id, &ck).await;
+        }
+    }
+    Ok(p)
 }
 
 #[tauri::command]
@@ -1137,9 +1267,17 @@ mod tests {
             )
             .route(
                 "/v1/authentication-ticket",
-                post(move || async move {
+                post(move |h: HeaderMap| async move {
+                    let ok = h
+                        .get("cookie")
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|c| c.contains("good"));
                     calls.lock().unwrap().push("ticket".into());
-                    [("rbx-authentication-ticket", "TICKET")]
+                    if ok {
+                        [("rbx-authentication-ticket", "TICKET")].into_response()
+                    } else {
+                        StatusCode::UNAUTHORIZED.into_response()
+                    }
                 }),
             );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1228,7 +1366,6 @@ mod tests {
             order,
             [
                 "validating",
-                "validate",
                 "ticket",
                 "launching",
                 "close",
@@ -1458,10 +1595,10 @@ mod tests {
     }
 
     /// `cancel_all` cancels every live batch in the process: tests asserting a real batch's
-    /// outcome hold this so it never runs mid-batch.
+    /// outcome hold `super::LIVE_BATCHES` so it never runs mid-batch.
     /// Tests that start a launching batch also pass `launch.delayMs` 0: the process-global TURN
     /// would otherwise make the next batch wait the real 2.5 s stagger.
-    static LIVE_BATCHES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    use super::LIVE_BATCHES;
 
     #[test]
     fn cancel_all_cancels_live_batches() {

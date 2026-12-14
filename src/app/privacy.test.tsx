@@ -81,6 +81,7 @@ test("privacy mode: no account name outside [data-pii] on the main screens", asy
         </QueryClientProvider>,
       );
       await waitFor(() => expect(document.documentElement.dataset.privacy).toBe("on"));
+      await waitFor(() => expect(document.querySelector("[data-route-loading]")).toBeNull());
       await waitFor(() => expect(qc.isFetching()).toBe(0));
       const { leaks, blurred } = scan(names);
       found.push(...leaks.map((l) => `${label}: ${l}`));

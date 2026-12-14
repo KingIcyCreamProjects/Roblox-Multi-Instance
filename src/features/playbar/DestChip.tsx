@@ -23,7 +23,7 @@ export function Chip({ id, input }: { id: string; input: string }) {
     queryKey: ["dest", q],
     queryFn: () => call("destination_resolve", { input: q }),
     enabled: !!q,
-    staleTime: 60_000,
+    staleTime: q.startsWith("@") ? 0 : 60_000,
     meta: { silent: true },
   });
   if (!input.trim()) return null;

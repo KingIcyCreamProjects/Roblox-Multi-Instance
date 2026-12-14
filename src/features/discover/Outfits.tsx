@@ -18,9 +18,11 @@ import { ErrorLine, inputCls, Kv, PanelTitle, pickedCls, Quiet, Split, Thumb } f
 export function Outfits({
   embedded,
   defaultUser = "",
+  guard,
 }: {
   embedded?: boolean;
   defaultUser?: string;
+  guard?: <T>(fn: () => Promise<T>) => Promise<T>;
 }) {
   const [name, setName] = useState(defaultUser);
   const [user, setUser] = useState(defaultUser);
@@ -50,8 +52,9 @@ export function Outfits({
     if (!acc) return;
     setWearing(o.id);
     setMissing(null);
+    const run = () => call("outfit_wear", { outfitId: o.id, accountId: acc.id });
     try {
-      const r = await call("outfit_wear", { outfitId: o.id, accountId: acc.id });
+      const r = await (guard ? guard(run) : run());
       // the inspector's full avatar follows the outfit (the row headshot waits for Rust's sync)
       void qc.invalidateQueries({ queryKey: ["avatar_full", acc.userId] });
       if (r.missing.length) setMissing({ accountId: acc.id, outfit: o.name, items: r.missing });

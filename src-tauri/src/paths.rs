@@ -18,6 +18,7 @@ pub fn override_dir() -> Option<PathBuf> {
     cfg!(debug_assertions)
         .then(|| std::env::var_os("RMI_DATA_DIR"))
         .flatten()
+        .filter(|s| !s.is_empty())
         .map(PathBuf::from)
 }
 

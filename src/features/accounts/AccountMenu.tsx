@@ -71,7 +71,9 @@ export function startNewGroup(ids: string[]) {
   ui.focusField("newGroup", ids.length === 1 ? one : "multi");
 }
 
-function Items({ M, a, ids }: { M: M; a: AccountView; ids: string[] }) {
+function Items({ M, a, selected }: { M: M; a: AccountView; selected: boolean }) {
+  const selIds = useUi((u) => u.sel.ids);
+  const ids = selected ? selIds : [a.id];
   const { data: list } = useAccounts();
   const { data: s } = useSettings();
   const act = useAccountActions();
@@ -86,7 +88,8 @@ function Items({ M, a, ids }: { M: M; a: AccountView; ids: string[] }) {
   };
   const ui = useUi.getState();
   const single = ids.length === 1;
-  const targets = list?.accounts.filter((x) => ids.includes(x.id)) ?? [a];
+  const idSet = new Set(ids);
+  const targets = list?.accounts.filter((x) => idSet.has(x.id)) ?? [a];
   const allPinned = targets.every((x) => x.pinned);
   const home = bar.empty && !targets.some((x) => x.launchTarget || list?.groupTargets[x.group]);
   const dev = !!s?.dev.enabled;
@@ -278,15 +281,15 @@ function Items({ M, a, ids }: { M: M; a: AccountView; ids: string[] }) {
   );
 }
 
-/** Right-click menu for a row. `ids`: the selection when the row is part of it, else just the row. */
+/** Right-click menu for a row. Reads selection only while mounted/open so row memo stays intact. */
 export function RowMenu({
   a,
-  ids,
+  selected,
   children,
   onOpenChange,
 }: {
   a: AccountView;
-  ids: string[];
+  selected: boolean;
   children: ReactNode;
   onOpenChange?: (open: boolean) => void;
 }) {
@@ -295,7 +298,7 @@ export function RowMenu({
       <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content className={content} collisionPadding={8}>
-          <Items M={ContextMenu} a={a} ids={ids} />
+          <Items M={ContextMenu} a={a} selected={selected} />
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
@@ -305,12 +308,12 @@ export function RowMenu({
 /** The "…" button: same items as the context menu. Tabbable only on the keyboard-cursor row. */
 export function MoreMenu({
   a,
-  ids,
+  selected,
   tabbable,
   onOpenChange,
 }: {
   a: AccountView;
-  ids: string[];
+  selected: boolean;
   tabbable: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
@@ -335,14 +338,73 @@ export function MoreMenu({
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
         >
-          <Items M={Drop} a={a} ids={ids} />
+          <Items M={Drop} a={a} selected={selected} />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
   );
 }
 
-/** Group header "…" button: hover-revealed like the row one. Acts on the group it sits on. */
+function GroupMenuItems({
+  name,
+  count,
+  collapsed,
+  keepFocus,
+  onRename,
+  onSelect,
+  onPlay,
+  onToggle,
+  onNewGroup,
+}: {
+  name: string;
+  count: number;
+  collapsed: boolean;
+  keepFocus: React.MutableRefObject<boolean>;
+  onRename: () => void;
+  onSelect: () => void;
+  onPlay: () => void;
+  onToggle: () => void;
+  onNewGroup: () => void;
+}) {
+  const { data: list } = useAccounts();
+  const barEmpty = usePlayBar((b) => !b.destination.trim());
+  const home =
+    barEmpty &&
+    !list?.groupTargets[name] &&
+    !list?.accounts.some((a) => a.group === name && a.launchTarget);
+  const sep = <DropdownMenu.Separator className="mx-2 my-1 h-px bg-hairline" />;
+  return (
+    <>
+      <DropdownMenu.Item className={item} disabled={!count} onSelect={onPlay}>
+        {count === 1
+          ? t(home ? "playbar.home" : "menu.play")
+          : t(home ? "playbar.homeN" : "playbar.playN", { n: count })}
+      </DropdownMenu.Item>
+      <DropdownMenu.Item className={item} disabled={!count} onSelect={onSelect}>
+        {t("group.selectAll")}
+      </DropdownMenu.Item>
+      {sep}
+      <DropdownMenu.Item
+        className={item}
+        onSelect={() => {
+          keepFocus.current = true;
+          onRename();
+        }}
+      >
+        {t("group.rename")}
+      </DropdownMenu.Item>
+      <DropdownMenu.Item className={item} onSelect={onToggle}>
+        {t(collapsed ? "group.expand" : "group.collapse")}
+      </DropdownMenu.Item>
+      {sep}
+      <DropdownMenu.Item className={item} onSelect={onNewGroup}>
+        {t("menu.newGroup")}
+      </DropdownMenu.Item>
+    </>
+  );
+}
+
+/** Group header "…" button: hover-revealed like the row one. Subscriptions mount only when open. */
 export function GroupMenu({
   name,
   count,
@@ -364,13 +426,6 @@ export function GroupMenu({
 }) {
   // Rename: the header's input takes focus, the menu must not hand it back to "…"
   const keepFocus = useRef(false);
-  const { data: list } = useAccounts();
-  const barEmpty = usePlayBar((b) => !b.destination.trim());
-  const home =
-    barEmpty &&
-    !list?.groupTargets[name] &&
-    !list?.accounts.some((a) => a.group === name && a.launchTarget);
-  const sep = <DropdownMenu.Separator className="mx-2 my-1 h-px bg-hairline" />;
   return (
     <DropdownMenu.Root modal={false}>
       <DropdownMenu.Trigger
@@ -391,31 +446,17 @@ export function GroupMenu({
             keepFocus.current = false;
           }}
         >
-          <DropdownMenu.Item className={item} disabled={!count} onSelect={onPlay}>
-            {count === 1
-              ? t(home ? "playbar.home" : "menu.play")
-              : t(home ? "playbar.homeN" : "playbar.playN", { n: count })}
-          </DropdownMenu.Item>
-          <DropdownMenu.Item className={item} disabled={!count} onSelect={onSelect}>
-            {t("group.selectAll")}
-          </DropdownMenu.Item>
-          {sep}
-          <DropdownMenu.Item
-            className={item}
-            onSelect={() => {
-              keepFocus.current = true;
-              onRename();
-            }}
-          >
-            {t("group.rename")}
-          </DropdownMenu.Item>
-          <DropdownMenu.Item className={item} onSelect={onToggle}>
-            {t(collapsed ? "group.expand" : "group.collapse")}
-          </DropdownMenu.Item>
-          {sep}
-          <DropdownMenu.Item className={item} onSelect={onNewGroup}>
-            {t("menu.newGroup")}
-          </DropdownMenu.Item>
+          <GroupMenuItems
+            name={name}
+            count={count}
+            collapsed={collapsed}
+            keepFocus={keepFocus}
+            onRename={onRename}
+            onSelect={onSelect}
+            onPlay={onPlay}
+            onToggle={onToggle}
+            onNewGroup={onNewGroup}
+          />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

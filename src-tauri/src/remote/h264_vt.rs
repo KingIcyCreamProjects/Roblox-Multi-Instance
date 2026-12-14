@@ -75,12 +75,19 @@ extern "C" {
 
 #[link(name = "CoreVideo", kind = "framework")]
 extern "C" {
+    static kCVPixelBufferPixelFormatTypeKey: CFStringRef;
+    static kCVPixelBufferIOSurfacePropertiesKey: CFStringRef;
     fn CVPixelBufferCreate(
         alloc: CFTypeRef,
         w: usize,
         h: usize,
         format: u32,
         attrs: CFDictionaryRef,
+        out: *mut CFTypeRef,
+    ) -> i32;
+    fn CVPixelBufferPoolCreatePixelBuffer(
+        alloc: CFTypeRef,
+        pool: CFTypeRef,
         out: *mut CFTypeRef,
     ) -> i32;
     fn CVPixelBufferLockBaseAddress(pb: CFTypeRef, flags: u64) -> i32;
@@ -112,6 +119,7 @@ extern "C" {
         refcon: *mut c_void,
         out: *mut Session,
     ) -> OSStatus;
+    fn VTCompressionSessionGetPixelBufferPool(s: Session) -> CFTypeRef;
     fn VTSessionSetProperty(s: Session, key: CFStringRef, value: CFTypeRef) -> OSStatus;
     fn VTSessionCopyProperty(
         s: Session,
@@ -254,6 +262,9 @@ unsafe fn annex_b(sb: CFTypeRef) -> Option<Vec<u8>> {
                         break;
                     }
                 }
+                if k == 0 {
+                    return None;
+                }
             }
             out.extend([0, 0, 0, 1]);
             out.extend(nal);
@@ -304,6 +315,15 @@ impl Enc {
         // SAFETY: a static CF constant
         let low = newer_key(c"kVTVideoEncoderSpecification_EnableLowLatencyRateControl")
             .map(|k| dict(&[(k, unsafe { kCFBooleanTrue })]));
+        let fmt = num(BGRA as i32);
+        let io = dict(&[]);
+        // SAFETY: static CoreVideo dictionary keys and live CF objects
+        let src_attrs = unsafe {
+            dict(&[
+                (kCVPixelBufferPixelFormatTypeKey, fmt.0),
+                (kCVPixelBufferIOSurfacePropertiesKey, io.0),
+            ])
+        };
         let mut st = -1;
         for spec in [low.as_ref().map_or(null(), |d| d.0), null()] {
             // SAFETY: valid arguments; `refcon` outlives the session (dropped after Invalidate)
@@ -314,7 +334,7 @@ impl Enc {
                     h as i32,
                     AVC1,
                     spec,
-                    null(),
+                    src_attrs.0,
                     null(),
                     on_frame,
                     refcon,
@@ -412,7 +432,12 @@ impl Enc {
         let mut pb: CFTypeRef = null();
         // SAFETY: plain CoreVideo calls; rows are written within the locked buffer's bounds
         unsafe {
-            if CVPixelBufferCreate(null(), w as usize, h as usize, BGRA, null(), &mut pb) != 0 {
+            let pool = VTCompressionSessionGetPixelBufferPool(self.s);
+            let pooled =
+                !pool.is_null() && CVPixelBufferPoolCreatePixelBuffer(null(), pool, &mut pb) == 0;
+            if !pooled
+                && CVPixelBufferCreate(null(), w as usize, h as usize, BGRA, null(), &mut pb) != 0
+            {
                 return Err("CVPixelBufferCreate failed".into());
             }
             let pb = Cf(pb);

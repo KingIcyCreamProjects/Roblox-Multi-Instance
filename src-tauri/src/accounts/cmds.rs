@@ -8,6 +8,8 @@ use crate::commands::{
 use crate::roblox::{api::users, Secret};
 use crate::vault::format::Mode;
 use crate::AppState;
+use futures_util::stream::{self, StreamExt};
+use std::collections::HashSet;
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -38,13 +40,18 @@ pub(crate) fn mutate<T>(
     let mut g = guard(&st.vault);
     start.check(&st.lock_gen)?; // before LOCKED: a lock since `start` reports WAS_LOCKED
     let v = g.as_mut().ok_or(LOCKED)?;
-    let before = v.payload().clone();
+    let mut before = v.payload().clone();
     let r = f(v.payload_mut()).and_then(|t| {
+        if v.payload() == &before {
+            return Ok(t);
+        }
         super::mirror::stamp(&before, v.payload_mut(), super::mirror::now_ms(), removals);
         v.save().map(|_| t).map_err(verr)
     });
     if r.is_err() {
         *v.payload_mut() = before;
+    } else {
+        before.wipe();
     }
     r
 }
@@ -89,25 +96,49 @@ pub async fn accounts_list(state: State<'_, AppState>) -> CmdResult<AccountsList
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    with_vault(&state.vault, |v| {
+    let (rows, groups, group_targets) = with_vault(&state.vault, |v| {
         let p = v.payload();
-        let accounts = p
+        let rows: Vec<(Option<u64>, Value)> = p
             .accounts
             .iter()
             .map(|a| {
-                let head = a
-                    .user_id
-                    .map(|u| thumb_file(&state, u, 48))
-                    .filter(|f| f.is_file())
-                    .map(|f| f.display().to_string());
-                view(a, p.secrets.get(&a.id), presence.get(&a.id), head)
+                (
+                    a.user_id,
+                    view(a, p.secrets.get(&a.id), presence.get(&a.id), None),
+                )
             })
             .collect();
-        Ok(AccountsList {
-            accounts,
-            groups: groups_view(p),
-            group_targets: group_targets_view(p),
-        })
+        Ok((rows, groups_view(p), group_targets_view(p)))
+    })?;
+    let thumbs_dir = state.paths.cache.join("thumbs");
+    let accounts = tauri::async_runtime::spawn_blocking(move || {
+        let have: HashSet<std::ffi::OsString> = std::fs::read_dir(&thumbs_dir)
+            .ok()
+            .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        rows.into_iter()
+            .map(|(uid, mut v)| {
+                if let Some(u) = uid {
+                    let name = format!("{u}-48.png");
+                    if have.contains(std::ffi::OsStr::new(&name)) {
+                        if let Some(o) = v.as_object_mut() {
+                            o.insert(
+                                "headshot".into(),
+                                json!(thumbs_dir.join(name).display().to_string()),
+                            );
+                        }
+                    }
+                }
+                v
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(AccountsList {
+        accounts,
+        groups,
+        group_targets,
     })
 }
 
@@ -126,6 +157,8 @@ async fn apply_batch(
     valid: Vec<Valid>,
 ) -> CmdResult<Vec<AddResult>> {
     if !valid.is_empty() {
+        let st = app.state::<AppState>();
+        let _turn = st.accounts.save_turn.lock().await;
         let added = blocking(app, move |st| {
             mutate(st, start, |p| {
                 Ok(valid
@@ -140,6 +173,7 @@ async fn apply_batch(
             })
         })
         .await?;
+        drop(_turn);
         out.extend(added);
         emit_changed(app);
         super::sync::kick_headshots(app);
@@ -176,7 +210,7 @@ pub async fn accounts_add_cookies(
     let text = Zeroizing::new(text);
     let start = gen(&state);
     bulk_ok(&state, &text)?;
-    let (mut out, mut valid) = (Vec::new(), Vec::new());
+    let (mut out, mut to_check) = (Vec::new(), Vec::new());
     for (i, raw) in text.lines().enumerate() {
         let line = i + 1;
         if raw.trim().is_empty() {
@@ -189,8 +223,23 @@ pub async fn accounts_add_cookies(
             ));
             continue;
         };
-        start.check(&state.lock_gen)?;
-        match users::authenticated(&state.roblox, &Secret::new(c.as_str())).await {
+        to_check.push((line, c));
+    }
+    let mut valid = Vec::with_capacity(to_check.len());
+    let mut s = stream::iter(to_check)
+        .map(|(line, c)| {
+            let st = state.inner();
+            async move {
+                start.check(&st.lock_gen)?;
+                let res = users::authenticated(&st.roblox, &Secret::new(c.as_str())).await;
+                start.check(&st.lock_gen)?;
+                Ok::<_, String>((line, c, res))
+            }
+        })
+        .buffer_unordered(8);
+    while let Some(item) = s.next().await {
+        let (line, c, res) = item?;
+        match res {
             Ok(u) => valid.push((
                 line,
                 Identity {
@@ -273,14 +322,16 @@ pub async fn accounts_update(
     ids: Vec<String>,
     patch: Value,
 ) -> CmdResult<()> {
-    // all or nothing: one save, one event; the save (fsync) off the async workers
+    // all or nothing: one save, one event; FIFO turnstile keeps rapid edits ordered
     let g = gen(&state);
+    let _turn = state.accounts.save_turn.lock().await;
     blocking(&app, move |st| {
         mutate(st, g, |p| {
             ids.iter().try_for_each(|id| update(p, id, &patch))
         })
     })
     .await?;
+    drop(_turn);
     emit_changed(&app);
     Ok(())
 }
@@ -298,7 +349,9 @@ pub async fn accounts_remove(
     ids: Vec<String>,
 ) -> CmdResult<UndoToken> {
     let g = gen(&state);
+    let _turn = state.accounts.save_turn.lock().await;
     let gone = blocking(&app, move |st| mutate(st, g, |p| Ok(remove(p, &ids)))).await?;
+    drop(_turn);
     let token = new_id();
     hold(&app, g, token.clone(), gone);
     emit_changed(&app);
@@ -351,6 +404,7 @@ pub async fn accounts_undo_remove(
     undo_token: String,
 ) -> CmdResult<()> {
     let g = gen(&state); // before taking the items: a lock in between must drop them
+    let _turn = state.accounts.save_turn.lock().await;
     let items = state
         .accounts
         .removed
@@ -367,6 +421,7 @@ pub async fn accounts_undo_remove(
         })
     })
     .await;
+    drop(_turn);
     if r.is_err() {
         hold(&app, g, undo_token, items); // undoable again, with a fresh timer
     }
@@ -383,7 +438,9 @@ pub async fn accounts_reorder(
     ids: Vec<String>,
 ) -> CmdResult<()> {
     let g = gen(&state);
+    let _turn = state.accounts.save_turn.lock().await;
     blocking(&app, move |st| mutate(st, g, |p| reorder(p, &group, &ids))).await?;
+    drop(_turn);
     emit_changed(&app);
     Ok(())
 }
@@ -395,7 +452,9 @@ pub async fn groups_reorder(
     groups: Vec<String>,
 ) -> CmdResult<()> {
     let g = gen(&state);
+    let _turn = state.accounts.save_turn.lock().await;
     blocking(&app, move |st| mutate(st, g, |p| set_groups(p, &groups))).await?;
+    drop(_turn);
     emit_changed(&app);
     Ok(())
 }
@@ -408,10 +467,12 @@ pub async fn group_rename(
     to: String,
 ) -> CmdResult<()> {
     let g = gen(&state);
+    let _turn = state.accounts.save_turn.lock().await;
     blocking(&app, move |st| {
         mutate(st, g, |p| rename_group(p, &from, &to))
     })
     .await?;
+    drop(_turn);
     emit_changed(&app);
     Ok(())
 }
@@ -423,18 +484,22 @@ pub async fn group_target_set(
     state: State<'_, AppState>,
     group: String,
     target: Option<LaunchTarget>,
+    apply_to_members: Option<bool>,
 ) -> CmdResult<()> {
     let g = gen(&state);
+    let _turn = state.accounts.save_turn.lock().await;
+    let apply = apply_to_members.unwrap_or(false);
     blocking(&app, move |st| {
-        mutate(st, g, |p| set_group_target(p, &group, target))
+        mutate(st, g, |p| set_group_target_apply(p, &group, target, apply))
     })
     .await?;
+    drop(_turn);
     emit_changed(&app);
     Ok(())
 }
 
 fn reauth_ok(until: i64, now: i64) -> bool {
-    now < until
+    until > 0 && now < until
 }
 
 /// Clipboard/reveal text for `field`. Secret fields need `reauthed`.
@@ -473,27 +538,20 @@ fn field_text(
     Ok(Zeroizing::new(t))
 }
 
-/// Run `f` on the shared clipboard handle (kept alive: on Linux the owner serves the data).
-fn clip<T>(
-    rt: &Runtime,
-    f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
-) -> CmdResult<T> {
-    let mut g = rt
-        .clipboard
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if g.is_none() {
-        *g = Some(
+/// Ensure the shared clipboard handle is open (kept alive: on Linux the owner serves data).
+fn clip_handle(st: &mut super::ClipboardState) -> CmdResult<&mut arboard::Clipboard> {
+    if st.handle.is_none() {
+        st.handle = Some(
             arboard::Clipboard::new().map_err(|e| format!("Could not use the clipboard: {e}"))?,
         );
     }
-    f(g.as_mut().expect("set above")).map_err(|e| format!("Could not use the clipboard: {e}"))
+    Ok(st.handle.as_mut().expect("set above"))
 }
 
 fn reauthed(st: &AppState) -> bool {
     reauth_ok(
         st.accounts.reauth_until.load(SeqCst),
-        crate::vault::now_unix(),
+        crate::vault::mono_now(),
     )
 }
 
@@ -505,10 +563,12 @@ pub async fn account_copy(
     field: String,
 ) -> CmdResult<()> {
     let g = gen(&state);
-    let ok = reauthed(&state);
-    let text = with_vault(&state.vault, |v| field_text(v.payload(), &id, &field, ok))?;
+    let text = with_vault(&state.vault, |v| {
+        let ok = reauthed(&state);
+        field_text(v.payload(), &id, &field, ok)
+    })?;
     let secret = matches!(field.as_str(), "cookie" | "password");
-    copy_text(app, &state, g, &text, secret)
+    copy_text(app, g, text, secret).await
 }
 
 /// Copy the automation API token, or `template` with `{token}` filled in (the curl / ws
@@ -521,11 +581,16 @@ pub async fn automation_token_copy(
     template: Option<String>,
 ) -> CmdResult<()> {
     let g = gen(&state);
+    if crate::commands::guard(&state.vault).is_none() {
+        return Err(LOCKED.into());
+    }
     // copied before anything loaded it this session: the saved token, not an empty one
-    crate::commands::token_ready(&app).await;
+    if state.automation.ctx.flag("/automation/enabled") {
+        crate::commands::token_ready(&app).await;
+    }
     let tok = Zeroizing::new(state.automation.token());
     let text = token_text(&tok, template.as_deref())?;
-    copy_text(app, &state, g, &text, true)
+    copy_text(app, g, text, true).await
 }
 
 /// Copy the friend password: a secret like the token (30 s clear, cleared on lock, kept out
@@ -533,9 +598,12 @@ pub async fn automation_token_copy(
 #[tauri::command]
 pub async fn friend_password_copy(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
     let g = gen(&state);
+    if crate::commands::guard(&state.vault).is_none() {
+        return Err(LOCKED.into());
+    }
     crate::commands::friend_token(&app).await;
     let pw = Zeroizing::new(state.friend.password()?);
-    copy_text(app, &state, g, &pw, true)
+    copy_text(app, g, pw, true).await
 }
 
 /// Copy the owner login's password, the same way.
@@ -545,9 +613,12 @@ pub async fn friend_owner_password_copy(
     state: State<'_, AppState>,
 ) -> CmdResult<()> {
     let g = gen(&state);
+    if crate::commands::guard(&state.vault).is_none() {
+        return Err(LOCKED.into());
+    }
     crate::commands::friend_token(&app).await;
     let pw = Zeroizing::new(state.friend.owner_password()?);
-    copy_text(app, &state, g, &pw, true)
+    copy_text(app, g, pw, true).await
 }
 
 fn token_text(tok: &str, template: Option<&str>) -> CmdResult<Zeroizing<String>> {
@@ -561,71 +632,102 @@ fn token_text(tok: &str, template: Option<&str>) -> CmdResult<Zeroizing<String>>
     }
 }
 
-/// Put `text` on the clipboard; `secret`: hidden from history, cleared after 30 s and on a
-/// lock (`g` = lock generation before `text` was read).
-fn copy_text(
-    app: AppHandle,
-    state: &AppState,
-    g: Gen,
-    text: &Zeroizing<String>,
-    secret: bool,
-) -> CmdResult<()> {
-    // Write first: a failed write must not orphan the previous secret's timer/lock clear.
-    clip(&state.accounts, |c| {
-        if !secret {
-            return c.set_text(text.as_str());
+/// Put `text` on the clipboard (off async workers); `secret`: hidden from history, cleared
+/// after 30 s and on a lock (`g` = lock generation before `text` was read).
+async fn copy_text(app: AppHandle, g: Gen, text: Zeroizing<String>, secret: bool) -> CmdResult<()> {
+    let h = app.clone();
+    let seq = tauri::async_runtime::spawn_blocking(move || -> CmdResult<u64> {
+        let state = h.state::<AppState>();
+        let mut cb = state
+            .accounts
+            .clipboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if secret && !g.current(&state.lock_gen) {
+            return Err(WAS_LOCKED.into());
         }
-        let set = c.set();
-        #[cfg(windows)]
-        let set = {
-            use arboard::SetExtWindows;
-            set.exclude_from_history().exclude_from_cloud()
+        // Write first under the unified lock so clipboard contents, clip_seq, and secret stay atomic.
+        let c = clip_handle(&mut cb)?;
+        let res = if !secret {
+            c.set_text(text.as_str())
+        } else {
+            let set = c.set();
+            #[cfg(windows)]
+            let set = {
+                use arboard::SetExtWindows;
+                set.exclude_from_history().exclude_from_cloud()
+            };
+            #[cfg(target_os = "macos")]
+            let set = arboard::SetExtApple::exclude_from_history(set);
+            #[cfg(target_os = "linux")]
+            let set = arboard::SetExtLinux::exclude_from_history(set);
+            set.text(text.as_str())
         };
-        #[cfg(target_os = "macos")]
-        let set = arboard::SetExtApple::exclude_from_history(set);
-        #[cfg(target_os = "linux")]
-        let set = arboard::SetExtLinux::exclude_from_history(set);
-        set.text(text.as_str())
-    })?;
-    let seq = state.accounts.clip_seq.fetch_add(1, SeqCst) + 1;
-    *state
-        .accounts
-        .clip_secret
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = secret.then(|| text.clone());
-    if secret && !g.current(&state.lock_gen) {
-        clear_secret_clip(&state.accounts); // locked mid-copy: on_lock already ran
-        return Err(WAS_LOCKED.into());
-    }
+        res.map_err(|e| format!("Could not use the clipboard: {e}"))?;
+        let seq = state.accounts.clip_seq.fetch_add(1, SeqCst) + 1;
+        cb.secret = secret.then_some(text);
+        if secret && !g.current(&state.lock_gen) {
+            // Locked mid-write: clear immediately under the same lock.
+            if let Some(s) = cb.secret.take() {
+                if let Ok(c) = clip_handle(&mut cb) {
+                    if c.get_text()
+                        .is_ok_and(|t| Zeroizing::new(t).as_str() == s.as_str())
+                    {
+                        if let Err(e) = c.clear() {
+                            log::warn!("Could not use the clipboard: {e}");
+                        }
+                    }
+                }
+            }
+            return Err(WAS_LOCKED.into());
+        }
+        Ok(seq)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     if secret {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(CLIPBOARD_SECS)).await;
-            let st = app.state::<AppState>();
-            if st.accounts.clip_seq.load(SeqCst) == seq {
-                clear_secret_clip(&st.accounts); // else a newer copy owns the clipboard
-            }
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let st = app.state::<AppState>();
+                clear_secret_clip_at(&st.accounts, seq);
+            })
+            .await;
         });
     }
     Ok(())
 }
 
-/// Clear the clipboard if it still holds the last copied secret (30 s timer, vault lock).
-pub(crate) fn clear_secret_clip(rt: &Runtime) {
-    let Some(text) = rt
-        .clip_secret
+/// Clear the clipboard if it still holds the last copied secret and no newer copy happened
+/// since `seq` (30 s timer, vault lock). Blocking OS clipboard I/O.
+pub(crate) fn clear_secret_clip_at(rt: &Runtime, seq: u64) {
+    let mut cb = rt
+        .clipboard
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-    else {
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if rt.clip_seq.load(SeqCst) != seq {
+        return;
+    }
+    let Some(text) = cb.secret.take() else {
         return;
     };
-    let same =
-        clip(rt, |c| c.get_text()).is_ok_and(|t| Zeroizing::new(t).as_str() == text.as_str());
+    let Ok(c) = clip_handle(&mut cb) else {
+        return;
+    };
+    let same = c
+        .get_text()
+        .is_ok_and(|t| Zeroizing::new(t).as_str() == text.as_str());
     if same {
-        if let Err(e) = clip(rt, |c| c.clear()) {
-            log::warn!("{e}");
+        if let Err(e) = c.clear() {
+            log::warn!("Could not use the clipboard: {e}");
         }
     }
+}
+
+/// Clear any tracked copied secret unconditionally (e.g. Windows installer exit).
+pub(crate) fn clear_secret_clip(rt: &Runtime) {
+    let seq = rt.clip_seq.fetch_add(1, SeqCst) + 1;
+    clear_secret_clip_at(rt, seq);
 }
 
 #[tauri::command]
@@ -637,8 +739,8 @@ pub async fn account_reveal(
     if !matches!(field.as_str(), "cookie" | "password") {
         return Err("Unknown field.".into());
     }
-    let ok = reauthed(&state);
     with_vault(&state.vault, |v| {
+        let ok = reauthed(&state);
         field_text(v.payload(), &id, &field, ok).map(|t| t.to_string())
     })
 }
@@ -660,15 +762,15 @@ pub async fn reauth(
         })
         .await?;
     }
+    // Serialize with vault::lock under st.vault so a stale reauth cannot grant or wipe a newer session.
+    let g = crate::commands::guard(&state.vault);
+    if g.is_none() || !start.current(&state.lock_gen) {
+        return Err(WAS_LOCKED.into());
+    }
     state
         .accounts
         .reauth_until
-        .store(crate::vault::now_unix() + REAUTH_SECS, SeqCst);
-    // a lock in between (which resets the window) must win
-    if !start.current(&state.lock_gen) {
-        state.accounts.reauth_until.store(0, SeqCst);
-        return Err(WAS_LOCKED.into());
-    }
+        .store(crate::vault::mono_now() + REAUTH_SECS, SeqCst);
     Ok(())
 }
 
@@ -768,7 +870,7 @@ pub async fn signin_start(
 
 #[tauri::command]
 pub async fn signin_kill_stray(app: AppHandle) -> CmdResult<usize> {
-    Ok(super::signin::kill_stray(&app))
+    Ok(super::signin::kill_stray(&app).await)
 }
 
 #[tauri::command]

@@ -437,9 +437,24 @@ pub fn apply_patch(a: &mut Account, patch: &Value) -> Result<(), String> {
     let mut n: Account = serde_json::from_value(v).map_err(|_| "Invalid value.")?;
     n.alias = n
         .alias
-        .map(|s| s.trim().to_owned())
+        .map(|s| {
+            s.chars()
+                .filter(|c| !c.is_control() && !crate::remote::invisible(*c))
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        })
         .filter(|s| !s.is_empty());
-    n.note = n.note.filter(|s| !s.trim().is_empty());
+    n.note = n
+        .note
+        .map(|s| {
+            s.chars()
+                .filter(|c| {
+                    (!c.is_control() || matches!(c, '\n' | '\t')) && !crate::remote::invisible(*c)
+                })
+                .collect::<String>()
+        })
+        .filter(|s| !s.trim().is_empty());
     n.group = clean_group(&n.group)?;
     if n.alias
         .as_ref()
@@ -482,7 +497,11 @@ pub fn apply_patch(a: &mut Account, patch: &Value) -> Result<(), String> {
 }
 
 pub(crate) fn clean_group(g: &str) -> Result<String, String> {
-    let g = g.trim();
+    let clean: String = g
+        .chars()
+        .filter(|c| !c.is_control() && !crate::remote::invisible(*c))
+        .collect();
+    let g = clean.trim();
     if g.chars().count() > GROUP_MAX {
         return Err(format!("Group name can be at most {GROUP_MAX} characters."));
     }
@@ -630,16 +649,32 @@ pub fn set_group_target(
     group: &str,
     t: Option<LaunchTarget>,
 ) -> Result<(), String> {
+    set_group_target_apply(p, group, t, false)
+}
+
+/// Same as `set_group_target`, optionally setting every member's `launch_target` in the same
+/// atomic save so group and member targets never disagree on error.
+pub fn set_group_target_apply(
+    p: &mut VaultPayload,
+    group: &str,
+    t: Option<LaunchTarget>,
+    apply_to_members: bool,
+) -> Result<(), String> {
     let g = clean_group(group)?;
-    match t {
+    match &t {
         Some(_) if !p.accounts.iter().any(|a| a.group == g) => {
             return Err("That group has no accounts.".into())
         }
-        Some(t) => {
-            p.group_targets.insert(g, t);
+        Some(target) => {
+            p.group_targets.insert(g.clone(), target.clone());
         }
         None => {
             p.group_targets.remove(&g);
+        }
+    }
+    if apply_to_members {
+        for a in p.accounts.iter_mut().filter(|a| a.group == g) {
+            a.launch_target = t.clone();
         }
     }
     prune_group_targets(p);
@@ -654,9 +689,11 @@ fn prune_group_targets(p: &mut VaultPayload) {
 
 /// Used groups' targets only (a stale entry never shows or applies).
 pub fn group_targets_view(p: &VaultPayload) -> BTreeMap<String, LaunchTarget> {
+    let used: std::collections::HashSet<&str> =
+        p.accounts.iter().map(|a| a.group.as_str()).collect();
     p.group_targets
         .iter()
-        .filter(|(g, _)| p.accounts.iter().any(|a| &a.group == *g))
+        .filter(|(g, _)| used.contains(g.as_str()))
         .map(|(g, t)| (g.clone(), t.clone()))
         .collect()
 }
@@ -679,10 +716,13 @@ pub fn friend_paused(p: &VaultPayload, id: &str) -> bool {
 
 /// Display order: stored order first, then any used group missing from it. Unused dropped.
 pub fn groups_view(p: &VaultPayload) -> Vec<String> {
-    let used = |g: &String| p.accounts.iter().any(|a| &a.group == g);
-    let mut out: Vec<String> = Vec::new();
+    let used: std::collections::HashSet<&str> =
+        p.accounts.iter().map(|a| a.group.as_str()).collect();
+    let mut seen: std::collections::HashSet<&str> =
+        std::collections::HashSet::with_capacity(used.len());
+    let mut out: Vec<String> = Vec::with_capacity(used.len());
     for g in p.groups.iter().chain(p.accounts.iter().map(|a| &a.group)) {
-        if used(g) && !out.contains(g) {
+        if used.contains(g.as_str()) && seen.insert(g.as_str()) {
             out.push(g.clone());
         }
     }
@@ -761,6 +801,14 @@ pub fn session_of<T>(r: &crate::roblox::Result<T>) -> SessionState {
     }
 }
 
+/// Shared clipboard handle + last copied secret under one lock so overlapping copies and
+/// clears can never desynchronize the OS clipboard from the tracked secret.
+#[derive(Default)]
+pub struct ClipboardState {
+    pub handle: Option<arboard::Clipboard>,
+    pub secret: Option<Zeroizing<String>>,
+}
+
 /// In-memory account state that never goes to disk. Cleared on lock.
 #[derive(Default)]
 pub struct Runtime {
@@ -768,15 +816,15 @@ pub struct Runtime {
     /// undoToken → (hold seq, removed accounts with secrets), dropped after `cmds::UNDO_SECS`.
     /// The seq lets a re-hold outlive the first hold's timer.
     pub removed: Mutex<HashMap<String, (u64, Vec<Removed>)>>,
-    /// Unix secs until which secret copy/reveal is allowed.
+    /// Monotonic secs (`vault::mono_now`) until which secret copy/reveal is allowed.
     pub reauth_until: AtomicI64,
     /// universeId → (name, fetched).
     pub games: Mutex<HashMap<u64, (String, std::time::Instant)>>,
-    pub clipboard: Mutex<Option<arboard::Clipboard>>,
-    /// Bumped on every copy; a pending 30 s clear only runs if no newer copy happened.
+    pub clipboard: Mutex<ClipboardState>,
+    /// Bumped on every copy and lock; a pending 30 s or lock clear only runs if matching.
     pub clip_seq: std::sync::atomic::AtomicU64,
-    /// The last copied secret while it may still be on the clipboard (cleared on lock too).
-    pub clip_secret: Mutex<Option<Zeroizing<String>>>,
+    /// Fair FIFO turnstile for mutating account IPC saves so rapid drags/edits land in order.
+    pub save_turn: tokio::sync::Mutex<()>,
     /// Single-flight guard for session validation.
     pub validating: std::sync::atomic::AtomicBool,
     /// Decrypted legacy import awaiting commit (secrets zeroize on drop).
@@ -784,7 +832,10 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn on_lock(&self) {
+    /// Clears all in-memory state (safe to run while holding `st.vault`: no OS/blocking I/O).
+    /// Returns the bumped `clip_seq` so the caller can clear the OS clipboard right after
+    /// dropping `st.vault` without racing a newer post-unlock copy.
+    pub fn on_lock_mem(&self) -> u64 {
         use std::sync::PoisonError;
         self.presence
             .lock()
@@ -799,8 +850,13 @@ impl Runtime {
             .store(0, std::sync::atomic::Ordering::SeqCst);
         // a copied secret must not outlive the lock; the pending 30 s clear becomes a no-op
         self.clip_seq
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        cmds::clear_secret_clip(self);
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    pub fn on_lock(&self) {
+        let seq = self.on_lock_mem();
+        cmds::clear_secret_clip_at(self, seq);
     }
 }
 

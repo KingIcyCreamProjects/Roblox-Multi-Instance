@@ -21,11 +21,23 @@ export const usePlayBar = create<PlayBarState>((set) => ({
   setMode: (mode) => set({ mode }),
 }));
 
+const safeId = (s: string | null): number | null => {
+  if (!s || !/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+};
+
 /** Place id from a bare id or a Roblox game link (same rules as Rust `parse_link`: optional
  * locale, /games/start?placeId=N, ro.blox.com af_web_dp); null otherwise. */
 export function placeIdOf(s: string): number | null {
   const d = s.trim();
-  return /^\d+$/.test(d) ? Number(d) : (parseLink(d)?.placeId ?? null);
+  return safeId(d) ?? parseLink(d)?.placeId ?? null;
+}
+
+/** True when `d` itself picks a specific/private server (privateServerLinkCode, valid JobId,
+ * or type=Server share link — including percent-encoded ro.blox.com redirects). */
+export function namesServer(d: string): boolean {
+  return Boolean(parseLink(d.trim())?.server);
 }
 
 const LAST_SET = "rmi.lastLaunchSet";
@@ -56,8 +68,9 @@ export function targetFromBar(
   mode: LaunchMode,
 ): LaunchTarget | null {
   const d = destination.trim();
-  const link = parseLink(d);
-  const placeId = placeIdOf(d);
+  const bare = safeId(d);
+  const link = bare ? null : parseLink(d);
+  const placeId = bare ?? link?.placeId ?? null;
   const privateLink = link?.priv ? d : null;
   if (!placeId && !privateLink) return null;
   // a job link in the server field counts as its JobId (Rust `parse_server`)
@@ -75,7 +88,7 @@ export function targetFromBar(
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LOCALE = /^([a-z]{2}|[a-z]{2}-[a-z]{2})$/;
 
-type Link = { placeId: number | null; jobId: string | null; priv: boolean };
+type Link = { placeId: number | null; jobId: string | null; priv: boolean; server: boolean };
 
 /** Roblox link, scheme optional: Rust `parse_link` rules. `priv` = private-server or share link.
  * Null when it is not a Roblox game or share link. */
@@ -98,18 +111,22 @@ function parseLink(d: string, depth = 0): Link | null {
     segs = segs.slice(1);
   if (segs[0] === "games") {
     const place = segs[1] === "start" ? q("placeId") : segs[1];
-    const placeId = /^\d+$/.test(place ?? "") ? Number(place) : 0;
+    const placeId = safeId(place);
     if (!placeId) return null;
-    const jobId = q("gameInstanceId");
+    const rawJob = q("gameInstanceId");
+    const jobId = rawJob && UUID.test(rawJob) ? rawJob : null;
+    const priv = !!q("privateServerLinkCode");
     return {
       placeId,
-      jobId: jobId && UUID.test(jobId) ? jobId : null,
-      priv: !!q("privateServerLinkCode"),
+      jobId,
+      priv,
+      server: priv || !!jobId,
     };
   }
   if (segs[0] === "share" || segs[0] === "share-links") {
-    const ok = q("code") && ["Server", "ExperienceInvite"].includes(q("type") ?? "");
-    return ok ? { placeId: null, jobId: null, priv: true } : null;
+    const kind = q("type") ?? "";
+    const ok = !!q("code") && ["Server", "ExperienceInvite"].includes(kind);
+    return ok ? { placeId: null, jobId: null, priv: true, server: kind === "Server" } : null;
   }
   return null;
 }

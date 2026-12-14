@@ -4,15 +4,17 @@
 
 use crate::accounts::cmds::{emit_changed, expire_session, mutate};
 use crate::accounts::{find, set_session, Account, SessionState};
-use crate::commands::{guard, with_vault, CmdResult, Gen, LOCKED, WAS_LOCKED};
+use crate::commands::{blocking, guard, with_vault, CmdResult, Gen, LOCKED, WAS_LOCKED};
 use crate::roblox::api::{account, avatar, economy, friends, thumbnails, users};
 use crate::roblox::{RobloxClient, RobloxError, Secret};
 use crate::vault::model::VaultPayload;
 use crate::AppState;
+use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use tauri::{AppHandle, Emitter, State};
 use zeroize::Zeroizing;
 
@@ -139,6 +141,65 @@ where
             result,
             done: out.len(),
             total: ids.len(),
+        });
+    }
+    out
+}
+
+fn dedup_ids(ids: &[String]) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(ids.len());
+    ids.iter()
+        .filter(|id| seen.insert((*id).clone()))
+        .cloned()
+        .collect()
+}
+
+/// Concurrent batch (bounded parallelism): one failure never stops the rest, except a lock,
+/// which skips all unstarted accounts with the same message.
+async fn run_batch_par<F, Fut>(
+    batch_id: &str,
+    ids: &[String],
+    emit: impl Fn(BatchEvent),
+    one: F,
+) -> Vec<BatchResult>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = CmdResult<Option<String>>>,
+{
+    let ids = dedup_ids(ids);
+    let total = ids.len();
+    let stop: Mutex<Option<String>> = Mutex::new(None);
+    let mut out = Vec::with_capacity(total);
+    let mut s = stream::iter(ids)
+        .map(|id| {
+            let stop = &stop;
+            let one = &one;
+            async move {
+                let halted = stop.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let r = match halted {
+                    Some(m) => Err(m),
+                    None => one(id.clone()).await,
+                };
+                if let Err(m) = &r {
+                    if m == LOCKED || m == WAS_LOCKED {
+                        *stop.lock().unwrap_or_else(PoisonError::into_inner) = Some(m.clone());
+                    }
+                }
+                BatchResult {
+                    account_id: id,
+                    ok: r.is_ok(),
+                    message: r.unwrap_or_else(Some),
+                }
+            }
+        })
+        .buffer_unordered(4);
+    while let Some(result) = s.next().await {
+        out.push(result.clone());
+        emit(BatchEvent {
+            batch_id: batch_id.to_owned(),
+            result,
+            done: out.len(),
+            total,
         });
     }
     out
@@ -275,7 +336,64 @@ fn fail(
     c
 }
 
+/// Async off-worker wrapper around `expire` for Tauri commands.
+async fn expire_cmd(app: &AppHandle, a: &Acct) {
+    let (id, ck) = (a.id.clone(), Secret::new(a.ck.expose()));
+    match blocking(app, move |st| expire_session(st, &id, &ck)).await {
+        Ok(true) => emit_changed(app),
+        Ok(false) => {}
+        Err(e) => log::warn!("could not mark session expired: {e}"),
+    }
+}
+
+async fn fail_cmd(
+    app: &AppHandle,
+    a: &Acct,
+    e: RobloxError,
+    map: fn(&RobloxError) -> String,
+) -> String {
+    let c = map(&e);
+    if c == SESSION_EXPIRED {
+        expire_cmd(app, a).await;
+    } else if c == PIN_REQUIRED {
+        crate::commands::state_changed(app, &["pin"]);
+    } else if !matches!(e, RobloxError::Status { .. }) {
+        log::warn!("tool call failed: {e}");
+    }
+    c
+}
+
+async fn with_acct_cmd<T, Fut>(
+    app: &AppHandle,
+    st: &AppState,
+    id: &str,
+    op: impl FnOnce(Arc<RobloxClient>, Arc<Acct>) -> Fut,
+) -> CmdResult<(T, Arc<Acct>)>
+where
+    Fut: Future<Output = crate::roblox::Result<T>>,
+{
+    with_acct_cmd_map(app, st, id, code, op).await
+}
+
+async fn with_acct_cmd_map<T, Fut>(
+    app: &AppHandle,
+    st: &AppState,
+    id: &str,
+    map: fn(&RobloxError) -> String,
+    op: impl FnOnce(Arc<RobloxClient>, Arc<Acct>) -> Fut,
+) -> CmdResult<(T, Arc<Acct>)>
+where
+    Fut: Future<Output = crate::roblox::Result<T>>,
+{
+    let a = Arc::new(acct(st, id)?);
+    match op(st.roblox.clone(), a.clone()).await {
+        Ok(t) => Ok((t, a)),
+        Err(e) => Err(fail_cmd(app, &a, e, map).await),
+    }
+}
+
 /// Look up `id`, run `op` with its cookie, map errors.
+#[cfg_attr(not(test), allow(dead_code))]
 async fn with_acct<T, Fut>(
     changed: Changed<'_>,
     st: &AppState,
@@ -288,6 +406,7 @@ where
     with_acct_map(changed, st, id, code, op).await
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn with_acct_map<T, Fut>(
     changed: Changed<'_>,
     st: &AppState,
@@ -316,8 +435,8 @@ where
     Fut: Future<Output = crate::roblox::Result<()>>,
 {
     let op = &op;
-    run_batch(batch_id, ids, emit_batch(app), |id| async move {
-        with_acct(&ch(app), st, &id, op).await.map(|_| None)
+    run_batch_par(batch_id, ids, emit_batch(app), |id| async move {
+        with_acct_cmd(app, st, &id, op).await.map(|_| None)
     })
     .await
 }
@@ -352,18 +471,20 @@ pub struct PinState {
 
 /// `unlockedUntil` is seconds left, or (unverified) an epoch time in s or ms.
 fn pin_state(p: account::PinStatus, now: i64) -> PinState {
-    let until = p.unlocked_until.filter(|s| *s > 0.0).map(|s| {
-        let at = if s > 1e12 {
-            (s / 1000.0) as i64
-        } else if s > 1e9 {
-            s as i64
-        } else {
-            now + s as i64
-        };
-        chrono::DateTime::from_timestamp(at, 0)
-            .unwrap_or_default()
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-    });
+    let until = p
+        .unlocked_until
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .and_then(|s| {
+            let at = if s > 1e12 {
+                (s / 1000.0) as i64
+            } else if s > 1e9 {
+                s as i64
+            } else {
+                now.saturating_add(s as i64)
+            };
+            chrono::DateTime::from_timestamp(at, 0)
+                .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        });
     PinState {
         enabled: p.is_enabled,
         unlocked_until: until,
@@ -376,8 +497,8 @@ pub async fn tool_pin_state(
     state: State<'_, AppState>,
     account_id: String,
 ) -> CmdResult<PinState> {
-    let (p, _) = with_acct(
-        &ch(&app),
+    let (p, _) = with_acct_cmd(
+        &app,
         &state,
         &account_id,
         |c: Arc<RobloxClient>, a: Arc<Acct>| async move { account::pin_status(&c, &a.ck).await },
@@ -398,8 +519,8 @@ pub async fn tool_pin_unlock(
         return Err("The PIN is 4 digits.".into());
     }
     let (p, _) =
-        with_acct_map(
-            &ch(&app),
+        with_acct_cmd_map(
+            &app,
             &state,
             &account_id,
             message,
@@ -419,24 +540,32 @@ pub async fn tool_display_name(
     account_ids: Vec<String>,
     name: String,
 ) -> CmdResult<Vec<BatchResult>> {
-    let name = name.trim();
+    let clean: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !crate::remote::invisible(*c))
+        .collect();
+    let name = clean.trim().to_owned();
     if name.is_empty() {
         return Err("Enter a display name.".into());
     }
-    let (app, st) = (&app, &*state);
+    let (app, st, name_ref) = (&app, &*state, name.as_str());
     Ok(
-        run_batch(&batch_id, &account_ids, emit_batch(app), |id| async move {
-            let changed = ch(app);
-            let ((), a) = with_acct(
-                &changed,
+        run_batch_par(&batch_id, &account_ids, emit_batch(app), |id| async move {
+            let ((), a) = with_acct_cmd(
+                app,
                 st,
                 &id,
                 |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
-                    account::set_display_name(&c, &a.ck, a.user_id, name).await
+                    account::set_display_name(&c, &a.ck, a.user_id, name_ref).await
                 },
             )
             .await?;
-            Ok(save_display_name(&changed, st, &a, name))
+            let h = app.clone();
+            let nm = name_ref.to_owned();
+            let note = blocking(app, move |st| Ok(save_display_name(&ch(&h), st, &a, &nm)))
+                .await
+                .unwrap_or_else(|_| Some(NAME_NOT_SAVED.into()));
+            Ok(note)
         })
         .await,
     )
@@ -479,8 +608,8 @@ pub async fn tool_password(
         return Err("The new password is the same as the current one.".into());
     }
     let (cur, nx) = (current.as_str(), next.as_str());
-    let (rotated, a) = with_acct(
-        &ch(&app),
+    let (rotated, a) = with_acct_cmd(
+        &app,
         &state,
         &account_id,
         |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
@@ -488,15 +617,22 @@ pub async fn tool_password(
         },
     )
     .await?;
-    save_rotated(&ch(&app), &state, &a, rotated.as_ref(), |p| {
-        update_saved_password(p, &a.id, &next);
+    let had_rotated = rotated.is_some();
+    let h = app.clone();
+    blocking(&app, move |st| {
+        save_rotated(&ch(&h), st, &a, rotated.as_ref(), |p| {
+            update_saved_password(p, &a.id, &next);
+        })
     })
-    .map_err(|e| match rotated {
-        // the "update the saved details" text already covers the no-rotation case
-        Some(_) => format!(
-            "Password changed on Roblox. {e} The saved password is still the old one; update it after signing in."
-        ),
-        None => format!("Password changed on Roblox. {e}"),
+    .await
+    .map_err(|e| {
+        if had_rotated {
+            format!(
+                "Password changed on Roblox. {e} The saved password is still the old one; update it after signing in."
+            )
+        } else {
+            format!("Password changed on Roblox. {e}")
+        }
     })
 }
 
@@ -512,8 +648,8 @@ pub async fn tool_email_get(
     state: State<'_, AppState>,
     account_id: String,
 ) -> CmdResult<EmailView> {
-    let (e, _) = with_acct(
-        &ch(&app),
+    let (e, _) = with_acct_cmd(
+        &app,
         &state,
         &account_id,
         |c: Arc<RobloxClient>, a: Arc<Acct>| async move { account::email(&c, &a.ck).await },
@@ -538,8 +674,8 @@ pub async fn tool_email_set(
     if !email.contains('@') || password.is_empty() {
         return Err("Enter the new email and the account password.".into());
     }
-    with_acct(
-        &ch(&app),
+    with_acct_cmd(
+        &app,
         &state,
         &account_id,
         |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
@@ -647,8 +783,8 @@ pub async fn tool_privacy_get(
     account_id: String,
 ) -> CmdResult<Privacy> {
     let (v, _) =
-        with_acct(
-            &ch(&app),
+        with_acct_cmd(
+            &app,
             &state,
             &account_id,
             |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
@@ -671,6 +807,10 @@ pub async fn tool_privacy_set(
     if follow.is_none() && private_server_invite.is_none() {
         return Err("Nothing to change.".into());
     }
+    // Resolve Roblox's privacy setting key names once per batch instead of GETting per account.
+    let resolved: tokio::sync::Mutex<Option<serde_json::Map<String, Value>>> =
+        tokio::sync::Mutex::new(None);
+    let resolved_ref = &resolved;
     let want = [(FOLLOW_KEY, &follow), (INVITE_KEY, &private_server_invite)];
     Ok(batch(
         &app,
@@ -678,15 +818,24 @@ pub async fn tool_privacy_set(
         &batch_id,
         &account_ids,
         |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
-            let v = account::privacy_options(&c, &a.ck).await?;
-            let mut patch = serde_json::Map::new();
-            for (needle, val) in &want {
-                if let Some(val) = val {
-                    let k = privacy_key(&v, needle)
-                        .ok_or_else(|| RobloxError::Decode(NO_PRIVACY.into()))?;
-                    patch.insert(k.to_owned(), json!(val));
+            let patch = {
+                let mut g = resolved_ref.lock().await;
+                if let Some(p) = g.as_ref() {
+                    p.clone()
+                } else {
+                    let v = account::privacy_options(&c, &a.ck).await?;
+                    let mut p = serde_json::Map::new();
+                    for (needle, val) in &want {
+                        if let Some(val) = val {
+                            let k = privacy_key(&v, needle)
+                                .ok_or_else(|| RobloxError::Decode(NO_PRIVACY.into()))?;
+                            p.insert(k.to_owned(), json!(val));
+                        }
+                    }
+                    *g = Some(p.clone());
+                    p
                 }
-            }
+            };
             account::set_privacy(&c, &a.ck, &Value::Object(patch)).await
         },
     )
@@ -701,9 +850,32 @@ pub async fn tool_signout_others(
     state: State<'_, AppState>,
     account_id: String,
 ) -> CmdResult<()> {
-    signout_others(&ch(&app), &state, &account_id).await
+    let (n, a) = with_acct_cmd(
+        &app,
+        &state,
+        &account_id,
+        |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
+            account::signout_others(&c, &a.ck).await
+        },
+    )
+    .await?;
+    match n {
+        Some(n) => {
+            let h = app.clone();
+            blocking(&app, move |st| {
+                save_rotated(&ch(&h), st, &a, Some(&n), |_| {})
+            })
+            .await
+        }
+        None => {
+            log::warn!("sign out others: Roblox issued no new cookie");
+            expire_cmd(&app, &a).await;
+            Err(SIGNED_OUT_HERE.into())
+        }
+    }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn signout_others(changed: Changed<'_>, st: &AppState, id: &str) -> CmdResult<()> {
     let (n, a) = with_acct(changed, st, id, |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
         account::signout_others(&c, &a.ck).await
@@ -786,16 +958,23 @@ pub async fn tool_blocked_list(
     account_id: String,
 ) -> CmdResult<Vec<BlockedUser>> {
     let st: &AppState = &state;
-    let (us, _) = with_acct(
-        &ch(&app),
+    let (us, _) = with_acct_cmd(
+        &app,
         st,
         &account_id,
         |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
             let (ids, more) = account::blocked_ids(&c, &a.ck, || still_unlocked(st, a.gen)).await?;
+            if !still_unlocked(st, a.gen) {
+                return Err(RobloxError::Message(WAS_LOCKED.into()));
+            }
             if more {
                 log::warn!("blocked list cut at {} pages", account::BLOCK_PAGES);
             }
-            users::by_ids(&c, &ids).await
+            let us = users::by_ids(&c, &ids).await?;
+            if !still_unlocked(st, a.gen) {
+                return Err(RobloxError::Message(WAS_LOCKED.into()));
+            }
+            Ok(us)
         },
     )
     .await?;
@@ -816,17 +995,20 @@ pub async fn tool_unblock_all(
     account_id: String,
 ) -> CmdResult<Value> {
     let st: &AppState = &state;
-    let ((count, failed, more), _) = with_acct(
-        &ch(&app),
+    let ((count, failed, more), _) = with_acct_cmd(
+        &app,
         st,
         &account_id,
         |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
             let (ids, more) = account::blocked_ids(&c, &a.ck, || still_unlocked(st, a.gen)).await?;
+            if !still_unlocked(st, a.gen) {
+                return Err(RobloxError::Message(WAS_LOCKED.into()));
+            }
             let (mut ok, mut bad) = (0, 0);
             for id in &ids {
                 // Can run for many minutes: a lock stops it (no more calls with the cookie).
                 if !still_unlocked(st, a.gen) {
-                    return Err(RobloxError::Message(LOCKED.into()));
+                    return Err(RobloxError::Message(WAS_LOCKED.into()));
                 }
                 match account::block(&c, &a.ck, *id, false).await {
                     Ok(()) => ok += 1,
@@ -854,8 +1036,8 @@ pub async fn tool_robux(
     account_id: String,
 ) -> CmdResult<Value> {
     let (r, _) =
-        with_acct(
-            &ch(&app),
+        with_acct_cmd(
+            &app,
             &state,
             &account_id,
             |c: Arc<RobloxClient>, a: Arc<Acct>| async move {
@@ -872,8 +1054,8 @@ pub async fn tool_info(
     state: State<'_, AppState>,
     account_id: String,
 ) -> CmdResult<Value> {
-    let (u, _) = with_acct(
-        &ch(&app),
+    let (u, _) = with_acct_cmd(
+        &app,
         &state,
         &account_id,
         |c: Arc<RobloxClient>, a: Arc<Acct>| async move { users::user(&c, a.user_id).await },
@@ -899,6 +1081,7 @@ pub async fn tool_export_summary(
     account_id: String,
 ) -> CmdResult<Option<Value>> {
     use tauri_plugin_dialog::DialogExt;
+    let gen = Gen::now(&state.lock_gen);
     let (json, name) = with_vault(&state.vault, |v| {
         let p = v.payload();
         let a = &p.accounts[find(p, &account_id)?];
@@ -919,16 +1102,23 @@ pub async fn tool_export_summary(
     else {
         return Ok(None);
     };
+    if !still_unlocked(&state, gen) {
+        return Err(WAS_LOCKED.into());
+    }
     let path = path
         .into_path()
         .map_err(|_| "Pick a file on this PC.".to_string())?;
-    // Off the async worker; temp file + rename, so a failed write keeps the old file.
-    let p2 = path.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::settings::save(&p2, &json))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("Could not save the file: {e}"))?;
-    Ok(Some(json!({"path": path.display().to_string()})))
+    let raw = path.to_string_lossy().into_owned();
+    let root = state.paths.root.clone();
+    // Validate and save off the async worker; temp file + rename keeps any old file on error.
+    let dest = tauri::async_runtime::spawn_blocking(move || -> CmdResult<std::path::PathBuf> {
+        let dest = crate::commands::export_dest(&root, &raw)?;
+        crate::settings::save(&dest, &json).map_err(|e| format!("Could not save the file: {e}"))?;
+        Ok(dest)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(Some(json!({"path": dest.display().to_string()})))
 }
 
 #[derive(Serialize)]
@@ -968,8 +1158,8 @@ pub async fn outfit_wear(
     outfit_id: u64,
     account_id: String,
 ) -> CmdResult<Value> {
-    let ((missing, user_id), _) = with_acct(
-        &ch(&app),
+    let ((missing, user_id), _) = with_acct_cmd(
+        &app,
         &state,
         &account_id,
         |c: Arc<RobloxClient>, a: Arc<Acct>| async move {

@@ -92,9 +92,11 @@ export function RemoteSession({
   const keyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     stop(e);
     if (e.key !== "Tab" || e.nativeEvent.defaultPrevented) return;
-    const f = [...e.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-      (el) => !el.closest("[inert]"),
-    );
+    const f = [...e.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => {
+      if (el.closest("[inert],[hidden]")) return false;
+      const cs = getComputedStyle(el);
+      return cs.display !== "none" && cs.visibility !== "hidden";
+    });
     const [first, last] = [f[0], f[f.length - 1]];
     const at = document.activeElement;
     if (!first || !last) {

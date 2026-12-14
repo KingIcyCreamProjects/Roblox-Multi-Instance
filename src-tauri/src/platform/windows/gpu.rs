@@ -51,7 +51,9 @@ unsafe fn adapters() -> windows::core::Result<Vec<Gpu>> {
     let f: IDXGIFactory1 = CreateDXGIFactory1()?;
     let mut out: Vec<Gpu> = vec![];
     for a in (0..).map_while(|i| f.EnumAdapters1(i).ok()) {
-        let d = a.GetDesc1()?;
+        let Ok(d) = a.GetDesc1() else {
+            continue;
+        };
         if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || d.VendorId == MICROSOFT {
             continue;
         }
@@ -86,6 +88,9 @@ pub fn set(data_dir: &Path, id: &str) {
         let exe = player_exe(handler.filter(|e| e.is_file()).as_deref(), local.as_deref());
         if exe.is_none() {
             log::warn!("Roblox player not found: graphics card not set");
+            // Keep RMI's existing registry entry intact when the player is transiently absent
+            // (e.g. mid-update): never wipe it with `want = None`.
+            return;
         }
         exe
     };
@@ -112,7 +117,7 @@ fn player_exe(handler: Option<&Path>, local_versions: Option<&Path>) -> Option<P
         {
             Some(h.to_path_buf())
         }
-        Some(h) => newest(&h.parent()?.join("Versions")),
+        Some(h) => newest(&h.parent()?.join("Versions")).or_else(|| newest(local_versions?)),
         None => newest(local_versions?),
     }
 }

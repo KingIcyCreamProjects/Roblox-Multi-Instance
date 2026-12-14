@@ -1,15 +1,22 @@
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::{LazyLock, PoisonError, RwLock};
+use zeroize::Zeroizing;
 
 static COOKIE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)_(?:\||%7c)WARNING(?::|%3a)[^\s;"',]+"#).unwrap());
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(\.roblosecurity|\b(?:cookie|set-cookie|x-csrf-token|authorization))(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\r\n]+)"#,
+        r#"(?i)(\.roblosecurity|\b(?:cookie|set-cookie|x-csrf-token|authorization|securitytoken|password|currentpassword|newpassword))(\\?["']?\s*[:=]\s*)(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^\r\n]+)"#,
     )
     .unwrap()
 });
-static SECRETS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+static BEARER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)(\bBearer\s+)[^\s"',\\}]+"#).unwrap());
+static SECRETS: RwLock<Vec<Zeroizing<String>>> = RwLock::new(Vec::new());
+static EPHEMERAL_SECRETS: RwLock<Vec<Zeroizing<String>>> = RwLock::new(Vec::new());
+const MAX_SECRETS: usize = 64;
+const MAX_EPHEMERAL: usize = 32;
 /// The home folder holds the Windows user name; logs may be attached to bug reports.
 // ponytail: the plain and `{:?}`-escaped forms only (any case on Windows).
 static HOME: LazyLock<Option<Regex>> = LazyLock::new(|| {
@@ -28,37 +35,56 @@ fn home_re(h: &str) -> Regex {
 }
 
 const MASK: &str = "[REDACTED]";
+const HEADER_MASK: &str = "$1$2[REDACTED]";
+const BEARER_MASK: &str = "$1[REDACTED]";
 
-/// Add a runtime secret (e.g. the local API token) that must never reach a log line.
-pub fn register_secret(s: &str) {
+fn push_secret(store: &RwLock<Vec<Zeroizing<String>>>, cap: usize, s: &str) {
     if s.is_empty() {
         return;
     }
-    // the same token is registered on every read of the saved device keys: once is enough,
-    // or the list (walked for every log line) grows for the life of the app
-    let mut all = SECRETS.write().unwrap_or_else(PoisonError::into_inner);
-    if !all.iter().any(|x| x == s) {
-        all.push(s.to_owned());
+    let mut all = store.write().unwrap_or_else(PoisonError::into_inner);
+    if !all.iter().any(|x| x.as_str() == s) {
+        if all.len() >= cap {
+            all.remove(0);
+        }
+        all.push(Zeroizing::new(s.to_owned()));
     }
 }
 
+/// Add a long-lived runtime secret (e.g. local API token, friend password) that must never reach a log line.
+pub fn register_secret(s: &str) {
+    push_secret(&SECRETS, MAX_SECRETS, s);
+}
+
+/// Add a short-lived runtime secret (e.g. Quick Log In private key) in a separate bounded ring
+/// so ephemeral logins can never evict long-lived secrets.
+pub fn register_ephemeral_secret(s: &str) {
+    push_secret(&EPHEMERAL_SECRETS, MAX_EPHEMERAL, s);
+}
+
 pub fn redact(input: &str) -> String {
-    let mut out = HEADER
-        .replace_all(input, format!("$1$2{MASK}"))
-        .into_owned();
-    out = COOKIE.replace_all(&out, MASK).into_owned();
+    let mut cur: Cow<'_, str> = HEADER.replace_all(input, HEADER_MASK);
+    if let Cow::Owned(s) = BEARER.replace_all(&cur, BEARER_MASK) {
+        cur = Cow::Owned(s);
+    }
+    if let Cow::Owned(s) = COOKIE.replace_all(&cur, MASK) {
+        cur = Cow::Owned(s);
+    }
     // Runs in the panic hook: a poisoned lock must not abort before crash.log is written.
-    for s in SECRETS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-    {
-        out = out.replace(s.as_str(), MASK);
+    for store in [&SECRETS, &EPHEMERAL_SECRETS] {
+        let secrets = store.read().unwrap_or_else(PoisonError::into_inner);
+        for s in secrets.iter() {
+            if cur.contains(s.as_str()) {
+                cur = Cow::Owned(cur.replace(s.as_str(), MASK));
+            }
+        }
     }
     if let Some(h) = HOME.as_ref() {
-        out = h.replace_all(&out, "~$1").into_owned();
+        if let Cow::Owned(s) = h.replace_all(&cur, "~$1") {
+            cur = Cow::Owned(s);
+        }
     }
-    out
+    cur.into_owned()
 }
 
 pub fn plugin<R: tauri::Runtime>(logs: std::path::PathBuf) -> tauri::plugin::TauriPlugin<R> {
@@ -211,5 +237,26 @@ mod tests {
             redact("launched mainAlt into Doors"),
             "launched mainAlt into Doors"
         );
+    }
+
+    #[test]
+    fn masks_escaped_json_secrets_and_bearer() {
+        let escaped = r#"body="{\"cookie\":\"secret_ck\",\"password\":\"hunter2\",\"securityToken\":\"tok99\"}""#;
+        let out = redact(escaped);
+        assert!(!out.contains("secret_ck"), "{out}");
+        assert!(!out.contains("hunter2"), "{out}");
+        assert!(!out.contains("tok99"), "{out}");
+        let b = redact("Authorization: Bearer eyJhbGciOi.tok123");
+        assert!(!b.contains("eyJhbGciOi"), "{b}");
+        assert!(b.contains(MASK), "{b}");
+    }
+
+    #[test]
+    fn ephemeral_secrets_are_capped() {
+        for i in 0..90 {
+            register_ephemeral_secret(&format!("eph_secret_{i:03}_xyz"));
+        }
+        assert_eq!(redact("v eph_secret_089_xyz"), format!("v {MASK}"));
+        assert!(EPHEMERAL_SECRETS.read().unwrap().len() <= MAX_EPHEMERAL);
     }
 }

@@ -122,16 +122,21 @@ fn crash_line(msg: &str) -> String {
     ))
 }
 
-/// Append panics to `<data>/logs/crash.log`.
+/// Append panics to `<data>/logs/crash.log` (rotates to `crash.log.1` at 1 MiB).
 fn install_panic_hook(logs: std::path::PathBuf) {
+    const MAX_CRASH_LOG: u64 = 1 << 20;
     std::panic::set_hook(Box::new(move |info| {
         use std::io::Write;
         let line = crash_line(&info.to_string());
         eprint!("{line}");
+        let path = logs.join("crash.log");
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() >= MAX_CRASH_LOG) {
+            let _ = std::fs::rename(&path, logs.join("crash.log.1"));
+        }
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(logs.join("crash.log"))
+            .open(&path)
         {
             let _ = f.write_all(line.as_bytes());
         }
@@ -392,18 +397,7 @@ pub fn run() {
             shell::update_phase,
         ])
         .setup(move |app| {
-            // First, before anything can start Roblox (relaunch engine, automation, watcher):
-            // take the mutex / cookie lock if enabled.
-            {
-                let state = app.state::<AppState>();
-                let s = state.settings.lock().unwrap_or_else(|e| e.into_inner());
-                commands::sync_guards(&state, &s);
-            }
             vault::spawn_autolock(app.handle().clone());
-            watcher::init(app.handle());
-            watcher::reconcile(app.handle());
-            #[cfg(windows)]
-            watcher::spawn_retitle(app.handle().clone());
             let h = app.handle().clone();
             app.state::<AppState>()
                 .roblox
@@ -437,7 +431,6 @@ pub fn run() {
                 log::error!("{m}");
             }
             backend.set_host(app.handle().clone());
-            automation::relaunch::spawn(app.handle().clone());
             antiafk::spawn(app.handle().clone());
             homelab::spawn(app.handle().clone());
             let hub = automation.ctx.hub.clone();
@@ -468,47 +461,6 @@ pub fn run() {
                     }
                 });
             }
-            if automation.ctx.flag("/automation/enabled") {
-                let h = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    // Saved token first (keyring may prompt), then the servers.
-                    let h2 = h.clone();
-                    let warn = tauri::async_runtime::spawn_blocking(move || {
-                        commands::ensure_token(h2.state::<AppState>().inner())
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    if start_automation {
-                        // Same short retry as friend_sync: a port held for a moment by the
-                        // previous process (update restart) must not leave automation stopped.
-                        let mut r = automation.start().await;
-                        for _ in 1..3 {
-                            if r.is_ok() {
-                                break;
-                            }
-                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                            r = automation.start().await;
-                        }
-                        if let Err(e) = r {
-                            log::error!("automation start failed: {e}");
-                        }
-                        commands::state_changed(&h, &["autoStatus"]);
-                    }
-                    if let Some(key) = warn {
-                        // kept until the UI takes it (automation_notice_take), however late it loads
-                        commands::notice(&h, key);
-                    }
-                });
-            }
-            if friend.enabled() {
-                let h = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(e) = commands::friend_sync(&h).await {
-                        log::error!("friend server start failed: {e}");
-                    }
-                });
-            }
             let h = app.handle().clone();
             remote.set_hook(Arc::new(move || remote::on_change(&h)));
             remote.set_local(Arc::new(remote::handover::AppLocal(app.handle().clone())));
@@ -526,7 +478,66 @@ pub fn run() {
                     remote::viewer::push_accounts(&h).await;
                 }
             });
+            // Show the window & register tray before blocking holder/process-scan startup work.
             shell::init(app.handle());
+            // Take mutex / cookie lock off the main thread, then start everything that can launch Roblox.
+            let h = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let h_bg = h.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    let state = h_bg.state::<AppState>();
+                    let s = state
+                        .settings
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    commands::sync_guards(&state, &s);
+                    watcher::init(&h_bg);
+                    watcher::reconcile(&h_bg);
+                })
+                .await;
+                #[cfg(windows)]
+                watcher::spawn_retitle(h.clone());
+                automation::relaunch::spawn(h.clone());
+                shell::signal_guards_ready();
+                if automation.ctx.flag("/automation/enabled") {
+                    let h_auto = h.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let h2 = h_auto.clone();
+                        let warn = tauri::async_runtime::spawn_blocking(move || {
+                            commands::ensure_token(h2.state::<AppState>().inner())
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        if start_automation {
+                            let mut r = automation.start().await;
+                            for _ in 1..3 {
+                                if r.is_ok() {
+                                    break;
+                                }
+                                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                r = automation.start().await;
+                            }
+                            if let Err(e) = r {
+                                log::error!("automation start failed: {e}");
+                            }
+                            commands::state_changed(&h_auto, &["autoStatus"]);
+                        }
+                        if let Some(key) = warn {
+                            commands::notice(&h_auto, key);
+                        }
+                    });
+                }
+                if friend.enabled() {
+                    let h_fr = h.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(e) = commands::friend_sync(&h_fr).await {
+                            log::error!("friend server start failed: {e}");
+                        }
+                    });
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())

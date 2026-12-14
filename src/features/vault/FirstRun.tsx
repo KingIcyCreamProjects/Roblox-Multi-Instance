@@ -77,7 +77,7 @@ export function FirstRun() {
           <p className="-mt-1.5 mb-1.5 text-12 text-text-3">{t("vault.first.body")}</p>
         </GateHead>
 
-        <fieldset className="flex flex-col gap-1.5">
+        <fieldset disabled={pending} className="flex flex-col gap-1.5">
           <legend className="sr-only">{t("vault.first.mode")}</legend>
           {options.map((o) => (
             <label
@@ -97,6 +97,11 @@ export function FirstRun() {
                 checked={mode === o.mode}
                 onChange={() => {
                   setMode(o.mode);
+                  if (o.mode === "os") {
+                    setPw("");
+                    setConfirm("");
+                    setTouched(false);
+                  }
                   setServerErr(null); // an error from the other mode no longer applies
                 }}
                 className="size-4 accent-[var(--accent)] focus-visible:shadow-none"
@@ -115,6 +120,7 @@ export function FirstRun() {
               showLabel
               label={t("vault.password")}
               autoComplete="new-password"
+              disabled={pending}
               value={pw}
               onChange={(e) => setPw(e.target.value)}
               error={shortErr}
@@ -125,6 +131,7 @@ export function FirstRun() {
               showLabel
               label={t("vault.confirm")}
               autoComplete="new-password"
+              disabled={pending}
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
               error={matchErr ?? serverErr}

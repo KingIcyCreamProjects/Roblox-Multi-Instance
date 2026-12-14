@@ -3,8 +3,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
 import { useEffect, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/Button";
+import { emptySel } from "@/features/accounts/model";
 import { useAccountEvents } from "@/features/accounts/useAccounts";
 import { useSecretToast } from "@/features/automation/useSecretToast";
+import { useDraft } from "@/features/settings/draft";
 import { useUpdateLog } from "@/features/updates/UpdateLog";
 import { UpdateGate, useUpdatePhase } from "@/features/updates/UpdateGate";
 import { useLaunchEvents } from "@/features/playbar/usePlay";
@@ -12,7 +14,15 @@ import { FirstRun } from "@/features/vault/FirstRun";
 import { Unlock } from "@/features/vault/Unlock";
 import { useLock, useVaultStatus } from "@/features/vault/useVault";
 import { heldToast, useToasts } from "@/components/Toasts";
-import { ACTIVITY_EVENT, call, inTauri, onEvent, TRAY_HINT, VAULT_LOCKED_EVENT } from "@/lib/ipc";
+import {
+  ACTIVITY_EVENT,
+  call,
+  inTauri,
+  onEvent,
+  TRAY_HINT,
+  VAULT_LOCKED_EVENT,
+  type VaultStatus,
+} from "@/lib/ipc";
 import { logError } from "@/lib/report";
 import { t } from "@/lib/i18n";
 import { Shell, useApplyAppearance } from "./Shell";
@@ -70,34 +80,52 @@ export function App() {
     );
     // the banner queue too: lock-time failures must not greet the user after unlock
     if (!unlocked && wasUnlocked.current) {
-      // modals too: dropped cookie text must not sit in the store or reopen after unlock
+      // modals, drafts, and selection too: dropped cookie text / unsaved edits must not linger while locked
       useUi.setState((u) => ({
         lastError: null,
         moreErrors: [],
+        sel: emptySel,
+        selGroup: null,
+        focusReq: null,
+        settingsJump: null,
         add: { ...u.add, open: false, prefill: "", prefillFor: null },
         importOpen: false,
         toolsOpen: false,
+        paletteOpen: false,
       }));
+      useDraft.getState().clear();
       useUpdateLog.setState({ open: false, pick: null });
     }
     wasUnlocked.current = unlocked;
   }, [v, unlocked]);
 
-  // Passwordless auto-unlock is allowed only for the vault state seen at app startup.
+  // Passwordless auto-unlock is allowed only for the vault state seen at app startup (never on damaged vault).
   const autoLeft = useRef<boolean | null>(null);
   if (v && autoLeft.current === null) {
-    autoLeft.current = v.exists && !v.unlocked && (v.mode === "os" || v.rememberActive);
+    autoLeft.current =
+      v.exists && !v.unlocked && !v.damaged && (v.mode === "os" || v.rememberActive);
   }
 
-  // Locked: drop account data from the cache (any lock path: event, command, shortcut), and
-  // what Rust hides while locked (Run here / Run on: paired computers and where accounts run).
+  // Locked: drop account data, tokens, console/watcher/friend/remote PII from the cache (any lock path).
   useEffect(() => {
     if (unlocked) return;
     qc.removeQueries({
       predicate: (q) =>
-        ["accounts", "avatar_full", "tool", "pin", "outfits", "elsewhere", "targets"].includes(
-          String(q.queryKey[0]),
-        ),
+        [
+          "accounts",
+          "avatar_full",
+          "tool",
+          "pin",
+          "outfits",
+          "elsewhere",
+          "targets",
+          "autoToken",
+          "snap",
+          "watcherStatus",
+          "friendLink",
+          "remoteStatus",
+          "remotePeers",
+        ].includes(String(q.queryKey[0])),
     });
   }, [qc, unlocked]);
 
@@ -113,7 +141,8 @@ export function App() {
         .then((f) => {
           if (dead) return f();
           off = f;
-          refetch(); // a lock that fired before the listener attached
+          // Only catch up if the vault was already unlocked before the listener attached
+          if (qc.getQueryData<VaultStatus>(["vault"])?.unlocked) refetch();
         })
         .catch((e) => logError(`vault://locked listener failed: ${String(e)}`));
     return () => {
@@ -193,8 +222,8 @@ export function App() {
   } else {
     body = <Shell />;
   }
-  const { data: s } = useSettings();
-  const reduced = MOTION[s?.ui.reducedMotion as keyof typeof MOTION] ?? "user";
+  const { data: reducedSetting } = useSettings((s) => s.ui.reducedMotion);
+  const reduced = MOTION[reducedSetting as keyof typeof MOTION] ?? "user";
   return (
     <MotionConfig reducedMotion={reduced}>
       <Tooltip.Provider delayDuration={400}>{body}</Tooltip.Provider>

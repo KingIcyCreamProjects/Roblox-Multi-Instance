@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast, useToasts } from "@/components/Toasts";
+import { useDraft } from "@/features/settings/draft";
 import { useUi } from "./store";
 import { call, VAULT_LOCKED_EVENT } from "@/lib/ipc";
 import { mockCall, mockVault, resetVaultMock } from "@/lib/mock";
@@ -94,6 +95,12 @@ test("lock clears pasted cookie text, toasts and cached account data", async () 
   expect(await screen.findByText(t("empty.signIn"))).toBeInTheDocument();
   act(() => {
     useUi.getState().openAdd("cookies", "_|WARNING:-DO-NOT-SHARE-THIS.--|_secret");
+    useUi.getState().setSel({ ids: ["acc-1"], anchor: "acc-1", cursor: "acc-1" });
+    useDraft.getState().edit("automation.port", 40000, 7810);
+    qc.setQueryData(["autoToken"], "secret-token");
+    qc.setQueryData(["snap"], { accounts: ["acc-1"] });
+    qc.setQueryData(["watcherStatus"], { running: true });
+    qc.setQueryData(["friendLink"], "https://example.ts.net/");
     toast("shown at lock time");
   });
   expect(qc.getQueryData(["accounts"])).toBeDefined();
@@ -101,8 +108,14 @@ test("lock clears pasted cookie text, toasts and cached account data", async () 
   window.dispatchEvent(new Event(VAULT_LOCKED_EVENT));
   expect(await screen.findByLabelText(t("vault.password"))).toBeInTheDocument();
   expect(useUi.getState().add).toMatchObject({ open: false, prefill: "", prefillFor: null });
+  expect(useUi.getState().sel.ids).toEqual([]);
+  expect(useDraft.getState().edits).toEqual({});
   expect(useToasts.getState().items).toEqual([]);
   expect(qc.getQueryData(["accounts"])).toBeUndefined();
+  expect(qc.getQueryData(["autoToken"])).toBeUndefined();
+  expect(qc.getQueryData(["snap"])).toBeUndefined();
+  expect(qc.getQueryData(["watcherStatus"])).toBeUndefined();
+  expect(qc.getQueryData(["friendLink"])).toBeUndefined();
 });
 
 test("a command failing with the locked error swaps the gate to Unlock", async () => {
@@ -187,4 +200,19 @@ test("activity sends vault_touch only once 30 s have passed since the last one",
   } finally {
     now.mockRestore();
   }
+});
+
+test("damaged remembered vault never auto-unlocks on startup", async () => {
+  await mockCall("vault_create", { mode: "password", password: PW });
+  await mockCall("vault_lock");
+  await mockCall("vault_unlock", { password: PW, remember: true });
+  await mockCall("vault_lock");
+  delete mockVault.lastArgs.vault_unlock;
+  mockVault.setDamaged(true);
+  setup();
+  expect(
+    await screen.findByRole("heading", { name: t("vault.damaged.title") }),
+  ).toBeInTheDocument();
+  await new Promise((r) => setTimeout(r, 30));
+  expect("vault_unlock" in mockVault.lastArgs).toBe(false);
 });

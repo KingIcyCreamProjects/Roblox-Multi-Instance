@@ -82,7 +82,7 @@ const KEYS: &[(&str, u16, u16)] = &[
     ("ArrowLeft", 0xE04B, 0x7B),
     ("ArrowDown", 0xE050, 0x7D),
     ("ArrowUp", 0xE048, 0x7E),
-    ("NumLock", 0x45, 0x47),
+    ("NumLock", 0xE045, 0x47),
     ("NumpadDivide", 0xE035, 0x4B),
     ("NumpadMultiply", 0x37, 0x43),
     ("NumpadSubtract", 0x4A, 0x4E),

@@ -5,10 +5,10 @@ import type { CSSProperties, MouseEvent } from "react";
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
 import { Avatar } from "@/features/accounts/AccountRow";
-import { AccountsScreen } from "@/features/accounts/AccountsScreen";
 import { useBloom } from "@/features/accounts/Inspector";
 import { ago, label, select } from "@/features/accounts/model";
 import { useAccounts } from "@/features/accounts/useAccounts";
+import { EmptyState } from "./EmptyState";
 import {
   ErrorLine,
   FAV_KEY,
@@ -42,10 +42,26 @@ function useLaunchBlock() {
 
 /** Home: the last played (or first favourite) game owns the frame; recents and online accounts below. */
 export function Home() {
-  const { data: list, isPending } = useAccounts();
+  const { data: list, isPending, refetch } = useAccounts();
   if (isPending) return <HeroSkeleton />;
-  // No accounts yet (or the list failed): the accounts screen owns the empty and error states.
-  if (!list?.accounts.length) return <AccountsScreen />;
+  if (!list)
+    return (
+      <div className="flex h-full flex-col px-7 pt-2">
+        <div role="alert" className="flex flex-col items-start gap-3 px-6 pt-10">
+          <p className="text-14 text-text-1">{t("accounts.loadErr")}</p>
+          <Button variant="primary" onClick={() => void refetch()}>
+            {t("error.retry")}
+          </Button>
+        </div>
+      </div>
+    );
+  if (!list.accounts.length)
+    return (
+      <EmptyState
+        onSignIn={() => useUi.getState().openAdd("signin")}
+        onImport={() => useUi.setState({ importOpen: true })}
+      />
+    );
   return <Loaded list={list} />;
 }
 
@@ -81,7 +97,7 @@ function Loaded({ list }: { list: AccountsList }) {
       : null;
 
   let top;
-  if (recents.isPending || favs.isPending) top = <HeroSkeleton />;
+  if (recents.isPending || (!r0 && favs.isPending)) top = <HeroSkeleton />;
   else if (!hero && (recents.isError || favs.isError))
     top = (
       <div className="px-8">

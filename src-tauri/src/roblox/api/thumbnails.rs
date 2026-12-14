@@ -1,7 +1,10 @@
 use crate::roblox::{Result, RobloxClient};
+use futures_util::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+const CHUNK_CONCURRENCY: usize = 4;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -28,23 +31,39 @@ struct R {
 
 /// Image URLs only; disk caching is elsewhere. Roblox caps a batch at 100 ids.
 pub async fn headshots(c: &RobloxClient, ids: &[u64], size: &str) -> Result<Vec<Thumb>> {
+    let chunks = joined(ids);
     let mut out = Vec::with_capacity(ids.len());
-    for chunk in ids.chunks(100) {
-        let q = chunk
-            .iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        let r: R = c
-            .get_json(
-                "thumbnails",
-                &format!(
-                    "/v1/users/avatar-headshot?userIds={q}&size={size}&format=Png&isCircular=false"
-                ),
-                None,
-            )
-            .await?;
-        out.extend(r.data);
+    if chunks.len() <= 1 {
+        if let Some(q) = chunks.into_iter().next() {
+            let r: R = c
+                .get_json(
+                    "thumbnails",
+                    &format!(
+                        "/v1/users/avatar-headshot?userIds={q}&size={size}&format=Png&isCircular=false"
+                    ),
+                    None,
+                )
+                .await?;
+            out.extend(r.data);
+        }
+        return Ok(out);
+    }
+    let mut s = stream::iter(chunks)
+        .map(|q| async move {
+            let r: R = c
+                .get_json(
+                    "thumbnails",
+                    &format!(
+                        "/v1/users/avatar-headshot?userIds={q}&size={size}&format=Png&isCircular=false"
+                    ),
+                    None,
+                )
+                .await?;
+            Ok::<_, crate::roblox::RobloxError>(r.data)
+        })
+        .buffered(CHUNK_CONCURRENCY);
+    while let Some(res) = s.next().await {
+        out.extend(res?);
     }
     Ok(out)
 }
@@ -81,30 +100,52 @@ pub async fn headshots_by_token(
     tokens: &[String],
     size: &str,
 ) -> Result<HashMap<String, String>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct B {
+        request_id: String,
+        state: String,
+        #[serde(default, deserialize_with = "cdn_only")]
+        image_url: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct BR {
+        data: Vec<B>,
+    }
+    let bodies: Vec<Value> = tokens
+        .chunks(100)
+        .map(|chunk| {
+            Value::Array(
+                chunk
+                    .iter()
+                    .map(|t| json!({"requestId": t, "token": t, "type": "AvatarHeadShot", "size": size, "format": "Png", "isCircular": false}))
+                    .collect(),
+            )
+        })
+        .collect();
     let mut out = HashMap::new();
-    for chunk in tokens.chunks(100) {
-        let body: Vec<Value> = chunk
-            .iter()
-            .map(|t| json!({"requestId": t, "token": t, "type": "AvatarHeadShot", "size": size, "format": "Png", "isCircular": false}))
-            .collect();
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct B {
-            request_id: String,
-            state: String,
-            #[serde(default, deserialize_with = "cdn_only")]
-            image_url: Option<String>,
+    let fetch = |body: Value| async move {
+        let r: BR = c.post_json("thumbnails", "/v1/batch", &body, None).await?;
+        Ok::<_, crate::roblox::RobloxError>(r.data)
+    };
+    if bodies.len() <= 1 {
+        if let Some(body) = bodies.into_iter().next() {
+            out.extend(
+                fetch(body)
+                    .await?
+                    .into_iter()
+                    .filter(|b| b.state == "Completed")
+                    .filter_map(|b| Some((b.request_id, b.image_url?))),
+            );
         }
-        #[derive(Deserialize)]
-        struct BR {
-            data: Vec<B>,
-        }
-        let r: BR = c
-            .post_json("thumbnails", "/v1/batch", &Value::Array(body), None)
-            .await?;
+        return Ok(out);
+    }
+    let mut s = stream::iter(bodies)
+        .map(fetch)
+        .buffer_unordered(CHUNK_CONCURRENCY);
+    while let Some(res) = s.next().await {
         out.extend(
-            r.data
-                .into_iter()
+            res?.into_iter()
                 .filter(|b| b.state == "Completed")
                 .filter_map(|b| Some((b.request_id, b.image_url?))),
         );
@@ -114,18 +155,39 @@ pub async fn headshots_by_token(
 
 /// Square icons per universe (Completed only).
 pub async fn game_icons(c: &RobloxClient, ids: &[u64]) -> Result<HashMap<u64, String>> {
+    let chunks = joined(ids);
     let mut out = HashMap::new();
-    for q in joined(ids) {
-        let r: R = c
-            .get_json(
-                "thumbnails",
-                &format!(
-                    "/v1/games/icons?universeIds={q}&size=150x150&format=Png&isCircular=false"
-                ),
-                None,
-            )
-            .await?;
-        out.extend(completed(r.data).map(|t| (t.0, t.1)));
+    if chunks.len() <= 1 {
+        if let Some(q) = chunks.into_iter().next() {
+            let r: R = c
+                .get_json(
+                    "thumbnails",
+                    &format!(
+                        "/v1/games/icons?universeIds={q}&size=150x150&format=Png&isCircular=false"
+                    ),
+                    None,
+                )
+                .await?;
+            out.extend(completed(r.data));
+        }
+        return Ok(out);
+    }
+    let mut s = stream::iter(chunks)
+        .map(|q| async move {
+            let r: R = c
+                .get_json(
+                    "thumbnails",
+                    &format!(
+                        "/v1/games/icons?universeIds={q}&size=150x150&format=Png&isCircular=false"
+                    ),
+                    None,
+                )
+                .await?;
+            Ok::<_, crate::roblox::RobloxError>(r.data)
+        })
+        .buffer_unordered(CHUNK_CONCURRENCY);
+    while let Some(res) = s.next().await {
+        out.extend(completed(res?));
     }
     Ok(out)
 }
@@ -136,23 +198,46 @@ pub async fn game_thumbs(c: &RobloxClient, ids: &[u64]) -> Result<HashMap<u64, S
     #[serde(rename_all = "camelCase")]
     struct U {
         universe_id: u64,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "super::null_default")]
         thumbnails: Vec<Thumb>,
     }
     #[derive(Deserialize)]
     struct UR {
         data: Vec<U>,
     }
+    let chunks = joined(ids);
     let mut out = HashMap::new();
-    for q in joined(ids) {
-        let r: UR = c
-            .get_json(
-                "thumbnails",
-                &format!("/v1/games/multiget/thumbnails?universeIds={q}&countPerUniverse=1&defaults=true&size=768x432&format=Png&isCircular=false"),
-                None,
-            )
-            .await?;
-        for u in r.data {
+    if chunks.len() <= 1 {
+        if let Some(q) = chunks.into_iter().next() {
+            let r: UR = c
+                .get_json(
+                    "thumbnails",
+                    &format!("/v1/games/multiget/thumbnails?universeIds={q}&countPerUniverse=1&defaults=true&size=768x432&format=Png&isCircular=false"),
+                    None,
+                )
+                .await?;
+            for u in r.data {
+                if let Some((_, url)) = completed(u.thumbnails).next() {
+                    out.insert(u.universe_id, url);
+                }
+            }
+        }
+        return Ok(out);
+    }
+    let mut s = stream::iter(chunks)
+        .map(|q| async move {
+            let r: UR = c
+                .get_json(
+                    "thumbnails",
+                    &format!("/v1/games/multiget/thumbnails?universeIds={q}&countPerUniverse=1&defaults=true&size=768x432&format=Png&isCircular=false"),
+                    None,
+                )
+                .await?;
+            Ok::<_, crate::roblox::RobloxError>(r.data)
+        })
+        .buffer_unordered(CHUNK_CONCURRENCY);
+    while let Some(res) = s.next().await {
+        for u in res? {
             if let Some((_, url)) = completed(u.thumbnails).next() {
                 out.insert(u.universe_id, url);
             }
@@ -163,18 +248,39 @@ pub async fn game_thumbs(c: &RobloxClient, ids: &[u64]) -> Result<HashMap<u64, S
 
 /// Outfit images, batches of 100.
 pub async fn outfits(c: &RobloxClient, ids: &[u64]) -> Result<Vec<Thumb>> {
+    let chunks = joined(ids);
     let mut out = Vec::with_capacity(ids.len());
-    for q in joined(ids) {
-        let r: R = c
-            .get_json(
-                "thumbnails",
-                &format!(
-                    "/v1/users/outfits?userOutfitIds={q}&size=150x150&format=Png&isCircular=false"
-                ),
-                None,
-            )
-            .await?;
-        out.extend(r.data);
+    if chunks.len() <= 1 {
+        if let Some(q) = chunks.into_iter().next() {
+            let r: R = c
+                .get_json(
+                    "thumbnails",
+                    &format!(
+                        "/v1/users/outfits?userOutfitIds={q}&size=150x150&format=Png&isCircular=false"
+                    ),
+                    None,
+                )
+                .await?;
+            out.extend(r.data);
+        }
+        return Ok(out);
+    }
+    let mut s = stream::iter(chunks)
+        .map(|q| async move {
+            let r: R = c
+                .get_json(
+                    "thumbnails",
+                    &format!(
+                        "/v1/users/outfits?userOutfitIds={q}&size=150x150&format=Png&isCircular=false"
+                    ),
+                    None,
+                )
+                .await?;
+            Ok::<_, crate::roblox::RobloxError>(r.data)
+        })
+        .buffered(CHUNK_CONCURRENCY);
+    while let Some(res) = s.next().await {
+        out.extend(res?);
     }
     Ok(out)
 }

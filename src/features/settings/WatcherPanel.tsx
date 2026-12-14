@@ -14,7 +14,7 @@ export function WatcherPanel() {
   const { data } = useQuery({
     queryKey: ["watcherStatus"],
     queryFn: () => call("watcher_status"),
-    refetchInterval: Math.max(2, scan) * 1000,
+    refetchInterval: s?.watcher.enabled ? Math.max(2, scan) * 1000 : false,
   });
   return (
     <div className="pb-3.5">

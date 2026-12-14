@@ -298,13 +298,25 @@ fn clean(s: &str, max: usize) -> String {
     s.trim().chars().take(max).collect()
 }
 
+/// Multi-line text from the old file: keeps `\n`/`\t`, strips other control and invisible chars.
+fn clean_text(s: &str, max: usize) -> String {
+    s.chars()
+        .filter(|c| (!c.is_control() || matches!(c, '\n' | '\t')) && !crate::remote::invisible(*c))
+        .take(max)
+        .collect()
+}
+
 fn map_account(v: &Value) -> Option<ImportedAccount> {
     let username = Some(clean(&s(v, "Username")?, 40)).filter(|u| !u.is_empty())?;
     let mut a = ImportedAccount {
         user_id: s(v, "UserID").and_then(|x| x.parse().ok()),
         username,
-        alias: s(v, "Alias").map(|x| clean(&x, 50)),
-        note: s(v, "Description").map(|x| x.chars().take(5000).collect()),
+        alias: s(v, "Alias")
+            .map(|x| clean(&x, 50))
+            .filter(|x| !x.is_empty()),
+        note: s(v, "Description")
+            .map(|x| clean_text(&x, 5000))
+            .filter(|x| !x.trim().is_empty()),
         group: s(v, "Group")
             .map(|g| clean(&g, 64))
             .filter(|g| !g.is_empty() && g != "Default")
@@ -313,7 +325,7 @@ fn map_account(v: &Value) -> Option<ImportedAccount> {
         cookie: secret(v, "SecurityToken")
             .and_then(|c| crate::accounts::normalize_cookie(&c))
             .map(Zeroizing::new),
-        password: secret(v, "Password"),
+        password: secret(v, "Password").filter(|p| p.len() <= 1024),
         last_launched_at: s(v, "LastUse").and_then(|d| parse_date(&d)),
         tracker_id: s(v, "BrowserTrackerID"),
         ..Default::default()
@@ -323,10 +335,18 @@ fn map_account(v: &Value) -> Option<ImportedAccount> {
         .and_then(Value::as_object)
         .map(|o| {
             o.iter()
-                .filter_map(|(k, v)| match v {
-                    Value::String(x) => Some((k.clone(), x.clone())),
-                    Value::Number(n) => Some((k.clone(), n.to_string())),
-                    _ => None,
+                .filter_map(|(k, v)| {
+                    let ck = clean(k, 128);
+                    if ck.is_empty() {
+                        return None;
+                    }
+                    match v {
+                        Value::String(x) => {
+                            Some((ck, clean_text(x, crate::accounts::EXTRA_MAX_BYTES)))
+                        }
+                        Value::Number(n) => Some((ck, n.to_string())),
+                        _ => None,
+                    }
                 })
                 .collect()
         })
@@ -441,10 +461,12 @@ pub fn parse_ini(text: &str) -> LegacyPrefs {
         let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
         if k.contains("delay") {
             if let Ok(n) = v.parse::<f64>() {
-                // "inf" and "NaN" parse too: never a delay
+                // "inf" and "NaN" parse too: never a delay; also guard `n * 1000.0` overflow
                 if n.is_finite() && n >= 0.0 && p.launch_delay_ms.is_none() {
                     let ms = if k.contains("ms") { n } else { n * 1000.0 };
-                    p.launch_delay_ms = Some(ms.round() as u64);
+                    if ms.is_finite() {
+                        p.launch_delay_ms = Some(ms.clamp(0.0, 600_000.0).round() as u64);
+                    }
                 }
             }
         } else if k.contains("fps") && k.contains("unlock") {
@@ -469,15 +491,17 @@ pub struct LegacyGame {
     pub image_url: Option<String>,
 }
 
-pub fn parse_games_json(text: &str) -> Vec<LegacyGame> {
+pub fn parse_games_json_checked(text: &str) -> Result<Vec<LegacyGame>, ImportError> {
     if text.len() as u64 > MAX_FILE {
-        return vec![];
+        return Err(ImportError::TooLarge);
     }
-    let Ok(Value::Array(items)) = serde_json::from_str(text.trim_start_matches('\u{feff}')) else {
-        return vec![];
+    let Value::Array(items) = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|_| ImportError::Unrecognised)?
+    else {
+        return Err(ImportError::Unrecognised);
     };
     let pick = |v: &Value, keys: &[&str]| keys.iter().find_map(|k| s(v, k));
-    items
+    Ok(items
         .iter()
         .filter_map(|v| {
             Some(LegacyGame {
@@ -486,7 +510,11 @@ pub fn parse_games_json(text: &str) -> Vec<LegacyGame> {
                 image_url: pick(v, &["ImageUrl", "imageUrl", "Thumbnail", "thumbnail"]),
             })
         })
-        .collect()
+        .collect())
+}
+
+pub fn parse_games_json(text: &str) -> Vec<LegacyGame> {
+    parse_games_json_checked(text).unwrap_or_default()
 }
 
 pub mod cmds;

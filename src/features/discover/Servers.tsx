@@ -16,6 +16,8 @@ import {
   X,
 } from "lucide-react";
 import {
+  memo,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -31,6 +33,7 @@ import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { placeIdOf, saveLaunchSet, usePlayBar } from "@/features/playbar/store";
 import {
+  attachBatch,
   clearPlaceholder,
   launchBlocked,
   launchBusy,
@@ -123,8 +126,10 @@ export function Servers() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [list.rows, list.version, f, minS, maxS, regions, sort],
   );
-  const indexOf = useMemo(() => new Map(view.map((r, i) => [r.jobId, i])), [view]);
-  const active = activeId === null ? -1 : (indexOf.get(activeId) ?? -1);
+  const active = useMemo(
+    () => (activeId === null ? -1 : view.findIndex((r) => r.jobId === activeId)),
+    [view, activeId],
+  );
 
   const rowH = (ROW_H * (useSettings().data?.ui.scale ?? 100)) / 100;
   const v = useVirtualizer({
@@ -176,10 +181,16 @@ export function Servers() {
   }, [geo]);
 
   // "View servers" from Games: refresh for the new place (now, or when this tab mounts).
+  // If Private was left picked while no account can sign, fall back to Public so refresh works.
   useEffect(() => {
     if (!refreshPending) return;
     useDiscover.setState({ refreshPending: false });
-    refresh();
+    if (kind === "private" && !account) {
+      setKind("public");
+      refresh("public");
+    } else {
+      refresh();
+    }
     // refresh reads the latest place on this render
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshPending]);
@@ -188,8 +199,8 @@ export function Servers() {
   useEffect(() => {
     if (!find.found) return;
     setActiveId(find.found);
-    const i = indexOf.get(find.found);
-    if (i !== undefined) v.scrollToIndex(i, { align: "center" });
+    const i = view.findIndex((r) => r.jobId === find.found);
+    if (i >= 0) v.scrollToIndex(i, { align: "center" });
     // only when a new match arrives
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [find.found]);
@@ -197,13 +208,18 @@ export function Servers() {
   const row = active >= 0 ? view[active] : undefined;
 
   /** Place first (it resets server and mode), then the server. */
-  const toBar = (jobId: string, at: number | null = rowsPlace) => {
-    const bar = usePlayBar.getState();
-    if (at !== null) bar.setDestination(String(at));
-    bar.setServer(jobId);
-    bar.setMode("specific");
-    toast(t("servers.serverSet"));
-  };
+  const toBar = useCallback(
+    (jobId: string, at: number | null = rowsPlace) => {
+      const bar = usePlayBar.getState();
+      if (at !== null) bar.setDestination(String(at));
+      bar.setServer(jobId);
+      bar.setMode("specific");
+      toast(t("servers.serverSet"));
+    },
+    [rowsPlace],
+  );
+  const onPickRow = useCallback((jobId: string) => setActiveId(jobId), []);
+  const onOpenRow = useCallback((jobId: string) => toBar(jobId), [toBar]);
   const join = (r: ServerRow) => {
     // before the bar changes: a refused launch must not leave the server in it
     const why = launchBlocked(qc) ?? (launchBusy() ? t("launch.busy") : null);
@@ -212,22 +228,22 @@ export function Servers() {
     play(selIds, { here: true });
   };
   /** Reserves the server per account (sub-places need it), then the batch joins it.
-   * Its batch shows on the Play button once its events arrive. */
+   * Promotes the reserve placeholder straight to the returned batchId (no idle gap). */
   const reserveJoin = (r: ServerRow) => {
     if (rowsPlace === null || !selIds.length) return;
     const why = launchBlocked(qc);
     if (why) return void toast(why);
     if (launchBusy()) return void toast(t("launch.busy"));
-    saveLaunchSet(selIds); // Home's hero Play reads it
     // Busy while the reservations run (Rust returns only after one gamejoin per account), so
-    // Play and Join can't start a second batch. The real batch shows once its events arrive.
+    // Play and Join can't start a second batch.
     useLaunch.setState({
       batch: { id: null, ids: selIds, done: null, reserve: true },
       focus: false,
     });
     call("servers_reserve_join", { placeId: rowsPlace, jobId: r.jobId, accountIds: selIds }).then(
-      () => {
-        clearPlaceholder(selIds);
+      ({ batchId }) => {
+        saveLaunchSet(selIds); // Home's hero Play reads it
+        attachBatch(selIds, batchId);
         toast(t("servers.reserveStarted"));
       },
       (e) => {
@@ -259,6 +275,29 @@ export function Servers() {
   };
   // A region filter hides rows whose region isn't loaded: then look up the next unloaded
   // rows that pass the other filters (50: Rust MAX_REGION_JOBS), not just the shown ones.
+  const unloadedFilterMatch = useMemo(() => {
+    if (!f.region.trim()) return false;
+    const min = num(minS);
+    const max = num(maxS);
+    for (const r of list.rows) {
+      if (r.jobId in regions) continue;
+      if (f.hideFull && r.playing >= r.maxPlayers) continue;
+      if (f.hideEmpty && r.playing === 0) continue;
+      if (min !== null && r.playing < min) continue;
+      if (max !== null && r.playing > max) continue;
+      return true;
+    }
+    return false;
+    // list.rows is appended in place; version marks growth
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list.rows, list.version, f.region, f.hideFull, f.hideEmpty, minS, maxS, regions]);
+  const virtualItems = v.getVirtualItems();
+  const hasUnloadedVisible = f.region.trim()
+    ? unloadedFilterMatch
+    : virtualItems.some((i) => {
+        const j = view[i.index]?.jobId;
+        return !!j && !(j in regions);
+      });
   const visibleIds = () =>
     f.region.trim()
       ? filterRows(list.rows, { ...f, region: "", min: num(minS), max: num(maxS) }, regions)
@@ -351,7 +390,7 @@ export function Servers() {
         {find.running
           ? t(slowed ? "servers.find.slowed" : "servers.find.scanned", { n: find.scanned })
           : find.found
-            ? indexOf.has(find.found)
+            ? view.some((r) => r.jobId === find.found)
               ? t("servers.find.found", { n: find.scanned })
               : find.placeId === rowsPlace && list.has(find.found)
                 ? t("servers.find.foundHidden", { job: find.found.slice(0, 8) })
@@ -569,7 +608,7 @@ export function Servers() {
               <Button
                 sm
                 variant="ghost"
-                disabled={!account || !geoOn || !visibleIds().length || regionsBusy}
+                disabled={!account || !geoOn || !hasUnloadedVisible || regionsBusy}
                 onClick={() => void loadRegions(visibleIds())}
               >
                 <MapPin size={14} strokeWidth={1.75} />
@@ -676,7 +715,7 @@ export function Servers() {
                   </div>
                 ) : (
                   <div style={{ height: v.getTotalSize() }} className="relative">
-                    {v.getVirtualItems().map((vi) => {
+                    {virtualItems.map((vi) => {
                       const r = view[vi.index];
                       return (
                         <Row
@@ -688,8 +727,8 @@ export function Servers() {
                           region={regions[r.jobId]}
                           active={vi.index === active}
                           found={r.jobId === find.found}
-                          onPick={() => setActiveId(r.jobId)}
-                          onOpen={() => toBar(r.jobId)}
+                          onPick={onPickRow}
+                          onOpen={onOpenRow}
                         />
                       );
                     })}
@@ -793,7 +832,7 @@ function Empty({
   );
 }
 
-function Row({
+const Row = memo(function Row({
   id,
   r,
   index,
@@ -811,8 +850,8 @@ function Row({
   region: Regions[string];
   active: boolean;
   found: boolean;
-  onPick: () => void;
-  onOpen: () => void;
+  onPick: (jobId: string) => void;
+  onOpen: (jobId: string) => void;
 }) {
   const pct = r.maxPlayers ? Math.min(1, r.playing / r.maxPlayers) : 0;
   return (
@@ -821,9 +860,9 @@ function Row({
       role="row"
       aria-rowindex={index + 2}
       aria-selected={active}
-      onPointerDown={onPick}
-      onContextMenu={onPick}
-      onDoubleClick={onOpen}
+      onPointerDown={() => onPick(r.jobId)}
+      onContextMenu={() => onPick(r.jobId)}
+      onDoubleClick={() => onOpen(r.jobId)}
       className={clsx(
         COLS,
         "absolute inset-x-0 text-13 text-text-1 tnum",
@@ -872,4 +911,4 @@ function Row({
       </div>
     </div>
   );
-}
+});

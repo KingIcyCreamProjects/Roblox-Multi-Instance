@@ -27,9 +27,12 @@ let lastRateToast = 0;
  * mid-save would revert the optimistic list); one refetch follows the last save. */
 let inflight = 0;
 let missed = false;
-const refetch = (qc: QueryClient) => {
-  if (inflight) missed = true;
-  else void qc.invalidateQueries({ queryKey: KEY });
+const refetch = (qc: QueryClient): Promise<void> => {
+  if (inflight) {
+    missed = true;
+    return Promise.resolve();
+  }
+  return qc.invalidateQueries({ queryKey: KEY });
 };
 export async function saving<T>(qc: QueryClient, p: Promise<T>): Promise<T> {
   inflight++;
@@ -51,9 +54,10 @@ export function movedOrder<A extends { id: string; group: string; order: number 
 ): A[] {
   if (group === undefined) return list;
   let next = Math.max(-1, ...list.filter((a) => a.group === group).map((a) => a.order)) + 1;
+  const byId = new Map(list.map((a) => [a.id, a]));
   const order = new Map<string, number>();
   for (const id of ids) {
-    const a = list.find((x) => x.id === id);
+    const a = byId.get(id);
     if (a && a.group !== group) order.set(id, next++);
   }
   return list.map((a) => (order.has(a.id) ? { ...a, order: order.get(a.id)! } : a));
@@ -128,17 +132,18 @@ export function useAccountActions() {
   };
   const resync = (e?: unknown) => {
     if (e !== undefined) reportError(e);
-    return qc.invalidateQueries({ queryKey: KEY });
+    return refetch(qc);
   };
 
   /** One atomic save for every id. Resolves true once saved; a failure is reported, resynced and resolves false. */
   const updateMany = async (ids: string[], patch: AccountPatch) => {
+    const idSet = new Set(ids);
     put((l) => ({
       ...l,
       groups:
         patch.group && !l.groups.includes(patch.group) ? [...l.groups, patch.group] : l.groups,
       accounts: movedOrder(l.accounts, ids, patch.group).map((a) =>
-        ids.includes(a.id) ? { ...a, ...patch } : a,
+        idSet.has(a.id) ? { ...a, ...patch } : a,
       ),
     }));
     try {
@@ -152,9 +157,14 @@ export function useAccountActions() {
 
   const remove = async (ids: string[]) => {
     if (!ids.length) return;
+    const drop = new Set(ids);
     const ui = useUi.getState();
-    ui.setSel({ ...ui.sel, ids: ui.sel.ids.filter((x) => !ids.includes(x)), anchor: null });
-    put((l) => ({ ...l, accounts: l.accounts.filter((a) => !ids.includes(a.id)) }));
+    ui.setSel({
+      ids: ui.sel.ids.filter((x) => !drop.has(x)),
+      anchor: ui.sel.anchor && drop.has(ui.sel.anchor) ? null : ui.sel.anchor,
+      cursor: ui.sel.cursor && drop.has(ui.sel.cursor) ? null : ui.sel.cursor,
+    });
+    put((l) => ({ ...l, accounts: l.accounts.filter((a) => !drop.has(a.id)) }));
     try {
       const { undoToken } = await saving(qc, call("accounts_remove", { ids }));
       toast(ids.length === 1 ? t("accounts.removed1") : t("accounts.removed", { n: ids.length }), {
@@ -192,11 +202,13 @@ export function useAccountActions() {
   };
 
   const reorder = async (group: string, ids: string[]) => {
+    const pos = new Map(ids.map((id, i) => [id, i]));
     put((l) => ({
       ...l,
-      accounts: l.accounts.map((a) =>
-        ids.includes(a.id) ? { ...a, order: ids.indexOf(a.id) } : a,
-      ),
+      accounts: l.accounts.map((a) => {
+        const idx = pos.get(a.id);
+        return idx !== undefined ? { ...a, order: idx } : a;
+      }),
     }));
     await saving(qc, call("accounts_reorder", { group, ids })).catch(resync);
   };
@@ -238,16 +250,32 @@ export function useAccountActions() {
     });
   };
 
-  /** `null` clears. Resolves true once saved. */
-  const setGroupTarget = async (group: string, target: LaunchTarget | null) => {
+  /** `null` clears. When `applyToMembers` is true, updates every member's launchTarget atomically. */
+  const setGroupTarget = async (
+    group: string,
+    target: LaunchTarget | null,
+    applyToMembers = false,
+  ) => {
     put((l) => {
       const groupTargets = { ...l.groupTargets };
       if (target) groupTargets[group] = target;
       else delete groupTargets[group];
-      return { ...l, groupTargets };
+      return {
+        ...l,
+        groupTargets,
+        accounts: applyToMembers
+          ? l.accounts.map((a) => (a.group === group ? { ...a, launchTarget: target } : a))
+          : l.accounts,
+      };
     });
     try {
-      await saving(qc, call("group_target_set", { group, target }));
+      await saving(
+        qc,
+        call(
+          "group_target_set",
+          applyToMembers ? { group, target, applyToMembers } : { group, target },
+        ),
+      );
       return true;
     } catch (e) {
       await resync(e);

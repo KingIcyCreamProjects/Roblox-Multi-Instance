@@ -143,7 +143,7 @@ impl DeviceKey {
         let portable = std::fs::read(&vault).is_ok_and(|b| {
             super::format::decode(&b).is_ok_and(|(h, _, _)| h.mode == super::format::Mode::Portable)
         });
-        if vault.is_file() && !portable {
+        if super::store::Vault::exists(&vault) && !portable {
             return Err(VaultError::DeviceKey(if got.is_err() {
                 "The OS keyring is unavailable, so the vault can't be opened. Unlock the keyring and try again."
             } else {

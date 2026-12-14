@@ -10,6 +10,7 @@
 Var RmiDefenderBox
 Var RmiDefender
 Var RmiDir
+Var RmiPs
 
 !define MUI_WELCOMEPAGE_TEXT "Setup will install $(^NameDA) on this computer.$\r$\n$\r$\nWindows Security sometimes flags RMI as a virus and deletes it. It's a false alarm: RMI isn't code-signed, so Windows guesses.$\r$\n$\r$\nKeep the box below ticked (recommended) to add RMI's folder to Windows Security's exclusions so that stops. Windows asks for permission once.$\r$\n$\r$\nClick Next to continue."
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW RmiWelcomeShow
@@ -41,7 +42,11 @@ FunctionEnd
     ${WordReplace} "$RmiDir" "${U+201B}" "${U+201B}${U+201B}" "+" $RmiDir
     DetailPrint "Adding RMI to Windows Security exclusions..."
     ClearErrors
-    ExecShellWait "runas" "powershell.exe" `-NoProfile -NonInteractive -WindowStyle Hidden -Command "Add-MpPreference -ExclusionPath '$RmiDir'"` SW_HIDE
+    IfFileExists "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" 0 +3
+      StrCpy $RmiPs "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+      Goto +2
+      StrCpy $RmiPs "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+    ExecShellWait "runas" "$RmiPs" `-NoProfile -NonInteractive -WindowStyle Hidden -Command "Add-MpPreference -ExclusionPath '$RmiDir'"` SW_HIDE
     ${If} ${Errors}
       DetailPrint "Skipped: the permission prompt was declined."
     ${EndIf}

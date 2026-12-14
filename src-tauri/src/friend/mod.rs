@@ -447,9 +447,10 @@ pub struct Friend {
     /// The saved token and password were loaded or saved this session (once only). Held
     /// across keyring and file IO: blocking threads only.
     token_loaded: Mutex<bool>,
-    /// Copy of `token_loaded` for `password` / `owner_password` (async threads never wait on
-    /// a keyring prompt).
+    /// Copy of `token_loaded` for `owner_password` (async threads never wait on a keyring prompt).
     ready: AtomicBool,
+    /// Friend password is ready to view/copy (either loaded or explicitly rotated).
+    friend_ready: AtomicBool,
 }
 
 impl Friend {
@@ -483,6 +484,7 @@ impl Friend {
             running: tokio::sync::Mutex::new(None),
             token_loaded: Mutex::default(),
             ready: AtomicBool::default(),
+            friend_ready: AtomicBool::default(),
         }
     }
 
@@ -527,6 +529,11 @@ impl Friend {
         self.cfg().0
     }
 
+    /// Vault locked: cancel any pending friend Quick Log In immediately.
+    pub fn on_lock(&self) {
+        self.ctx.drop_add();
+    }
+
     /// The login page link the owner sends the friend (no secret in it).
     pub fn link(&self) -> Result<String, String> {
         link_of(&self.cfg().2)
@@ -535,7 +542,7 @@ impl Friend {
     /// Secret: the friend password, for the owner to view or copy.
     pub fn password(&self) -> Result<String, String> {
         // An unsaved in-memory password would stop working after a restart.
-        if !self.ready.load(Ordering::SeqCst) {
+        if !self.friend_ready.load(Ordering::SeqCst) {
             return Err("The friend password isn't ready yet. Try again in a moment.".into());
         }
         Ok(read_secret(&self.ctx.password))
@@ -570,17 +577,28 @@ impl Friend {
             Ok(o) => o,
             Err(e) => return log::warn!("friend secrets kept in memory for now: {e}"),
         };
-        *done = self
-            .secrets()
-            .into_iter()
-            .all(|(file, cell, valid)| load_or_save(&root.join(file), cell, valid, &*os));
+        let slots = self.secrets();
+        let friend_ok = slots[..2]
+            .iter()
+            .all(|(file, cell, valid)| load_or_save(&root.join(file), cell, *valid, &*os));
+        let owner_ok = slots[2..]
+            .iter()
+            .all(|(file, cell, valid)| load_or_save(&root.join(file), cell, *valid, &*os));
+        *done = friend_ok && owner_ok;
+        if friend_ok {
+            self.friend_ready.store(true, Ordering::SeqCst);
+        }
         self.ready.store(*done, Ordering::SeqCst);
     }
 
     /// New password and token (old ones get 401 from the next request on), saved OS-wrapped;
-    /// returns the password. A secret that cannot be saved has its old file deleted so it
-    /// never comes back. Blocking.
-    pub fn new_password(&self, root: &std::path::Path, os: impl FnOnce() -> OsResult) -> String {
+    /// returns `(password, optional_i18n_warning)`. A secret that cannot be saved has its old
+    /// file deleted so it never comes back. Blocking.
+    pub fn new_password(
+        &self,
+        root: &std::path::Path,
+        os: impl FnOnce() -> OsResult,
+    ) -> (String, Option<&'static str>) {
         let mut done = self.loaded();
         let os = os();
         // Not loaded yet (remote off at startup, or a keyring error): load the owner login's
@@ -604,13 +622,17 @@ impl Friend {
             self.ctx.drop_add(); // the signed-out friend's code must not add anything
             write_secret(&self.ctx.password, random_password());
         }
+        // Friend secrets were explicitly rotated, so Show/Copy works immediately even if disk save failed.
+        self.friend_ready.store(true, Ordering::SeqCst);
         // The friend's two only: the owner's are not replaced here, so their files stay.
+        let mut warn = None;
         for (file, cell, _) in self.secrets().into_iter().take(2) {
             let path = root.join(file);
             let r = os
                 .clone()
                 .and_then(|os| save(&path, &read_secret(cell), &*os));
             if let Err(e) = r {
+                warn = Some("friend.passwordMemoryOnly");
                 log::warn!("new friend secret not saved; memory-only this session: {e}");
                 match std::fs::remove_file(&path) {
                     Ok(()) => {}
@@ -620,7 +642,7 @@ impl Friend {
             }
         }
         log::info!("friend password and token replaced");
-        read_secret(&self.ctx.password)
+        (read_secret(&self.ctx.password), warn)
     }
 
     pub async fn status(&self) -> FriendStatus {
@@ -652,10 +674,12 @@ impl Friend {
         }
         if let Some(r) = run.take() {
             let _ = r.stop.send(());
-            let abort = r.task.abort_handle();
-            if tokio::time::timeout(STOP_GRACE, r.task).await.is_err() {
+            let mut task = r.task;
+            if tokio::time::timeout(STOP_GRACE, &mut task).await.is_err() {
                 log::warn!("friend server did not stop in time; aborting it");
-                abort.abort();
+                task.abort();
+                // Wait briefly for the aborted task to unwind and drop its TcpListener before rebind.
+                let _ = tokio::time::timeout(Duration::from_millis(500), task).await;
             }
             log::info!("friend server stopped");
         }
@@ -868,10 +892,12 @@ async fn host_guard(State(c): State<Ctx>, req: Request, next: Next) -> Response 
 /// No header: one shared fallback key.
 fn client_key(h: &HeaderMap) -> (String, bool) {
     match h
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.rsplit(',').next().unwrap_or_default().trim())
-        .filter(|v| !v.is_empty())
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .rfind(|v| !v.is_empty())
     {
         Some(ip) => (ip.chars().take(64).collect(), true),
         None => ("-".into(), false),
@@ -1129,9 +1155,24 @@ async fn add_start(State(c): State<Ctx>, Extension(o): Extension<Owner>) -> Res 
         state: AddState::Waiting(None),
     };
     let mut g = c.add_slot();
-    // Dropped meanwhile (adding turned off, new password): this code is not kept.
-    if c.add_gen.load(Ordering::SeqCst) != gen || !c.can_add() {
+    // Dropped meanwhile (adding turned off, cancelled, new password): this code is not kept.
+    if !c.can_add() {
+        let code = p.code.clone();
+        drop(g);
+        let c2 = c.clone();
+        tokio::spawn(async move {
+            let _ = c2.backend.friend_add_cancel(&code).await;
+        });
         return Err(add_off());
+    }
+    if c.add_gen.load(Ordering::SeqCst) != gen {
+        let code = p.code.clone();
+        drop(g);
+        let c2 = c.clone();
+        tokio::spawn(async move {
+            let _ = c2.backend.friend_add_cancel(&code).await;
+        });
+        return Err(ApiError::new(409, "cancelled", "Cancelled."));
     }
     let r = code_json(&p);
     *g = Some(p);
@@ -1261,20 +1302,22 @@ async fn finish_add(c: Ctx, code: String, key: Zeroizing<String>, gen: u64) {
 async fn add_cancel(State(c): State<Ctx>, Extension(o): Extension<Owner>) -> Res {
     friend_only(o)?;
     c.allow_add()?;
-    let (code, linked) = {
+    let code = {
         let mut g = c.add_slot();
+        // Always bump `add_gen` under the slot lock so an in-flight `add_start` sees the cancel.
+        c.add_gen.fetch_add(1, Ordering::SeqCst);
         match g.as_mut() {
             Some(p) if matches!(p.state, AddState::Waiting(_)) => {
                 p.state = AddState::Cancelled;
-                (Some(p.code.clone()), false)
+                Some(p.code.clone())
             }
-            Some(p) => (None, matches!(p.state, AddState::Linked(_))),
-            None => (None, false),
+            Some(p) if matches!(p.state, AddState::Linked(_)) => {
+                *g = None;
+                None
+            }
+            _ => None,
         }
     };
-    if linked {
-        c.drop_add();
-    }
     if let Some(code) = code {
         if let Err(e) = c.backend.friend_add_cancel(&code).await {
             log::debug!("friend: add cancel not sent: {}", e.message);
@@ -2007,7 +2050,8 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(call(&f, "GET", "/v1/accounts", Some(&old)).await.0, 200);
-        let new = f.new_password(d.path(), fake_os);
+        let (new, warn) = f.new_password(d.path(), fake_os);
+        assert_eq!(warn, None);
         assert!(valid_password(&new) && new != old_pw);
         assert_eq!(f.password().unwrap(), new);
         assert_eq!(call(&f, "GET", "/v1/accounts", Some(&old)).await.0, 401);
@@ -2093,7 +2137,13 @@ mod tests {
         let own = f.owner_password().unwrap();
         let d2 = tempfile::tempdir().unwrap();
         let (_h2, g) = setup(d2.path(), Box::new(NoPlat));
-        let new = g.new_password(d.path(), || Err("cancelled".into()));
+        let (new, warn) = g.new_password(d.path(), || Err("cancelled".into()));
+        assert_eq!(warn, Some("friend.passwordMemoryOnly"));
+        assert_eq!(
+            g.password().unwrap(),
+            new,
+            "rotated friend password is viewable"
+        );
         assert!(g.owner_password().is_err(), "owner login not loaded yet");
         g.ensure_token(d.path(), fake_os);
         assert_eq!(g.owner_password().unwrap(), own);

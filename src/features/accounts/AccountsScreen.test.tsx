@@ -8,7 +8,8 @@ import * as ipc from "@/lib/ipc";
 import { mockVault, resetAccountsMock } from "@/lib/mock";
 import { lastSite } from "@/lib/mockTools";
 import { t } from "@/lib/i18n";
-import { AccountSheets, AccountsScreen } from "./AccountsScreen";
+import { AccountsScreen } from "./AccountsScreen";
+import { AccountSheets } from "./AccountSheets";
 import { emptySel } from "./model";
 
 // jsdom has no layout; give the virtual list a viewport.
@@ -317,25 +318,31 @@ test("group header selects the group; Save writes the group and all its accounts
     expect(mockVault.lastArgs.group_target_set).toMatchObject({
       group: "Main",
       target: { privateLink: LINK },
+      applyToMembers: true,
     }),
   );
-  await waitFor(() => {
-    const u = mockVault.lastArgs.accounts_update as { ids: string[]; patch: unknown };
-    expect(u.ids).toHaveLength(n);
-    expect(u.patch).toMatchObject({ launchTarget: { privateLink: LINK } });
+  await waitFor(async () => {
+    const members = (await ipc.call("accounts_list")).accounts.filter((a) => a.group === "Main");
+    expect(members).toHaveLength(n);
+    for (const m of members) expect(m.launchTarget).toMatchObject({ privateLink: LINK });
   });
   expect(await screen.findByText(t("dest.savedGroup", { name: "Main", n }))).toBeInTheDocument();
-  // Clear removes it from the group and from every account
+  // Clear removes it from the group and from every account atomically
   await user.click(await screen.findByRole("button", { name: t("dest.clear") }));
   await waitFor(() =>
-    expect(mockVault.lastArgs.group_target_set).toEqual({ group: "Main", target: null }),
+    expect(mockVault.lastArgs.group_target_set).toEqual({
+      group: "Main",
+      target: null,
+      applyToMembers: true,
+    }),
   );
-  await waitFor(() =>
-    expect(mockVault.lastArgs.accounts_update).toMatchObject({ patch: { launchTarget: null } }),
-  );
+  await waitFor(async () => {
+    const members = (await ipc.call("accounts_list")).accounts.filter((a) => a.group === "Main");
+    for (const m of members) expect(m.launchTarget).toBeNull();
+  });
 });
 
-test("group save: a failed group write puts the accounts back and says so", async () => {
+test("group save: a failed atomic group write leaves accounts unchanged and says so", async () => {
   const orig = ipc.call;
   vi.spyOn(ipc, "call").mockImplementation((cmd, args) =>
     cmd === "group_target_set" ? Promise.reject(new Error("boom")) : orig(cmd, args as never),
@@ -353,8 +360,6 @@ test("group save: a failed group write puts the accounts back and says so", asyn
   await user.type(await destField(), LINK);
   await user.click(screen.getByRole("button", { name: t("dest.save") }));
   expect(await screen.findByText(t("dest.saveFailed"))).toBeInTheDocument();
-  // accounts were written first, then put back
-  expect(mockVault.lastArgs.accounts_update).toBeDefined();
   expect(await targets()).toEqual(before);
   expect(screen.queryByText(/^Saved to Main/)).toBeNull();
   vi.restoreAllMocks();

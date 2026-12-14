@@ -181,10 +181,12 @@ function PairSheet({
 /** Other computers on the user's tailnet; pair with and control the ones running RMI. */
 export function DevicesPage() {
   const qc = useQueryClient();
+  const [conn, setConn] = useState<{ c: RemoteConnect; name: string; ip: string } | null>(null);
   const { data, isError, error, refetch } = useQuery({
     queryKey: ["remotePeers"],
     queryFn: () => call("remote_peers"),
-    refetchInterval: 10_000,
+    // Pause 10 s Tailscale/DPAPI peer polling while hidden behind an active remote session.
+    refetchInterval: conn ? false : 10_000,
     meta: { silent: true },
   });
   const { data: caps } = useQuery({
@@ -192,7 +194,6 @@ export function DevicesPage() {
     queryFn: () => call("platform_capabilities"),
   });
   const [pairing, setPairing] = useState<RemotePeer | null>(null);
-  const [conn, setConn] = useState<{ c: RemoteConnect; name: string; ip: string } | null>(null);
   /** ip being connected (one at a time: a double click must not open two sessions) */
   const [connecting, setConnecting] = useState<string | null>(null);
   /** ip whose Remove waits for a yes */

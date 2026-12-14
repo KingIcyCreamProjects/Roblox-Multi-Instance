@@ -1,41 +1,66 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { TriangleAlert } from "lucide-react";
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect, useRef } from "react";
 import { call, errMessage, onEvent } from "@/lib/ipc";
 import { namesHidden, useAccounts } from "@/features/accounts/useAccounts";
 import { t } from "@/lib/i18n";
-import { AutomationPage } from "@/features/automation/AutomationPage";
 import { toast, Toaster } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
-import { AccountSheets, AccountsScreen } from "@/features/accounts/AccountsScreen";
-import { ReauthSheet } from "@/features/accounts/Reauth";
-import { Discover } from "@/features/discover/Discover";
-import { DevicesPage } from "@/features/devices/DevicesPage";
 import { Home } from "@/features/home/Home";
-import { SettingsPage } from "@/features/settings/SettingsPage";
+import { ReauthSheet } from "@/features/accounts/Reauth";
 import { PlayBar, RunningBar } from "@/features/playbar/PlayBar";
 import { useLaunch } from "@/features/playbar/usePlay";
 import { Tour, tourSteps } from "@/features/onboarding/Tour";
-import { UpdateLog, useWhatsNew } from "@/features/updates/UpdateLog";
+import { UpdateLog, useUpdateLog, useWhatsNew } from "@/features/updates/UpdateLog";
 import { UpdateBanner } from "@/features/updates/UpdateGate";
 import { Palette } from "./Palette";
 import { Tabs, tabOrder } from "./Tabs";
 import { TitleBar } from "./TitleBar";
 import { useSettings, useSetSettings } from "./useSettings";
-import { keyLetter, useUi } from "./store";
+import { keyLetter, useUi, type Route } from "./store";
+
+// Non-default routes and sheets are code-split so cold boot parses only Home + chrome.
+const AccountsScreen = lazy(() =>
+  import("@/features/accounts/AccountsScreen").then((m) => ({ default: m.AccountsScreen })),
+);
+const AutomationPage = lazy(() =>
+  import("@/features/automation/AutomationPage").then((m) => ({ default: m.AutomationPage })),
+);
+const Discover = lazy(() =>
+  import("@/features/discover/Discover").then((m) => ({ default: m.Discover })),
+);
+const DevicesPage = lazy(() =>
+  import("@/features/devices/DevicesPage").then((m) => ({ default: m.DevicesPage })),
+);
+const SettingsPage = lazy(() =>
+  import("@/features/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })),
+);
+const AddSheet = lazy(() =>
+  import("@/features/accounts/AddSheet").then((m) => ({ default: m.AddSheet })),
+);
+const ImportSheet = lazy(() =>
+  import("@/features/import/ImportSheet").then((m) => ({ default: m.ImportSheet })),
+);
+const ToolsSheet = lazy(() =>
+  import("@/features/tools/ToolsSheet").then((m) => ({ default: m.ToolsSheet })),
+);
 
 export function useApplyAppearance() {
-  const { data: s } = useSettings();
+  const { data: appearance } = useSettings(
+    (s) =>
+      `${s.theme}|${s.ui.density}|${s.ui.showUsernames ? 1 : 0}|${s.ui.reducedMotion}|${s.ui.scale}`,
+  );
   useEffect(() => {
-    if (!s) return;
+    if (!appearance) return;
+    const [rawTheme, density, show, reducedMotion, scaleStr] = appearance.split("|");
     const root = document.documentElement;
     const apply = () => {
       const theme =
-        s.theme === "system"
+        rawTheme === "system"
           ? matchMedia("(prefers-color-scheme: light)").matches
             ? "light"
             : "dark"
-          : s.theme;
+          : rawTheme!;
       if (root.dataset.theme !== theme) {
         // one frame without colour transitions so the switch does not animate
         root.dataset.themeSwitching = "";
@@ -51,20 +76,20 @@ export function useApplyAppearance() {
       }
     };
     apply();
-    root.dataset.density = s.ui.density;
-    root.dataset.privacy = s.ui.showUsernames ? "off" : "on";
-    root.dataset.reducedMotion = s.ui.reducedMotion;
-    root.style.setProperty("--ui-scale", String(s.ui.scale / 100));
+    root.dataset.density = density;
+    root.dataset.privacy = show === "1" ? "off" : "on";
+    root.dataset.reducedMotion = reducedMotion;
+    root.style.setProperty("--ui-scale", String(Number(scaleStr) / 100));
     const mq = matchMedia("(prefers-color-scheme: light)");
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
-  }, [s]);
+  }, [appearance]);
 }
 
 function TosNote() {
-  const { data: s } = useSettings();
+  const { data: tosSeen } = useSettings((s) => s.onboarding.tosSeen);
   const set = useSetSettings();
-  if (!s || s.onboarding.tosSeen) return null;
+  if (tosSeen !== false) return null;
   return (
     <div
       role="note"
@@ -75,6 +100,60 @@ function TosNote() {
         {t("tos.dismiss")}
       </Button>
     </div>
+  );
+}
+
+/** Keeps selection pruned when accounts disappear without forcing Shell to re-render on every poll. */
+function SelectionPruner() {
+  const { data: list } = useAccounts();
+  useEffect(() => {
+    if (!list) return;
+    const live = new Set(list.accounts.map((a) => a.id));
+    const cur = useUi.getState().sel;
+    if (cur.ids.some((id) => !live.has(id)) || (cur.cursor && !live.has(cur.cursor)))
+      useUi.getState().setSel({
+        ids: cur.ids.filter((id) => live.has(id)),
+        anchor: cur.anchor && live.has(cur.anchor) ? cur.anchor : null,
+        cursor: cur.cursor && live.has(cur.cursor) ? cur.cursor : null,
+      });
+  }, [list]);
+  return null;
+}
+
+/** Isolates PlayBar / RunningBar / Toaster subscriptions from Shell re-renders. */
+function PlaybarSlot({ route }: { route: Route }) {
+  const { data: count } = useAccounts();
+  const running = useLaunch((l) => !!l.batch);
+  // no accounts yet: the empty state's Sign in is the only action, no Play bar under it
+  const playbar = (route === "accounts" || route === "home") && count?.accounts.length !== 0;
+  return (
+    <>
+      {playbar ? <PlayBar /> : running && <RunningBar />}
+      <Toaster playbar={playbar || running} />
+    </>
+  );
+}
+
+/** Mounts a lazy modal only once opened so closed modals don't parse chunks on startup, while
+ * staying mounted afterward so Radix's onCloseAutoFocus restores focus cleanly. */
+function useSeen(open: boolean) {
+  const seen = useRef(false);
+  if (open) seen.current = true;
+  return seen.current;
+}
+
+function LazySheets() {
+  const addSeen = useSeen(useUi((u) => u.add.open));
+  const importSeen = useSeen(useUi((u) => u.importOpen));
+  const toolsSeen = useSeen(useUi((u) => u.toolsOpen));
+  const logSeen = useSeen(useUpdateLog((u) => u.open));
+  return (
+    <Suspense fallback={null}>
+      {addSeen && <AddSheet />}
+      {importSeen && <ImportSheet />}
+      {toolsSeen && <ToolsSheet />}
+      {logSeen && <UpdateLog />}
+    </Suspense>
   );
 }
 
@@ -136,20 +215,6 @@ export function Shell() {
       ),
     [qc],
   );
-  // Drop selection ids that no longer exist (removed elsewhere, refetch), on every route:
-  // the Play bar counts and launches the raw selection.
-  const { data: list } = useAccounts();
-  useEffect(() => {
-    if (!list) return;
-    const live = new Set(list.accounts.map((a) => a.id));
-    const cur = useUi.getState().sel;
-    if (cur.ids.some((id) => !live.has(id)) || (cur.cursor && !live.has(cur.cursor)))
-      useUi.getState().setSel({
-        ids: cur.ids.filter((id) => live.has(id)),
-        anchor: cur.anchor && live.has(cur.anchor) ? cur.anchor : null,
-        cursor: cur.cursor && live.has(cur.cursor) ? cur.cursor : null,
-      });
-  }, [list]);
   const { data: s, error: settingsErr } = useSettings();
   const { data: caps, error: capsErr } = useQuery({
     queryKey: ["caps"],
@@ -163,9 +228,6 @@ export function Shell() {
     void qc.refetchQueries({ queryKey: ["caps"] });
   };
   const route = useUi((u) => u.route);
-  const running = useLaunch((l) => !!l.batch);
-  // no accounts yet: the empty state's Sign in is the only action, no Play bar under it
-  const playbar = (route === "accounts" || route === "home") && list?.accounts.length !== 0;
   // Automation switched off (here, by the API or an import) while on its page: leave it.
   const autoOff = s?.automation.enabled === false;
   useEffect(() => {
@@ -184,19 +246,27 @@ export function Shell() {
   }, [s]);
 
   // Ctrl/Cmd+Shift+H toggles privacy mode (same as the title-bar eye).
+  const showUsernames = s?.ui.showUsernames;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || keyLetter(e) !== "h" || !s) return;
+      if (
+        !(e.ctrlKey || e.metaKey) ||
+        !e.shiftKey ||
+        keyLetter(e) !== "h" ||
+        showUsernames === undefined
+      )
+        return;
       e.preventDefault();
-      setSettings({ ui: { showUsernames: !s.ui.showUsernames } });
+      setSettings({ ui: { showUsernames: !showUsernames } });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [s, setSettings]);
+  }, [showUsernames, setSettings]);
 
   return (
     <div className="app-win flex flex-col">
       <div className="grain" aria-hidden />
+      <SelectionPruner />
       <TitleBar os={caps?.os}>
         <Tabs automation={!!s?.automation.enabled} />
       </TitleBar>
@@ -208,29 +278,29 @@ export function Shell() {
           <UpdateBanner />
           <TosNote />
           <div className="min-h-0 flex-1 overflow-auto">
-            {route === "home" ? (
-              <Home />
-            ) : route === "accounts" ? (
-              <AccountsScreen />
-            ) : route === "automation" && !autoOff ? (
-              <AutomationPage />
-            ) : route === "discover" ? (
-              <Discover />
-            ) : route === "devices" ? (
-              <DevicesPage />
-            ) : route === "settings" ? (
-              <SettingsPage />
-            ) : (
-              <div className="p-8 text-text-3" />
-            )}
+            <Suspense fallback={<div data-route-loading className="p-8 text-text-3" />}>
+              {route === "home" ? (
+                <Home />
+              ) : route === "accounts" ? (
+                <AccountsScreen />
+              ) : route === "automation" && !autoOff ? (
+                <AutomationPage />
+              ) : route === "discover" ? (
+                <Discover />
+              ) : route === "devices" ? (
+                <DevicesPage />
+              ) : route === "settings" ? (
+                <SettingsPage />
+              ) : (
+                <div className="p-8 text-text-3" />
+              )}
+            </Suspense>
           </div>
-          {playbar ? <PlayBar /> : running && <RunningBar />}
-          <Toaster playbar={playbar || running} />
+          <PlaybarSlot route={route} />
         </main>
         <Palette />
         <ReauthSheet />
-        <AccountSheets />
-        <UpdateLog />
+        <LazySheets />
         {s && caps && tourSteps(s, caps).length > 0 && <Tour caps={caps} />}
       </div>
     </div>

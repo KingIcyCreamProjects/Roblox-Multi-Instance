@@ -83,7 +83,7 @@ pub fn self_ipv4(status_json: &str) -> Option<std::net::Ipv4Addr> {
 /// Blocking: `tailscale status --json`, `None` when Tailscale is missing or the call failed.
 pub(crate) fn status_json() -> Option<String> {
     let bin = find()?;
-    run(&bin, &["status", "--json"], never)
+    run(&bin, &["status", "--json"], None)
         .ok()
         .map(|o| o.stdout)
 }
@@ -270,13 +270,21 @@ fn pump(r: Option<impl Read + Send + 'static>, out: bool, tx: mpsc::Sender<(bool
     });
 }
 
-fn never(_: &str) -> bool {
-    false
+/// Only match an enable URL once whitespace/newline follows it so chunked pipe reads never
+/// kill `tailscale funnel` mid-URL.
+fn has_complete_enable_url(s: &str) -> bool {
+    let Some(end) = s.rfind(char::is_whitespace) else {
+        return false;
+    };
+    parse_enable_url(&s[..end]).is_some()
 }
+
+/// Maximum bytes kept per stdout/stderr stream from a Tailscale CLI invocation.
+const MAX_OUT: usize = 4 * 1024 * 1024;
 
 /// Blocking: runs the CLI with no console window; killed after 20 s, or as soon as `stop`
 /// matches its stdout or stderr so far.
-fn run(bin: &Path, args: &[&str], stop: fn(&str) -> bool) -> Result<Out, TsError> {
+fn run(bin: &Path, args: &[&str], stop: Option<fn(&str) -> bool>) -> Result<Out, TsError> {
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -300,18 +308,25 @@ fn run(bin: &Path, args: &[&str], stop: fn(&str) -> bool) -> Result<Out, TsError
     pump(child.stderr.take(), false, tx);
     // [stderr, stdout]
     let mut buf = [Vec::new(), Vec::new()];
+    let push = |buf: &mut [Vec<u8>; 2], out: bool, b: Vec<u8>| {
+        let slot = &mut buf[usize::from(out)];
+        let left = MAX_OUT.saturating_sub(slot.len());
+        if left > 0 {
+            slot.extend_from_slice(&b[..b.len().min(left)]);
+        }
+    };
     let text = |b: &Vec<u8>| String::from_utf8_lossy(b).into_owned();
     let deadline = Instant::now() + TIMEOUT;
     let code = loop {
         while let Ok((out, b)) = rx.try_recv() {
-            buf[usize::from(out)].extend(b);
+            push(&mut buf, out, b);
         }
-        let stopped = buf.iter().any(|b| stop(&text(b)));
+        let stopped = stop.is_some_and(|pred| buf.iter().any(|b| pred(&text(b))));
         match child.try_wait() {
             Ok(Some(st)) => break st.code(),
             Ok(None) if !stopped && Instant::now() < deadline => {
                 if let Ok((out, b)) = rx.recv_timeout(Duration::from_millis(100)) {
-                    buf[usize::from(out)].extend(b);
+                    push(&mut buf, out, b);
                 }
             }
             _ => {
@@ -323,7 +338,7 @@ fn run(bin: &Path, args: &[&str], stop: fn(&str) -> bool) -> Result<Out, TsError
     };
     // the rest of the output: ends when both pipes close (or 2 s of silence)
     while let Ok((out, b)) = rx.recv_timeout(Duration::from_secs(2)) {
-        buf[usize::from(out)].extend(b);
+        push(&mut buf, out, b);
     }
     Ok(Out {
         code,
@@ -353,22 +368,18 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| err("failed", e.to_string()))?
 }
 
-fn status_blocking(target: &str) -> TsStatus {
+fn status_blocking() -> TsStatus {
     let Some(bin) = find() else {
         return TsStatus::default();
     };
-    let (running, dns_name) = run(&bin, &["status", "--json"], never)
+    let (running, dns_name) = run(&bin, &["status", "--json", "--peers=false"], None)
         .map(|o| parse_status(&o.stdout))
         .unwrap_or_default();
-    let funnel_port = running
-        .then(|| run(&bin, &["serve", "status", "--json"], never).ok())
-        .flatten()
-        .and_then(|o| funnel_port(&o.stdout, target));
     TsStatus {
         installed: true,
         running,
         dns_name,
-        funnel_port,
+        funnel_port: None,
     }
 }
 
@@ -383,7 +394,7 @@ fn running_dns(status_json: &str) -> Result<String, TsError> {
 }
 
 fn read_serve(bin: &Path) -> Result<String, TsError> {
-    let serve = run(bin, &["serve", "status", "--json"], never)?;
+    let serve = run(bin, &["serve", "status", "--json"], None)?;
     if serve.code != Some(0) {
         log::warn!("tailscale serve status failed: {}", serve.stderr.trim());
         return Err(err(
@@ -396,7 +407,7 @@ fn read_serve(bin: &Path) -> Result<String, TsError> {
 
 fn enable_blocking(target: &str) -> Result<String, TsError> {
     let bin = find().ok_or_else(|| err("not_installed", "Tailscale is not installed."))?;
-    let dns = running_dns(&run(&bin, &["status", "--json"], never)?.stdout)?;
+    let dns = running_dns(&run(&bin, &["status", "--json", "--peers=false"], None)?.stdout)?;
     let port = pick_port(&read_serve(&bin)?, target).ok_or_else(|| {
         err(
             "failed",
@@ -404,10 +415,12 @@ fn enable_blocking(target: &str) -> Result<String, TsError> {
         )
     })?;
     let https = format!("--https={port}");
-    // the CLI may wait for the admin page to be visited: stop as soon as it prints the link
-    let o = run(&bin, &["funnel", "--bg", "--yes", &https, target], |s| {
-        parse_enable_url(s).is_some()
-    })?;
+    // the CLI may wait for the admin page to be visited: stop once the full link line arrives
+    let o = run(
+        &bin,
+        &["funnel", "--bg", "--yes", &https, target],
+        Some(has_complete_enable_url),
+    )?;
     if o.code == Some(0) {
         return Ok(public_url(&dns, port));
     }
@@ -432,7 +445,7 @@ pub fn disable_target(port: u16) -> Result<(), TsError> {
         return Ok(());
     };
     let https = format!("--https={fp}");
-    let o = run(&bin, &["funnel", &https, "off"], never)?;
+    let o = run(&bin, &["funnel", &https, "off"], None)?;
     if o.code == Some(0) {
         return Ok(());
     }
@@ -441,11 +454,19 @@ pub fn disable_target(port: u16) -> Result<(), TsError> {
 }
 
 #[tauri::command]
-pub async fn friend_ts_status(app: tauri::AppHandle) -> Result<TsStatus, String> {
-    let t = target_url(saved_port(&app));
-    tauri::async_runtime::spawn_blocking(move || status_blocking(&t))
+pub async fn friend_ts_status() -> Result<TsStatus, String> {
+    tauri::async_runtime::spawn_blocking(status_blocking)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// One Tailscale Funnel setup at a time.
+static ENABLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct EnableGuard;
+impl Drop for EnableGuard {
+    fn drop(&mut self) {
+        ENABLING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Funnel on for the friend server; saves `friend.enabled` then `friend.publicUrl` the way the
@@ -455,6 +476,10 @@ pub async fn friend_ts_status(app: tauri::AppHandle) -> Result<TsStatus, String>
 /// port while RMI is closed and the address is shared.
 #[tauri::command]
 pub async fn friend_ts_enable(app: tauri::AppHandle) -> Result<String, TsError> {
+    if ENABLING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Err(err("failed", "Already setting up Tailscale Funnel."));
+    }
+    let _guard = EnableGuard;
     let port = saved_port(&app);
     let save =
         |patch: Value| crate::commands::settings_set(app.clone(), app.state::<AppState>(), patch);
@@ -481,6 +506,16 @@ pub async fn friend_ts_enable(app: tauri::AppHandle) -> Result<String, TsError> 
             return Err(e);
         }
     };
+    // Re-verify the friend server is still bound on `port` after the up-to-20 s CLI run so
+    // we never leave a public Funnel pointing at a stopped or moved port.
+    let cur = app.state::<AppState>().friend.status().await;
+    if !cur.running || cur.port != port {
+        let _ = blocking(move || disable_target(port)).await;
+        return Err(err(
+            "failed",
+            "The friend server stopped or moved while setting up Funnel.",
+        ));
+    }
     match save(json!({ "friend": { "publicUrl": url } })).await {
         Ok(_) => {}
         // Saved; only an unrelated restart (automation, remote) failed.
@@ -489,6 +524,12 @@ pub async fn friend_ts_enable(app: tauri::AppHandle) -> Result<String, TsError> 
         }
         Err(m) => {
             log::warn!("friend link not saved: {m}");
+            let _ = blocking(move || disable_target(port)).await;
+            if !was_on {
+                if let Err(m) = save(json!({ "friend": { "enabled": false } })).await {
+                    log::warn!("friend remote not switched back off: {m}");
+                }
+            }
             return Err(err("failed", "Could not save the friend link."));
         }
     }

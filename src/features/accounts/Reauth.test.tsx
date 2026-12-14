@@ -81,3 +81,22 @@ test("unmount (vault lock) settles an open request false", async () => {
   unmount();
   await expect(p).resolves.toBe(false);
 });
+
+test("double submit while pending fires once; cancel+reopen clears busy", async () => {
+  const user = userEvent.setup();
+  setup();
+  let first!: Promise<boolean>;
+  act(() => void (first = requestReauth()));
+  const field = await screen.findByLabelText(t("vault.password"));
+  await user.type(field, "pass{Enter}{Enter}");
+  expect(answers).toHaveLength(1);
+  expect(field).toBeDisabled();
+  await user.keyboard("{Escape}");
+  await expect(first).resolves.toBe(false);
+  let second!: Promise<boolean>;
+  act(() => void (second = requestReauth()));
+  const nextField = await screen.findByLabelText(t("vault.password"));
+  expect(nextField).not.toBeDisabled();
+  await user.keyboard("{Escape}");
+  await expect(second).resolves.toBe(false);
+});

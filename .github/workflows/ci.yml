@@ -23,7 +23,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev xdg-utils
 
       - uses: dtolnay/rust-toolchain@1.99.1 # pinned: a new Rust release must not break clippy -D warnings on a tag
         with:
@@ -58,5 +58,4 @@ jobs:
 
       - name: E2E smoke (Windows, reuses the debug build above)
         if: runner.os == 'Windows'
-        continue-on-error: true
         run: pnpm exec wdio run e2e/wdio.conf.js

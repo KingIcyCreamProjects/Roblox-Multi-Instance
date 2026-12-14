@@ -570,12 +570,19 @@ function accountsCall(cmd: string, a: Record<string, unknown>): unknown {
         delete groupTargets[a.from as string];
       }
       return;
-    case "group_target_set":
-      if (a.target) {
+    case "group_target_set": {
+      const target = (a.target as LaunchTarget | null) ?? null;
+      if (target) {
         if (!accounts.some((x) => x.group === a.group)) throw "That group has no accounts.";
-        groupTargets[a.group as string] = a.target as LaunchTarget;
+        groupTargets[a.group as string] = target;
       } else delete groupTargets[a.group as string];
+      if (a.applyToMembers) {
+        for (const x of accounts) {
+          if (x.group === a.group) x.launchTarget = target;
+        }
+      }
       return;
+    }
     case "account_copy":
     case "account_reveal":
       if ((a.field === "cookie" || a.field === "password") && Date.now() - reauthAt > 120_000)

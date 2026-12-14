@@ -3,33 +3,32 @@ use tokio::{sync::Mutex, time::Instant};
 
 const MAX_KEYS: usize = 256;
 
-/// Token bucket per key: `per_min` burst, refills `per_min`/60 per second.
+/// Reservation-based GCRA token bucket per key: `per_min` burst, refills `per_min`/60 per second.
 #[derive(Default)]
 pub struct RateLimiter {
-    buckets: Mutex<HashMap<String, (f64, Instant)>>,
+    buckets: Mutex<HashMap<String, (Instant, Instant)>>,
 }
 
 impl RateLimiter {
     pub async fn acquire(&self, key: &str, per_min: u32) {
-        let cap = per_min as f64;
-        loop {
-            let wait = {
-                let mut g = self.buckets.lock().await;
-                let now = Instant::now();
-                // Per-cookie keys pile up: drop buckets idle long enough to be full again
-                // (a missing key starts full, so this changes nothing).
-                if g.len() > MAX_KEYS {
-                    g.retain(|_, (_, last)| now.duration_since(*last) < Duration::from_secs(60));
-                }
-                let (tokens, last) = g.entry(key.to_string()).or_insert((cap, now));
-                *tokens = (*tokens + now.duration_since(*last).as_secs_f64() * cap / 60.0).min(cap);
-                *last = now;
-                if *tokens >= 1.0 {
-                    *tokens -= 1.0;
-                    return;
-                }
-                Duration::from_secs_f64((1.0 - *tokens) * 60.0 / cap)
-            };
+        let per_min = per_min.max(1);
+        let burst = Duration::from_secs(60);
+        let step = Duration::from_nanos(60_000_000_000 / u64::from(per_min));
+        let wait = {
+            let mut g = self.buckets.lock().await;
+            let now = Instant::now();
+            // Per-cookie keys pile up: drop buckets idle long enough to be full again
+            // (a missing key starts full, so this changes nothing).
+            if g.len() > MAX_KEYS {
+                g.retain(|_, (tat, last)| *tat > now || now.duration_since(*last) < burst);
+            }
+            let (tat, last) = g.entry(key.to_string()).or_insert((now, now));
+            let next = (*tat).max(now) + step;
+            *tat = next;
+            *last = now;
+            next.saturating_duration_since(now + burst)
+        };
+        if !wait.is_zero() {
             tokio::time::sleep(wait).await;
         }
     }

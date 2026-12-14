@@ -82,9 +82,11 @@ pub struct State {
     fails: u32,
     /// SPS and PPS (Annex B) of the stream, put before an IDR that comes without them.
     params: Vec<u8>,
-    /// Tests: every encode fails.
+    /// Tests: every encode fails (without opening real platform encoders unless `probe` is set).
     #[cfg(test)]
     fail: bool,
+    #[cfg(test)]
+    fail_real: bool,
 }
 
 impl State {
@@ -96,11 +98,21 @@ impl State {
         None
     }
 
-    /// Tests: a state whose every encode fails.
+    /// Tests: a state whose every encode fails without opening real OS/GPU encoders.
     #[cfg(test)]
     pub fn failing() -> State {
         State {
             fail: true,
+            ..Default::default()
+        }
+    }
+
+    /// Ignored hardware tests: open each real encoder and force its encode to fail.
+    #[cfg(test)]
+    pub fn failing_real() -> State {
+        State {
+            fail: true,
+            fail_real: true,
             ..Default::default()
         }
     }
@@ -176,6 +188,10 @@ pub fn frame(
         // a keyframe the encoder cannot be told to make: a new one starts with it
         if key && st.cur.as_mut().is_some_and(|s| !s.enc.force_key()) {
             st.cur = None;
+        }
+        #[cfg(test)]
+        if st.fail && !st.fail_real {
+            return Err("failing on purpose".to_owned());
         }
         let s = match &mut st.cur {
             Some(s) => s,

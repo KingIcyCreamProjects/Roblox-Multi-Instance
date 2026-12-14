@@ -13,7 +13,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -58,8 +58,9 @@ enum Up {
 
 struct Xfer {
     cancel: Arc<AtomicBool>,
-    /// Download: bytes the viewer acknowledged.
+    /// Download: bytes the viewer acknowledged, plus a condvar to wake on ack/cancel.
     acked: Arc<AtomicU64>,
+    ack_cv: Arc<(Mutex<()>, Condvar)>,
     /// Upload: its chunks, and the bytes queued for it.
     up: Option<(mpsc::UnboundedSender<Up>, Arc<AtomicU64>)>,
 }
@@ -86,10 +87,14 @@ fn file_msg(id: u32, v: Value) -> Message {
 }
 
 /// Session log entry; at most `LOG_FILES` per session (`remote.json` stays small).
-fn note(log: &Mutex<Vec<FileLog>>, f: FileLog) {
+/// Returns the inserted index so an upload can update its own entry without colliding on name.
+fn note(log: &Mutex<Vec<FileLog>>, f: FileLog) -> Option<usize> {
     let mut l = lock(log);
     if l.len() < LOG_FILES {
         l.push(f);
+        Some(l.len() - 1)
+    } else {
+        None
     }
 }
 
@@ -224,8 +229,13 @@ pub fn list(path: &str) -> Value {
     let mut entries: Vec<(bool, String, u64, u64)> = rd
         .flatten()
         .filter_map(|e| {
-            // a link shows what it points at; a broken one as itself
-            let md = fs::metadata(e.path()).or_else(|_| e.metadata()).ok()?;
+            // Only symlinks need a second stat to follow the target; regular entries already
+            // carry metadata from the directory listing (FindNextFileW on Windows).
+            let md = if e.file_type().is_ok_and(|ft| ft.is_symlink()) {
+                fs::metadata(e.path()).or_else(|_| e.metadata()).ok()?
+            } else {
+                e.metadata().ok()?
+            };
             let mtime = md
                 .modified()
                 .ok()
@@ -300,15 +310,19 @@ impl Files {
                 self.say(ctl_msg(&json!({ "t": "fs", "path": path, "err": busy })));
                 return false;
             }
-            // `bulk`: a large listing gets the frame-class send time, not the control one
-            let (bulk, lists) = (self.bulk.clone(), self.lists.clone());
+            // Control channel (`out`): folder browsing must not starve behind 4 MB downloads in `bulk`.
+            let (out, lists) = (self.out.clone(), self.lists.clone());
             tokio::task::spawn_blocking(move || {
-                let _ = bulk.blocking_send(ctl_msg(&list(&path)));
+                let _ = out.blocking_send(ctl_msg(&list(&path)));
                 lists.fetch_sub(1, SeqCst);
             });
             return true;
         }
-        let Some(id) = v["id"].as_u64().and_then(|i| u32::try_from(i).ok()) else {
+        let Some(id) = v["id"]
+            .as_u64()
+            .and_then(|i| u32::try_from(i).ok())
+            .filter(|&i| i > 0)
+        else {
             return false;
         };
         let err = |e: &str| {
@@ -319,6 +333,8 @@ impl Files {
             "ack" => {
                 if let (Some(x), Some(got)) = (lock(&self.xfers).get(&id), v["got"].as_u64()) {
                     x.acked.fetch_max(got, SeqCst);
+                    let _g = lock(&x.ack_cv.0);
+                    x.ack_cv.1.notify_one();
                 }
                 false
             }
@@ -346,6 +362,7 @@ impl Files {
                 }
                 let cancel = Arc::new(AtomicBool::new(false));
                 let acked = Arc::new(AtomicU64::new(0));
+                let ack_cv = Arc::new((Mutex::new(()), Condvar::new()));
                 let done = {
                     let (xfers, cancel) = (self.xfers.clone(), cancel.clone());
                     // removes this transfer only (the id may be reused once it is gone)
@@ -359,17 +376,23 @@ impl Files {
                 let log = self.log.clone();
                 if op == "get" {
                     let path = v["path"].as_str().unwrap_or_default().to_owned();
-                    let (bulk, c, a) = (self.bulk.clone(), cancel.clone(), acked.clone());
+                    let (bulk, c, a, cv) = (
+                        self.bulk.clone(),
+                        cancel.clone(),
+                        acked.clone(),
+                        ack_cv.clone(),
+                    );
                     x.insert(
                         id,
                         Xfer {
                             cancel,
                             acked,
+                            ack_cv,
                             up: None,
                         },
                     );
                     tokio::task::spawn_blocking(move || {
-                        let r = download(&path, id, &c, &a, &bulk, &log);
+                        let r = download(&path, id, &c, &a, &cv, &bulk, &log);
                         // the slot is free before the last message: the viewer may start
                         // its next transfer as soon as it reads it
                         done();
@@ -388,17 +411,23 @@ impl Files {
                     let name = safe_name(v["name"].as_str().unwrap_or_default());
                     let (tx, rx) = mpsc::unbounded_channel();
                     let queued = Arc::new(AtomicU64::new(0));
-                    let (out, dir, q) = (self.out.clone(), self.downloads.clone(), queued.clone());
+                    let (out, dir, q, c) = (
+                        self.out.clone(),
+                        self.downloads.clone(),
+                        queued.clone(),
+                        cancel.clone(),
+                    );
                     x.insert(
                         id,
                         Xfer {
                             cancel,
                             acked,
+                            ack_cv,
                             up: Some((tx, queued)),
                         },
                     );
                     tokio::task::spawn_blocking(move || {
-                        let r = upload(dir, &name, size, id, rx, &q, &out, &log);
+                        let r = upload(dir, &name, size, id, &c, rx, &q, &out, &log);
                         // the slot is free before the last message (see the download)
                         done();
                         match r {
@@ -465,6 +494,8 @@ impl Files {
     pub fn stop_all(&self, why: &str) {
         for (id, x) in lock(&self.xfers).drain() {
             x.cancel.store(true, SeqCst);
+            let _g = lock(&x.ack_cv.0);
+            x.ack_cv.1.notify_one();
             self.say(file_msg(id, json!({ "err": why })));
         }
     }
@@ -473,6 +504,8 @@ impl Files {
     pub fn cancel(&self, id: u32) {
         if let Some(x) = lock(&self.xfers).remove(&id) {
             x.cancel.store(true, SeqCst);
+            let _g = lock(&x.ack_cv.0);
+            x.ack_cv.1.notify_one();
         }
     }
 
@@ -480,6 +513,8 @@ impl Files {
     pub fn end(&self) {
         for (_, x) in lock(&self.xfers).drain() {
             x.cancel.store(true, SeqCst);
+            let _g = lock(&x.ack_cv.0);
+            x.ack_cv.1.notify_one();
         }
     }
 }
@@ -489,6 +524,7 @@ fn download(
     id: u32,
     cancel: &AtomicBool,
     acked: &AtomicU64,
+    ack_cv: &(Mutex<()>, Condvar),
     bulk: &mpsc::Sender<Message>,
     log: &Mutex<Vec<FileLog>>,
 ) -> Result<(), String> {
@@ -526,24 +562,30 @@ fn download(
         .map_err(gone)?;
     // a file that grows meanwhile is sent as it was announced
     let mut f = f.take(size);
-    let (mut sent, mut buf) = (0u64, vec![0u8; CHUNK]);
+    let mut sent = 0u64;
+    let id_be = id.to_be_bytes();
     loop {
         if cancel.load(SeqCst) {
             return Err("Cancelled.".into());
         }
-        // ponytail: polled window (10 ms), a condvar if this ever shows up in a profile
         if sent.saturating_sub(acked.load(SeqCst)) >= WINDOW {
-            std::thread::sleep(Duration::from_millis(10));
+            let g = lock(&ack_cv.0);
+            let _ = ack_cv
+                .1
+                .wait_timeout_while(g, Duration::from_millis(100), |_| {
+                    !cancel.load(SeqCst) && sent.saturating_sub(acked.load(SeqCst)) >= WINDOW
+                })
+                .unwrap_or_else(PoisonError::into_inner);
             continue;
         }
-        let n = f.read(&mut buf).map_err(|e| io_err(&e))?;
+        let mut m = vec![0u8; 5 + CHUNK];
+        m[0] = 0x04;
+        m[1..5].copy_from_slice(&id_be);
+        let n = f.read(&mut m[5..]).map_err(|e| io_err(&e))?;
         if n == 0 {
             break;
         }
-        let mut m = Vec::with_capacity(5 + n);
-        m.push(0x04);
-        m.extend(id.to_be_bytes());
-        m.extend(&buf[..n]);
+        m.truncate(5 + n);
         bulk.blocking_send(Message::Binary(m.into()))
             .map_err(gone)?;
         sent += n as u64;
@@ -564,6 +606,7 @@ fn upload(
     name: &str,
     size: u64,
     id: u32,
+    cancel: &AtomicBool,
     mut rx: mpsc::UnboundedReceiver<Up>,
     queued: &AtomicU64,
     out: &mpsc::Sender<Message>,
@@ -579,7 +622,7 @@ fn upload(
             .map_or(name.into(), |n| n.to_string_lossy().into_owned())
     };
     let logged = file_name(&path);
-    note(
+    let log_idx = note(
         log,
         FileLog {
             name: logged.clone(),
@@ -589,8 +632,11 @@ fn upload(
     );
     let (mut got, mut told) = (0u64, 0u64);
     let r = loop {
+        if cancel.load(SeqCst) {
+            break Err(None);
+        }
         match rx.blocking_recv() {
-            Some(Up::Data(b)) => {
+            Some(Up::Data(b)) if !cancel.load(SeqCst) => {
                 queued.fetch_sub(b.len() as u64, SeqCst);
                 got += b.len() as u64;
                 if got > size {
@@ -604,12 +650,22 @@ fn upload(
                     let _ = out.blocking_send(file_msg(id, json!({ "got": got })));
                 }
             }
-            Some(Up::End) if got == size => break f.sync_all().map_err(|e| Some(io_err(&e))),
-            Some(Up::End) => break Err(Some("The file arrived incomplete.".into())),
-            None => break Err(None),
+            Some(Up::End) if !cancel.load(SeqCst) && got == size => {
+                break f.sync_all().map_err(|e| Some(io_err(&e)))
+            }
+            Some(Up::End) if !cancel.load(SeqCst) => {
+                break Err(Some("The file arrived incomplete.".into()))
+            }
+            _ => break Err(None),
         }
     };
     drop(f);
+    if cancel.load(SeqCst) {
+        if let Err(re) = fs::remove_file(&part) {
+            log::warn!("remote: could not delete a partial upload: {re}");
+        }
+        return Err(None);
+    }
     if let Err(e) = r {
         if let Err(re) = fs::remove_file(&part) {
             log::warn!("remote: could not delete a partial upload: {re}");
@@ -631,13 +687,11 @@ fn upload(
     }
     let final_name = file_name(&path);
     if final_name != logged {
-        let mut l = lock(log);
-        if let Some(e) = l
-            .iter_mut()
-            .rev()
-            .find(|e| e.dir == Dir::Received && e.name == logged)
-        {
-            e.name = final_name;
+        if let Some(idx) = log_idx {
+            let mut l = lock(log);
+            if let Some(e) = l.get_mut(idx) {
+                e.name = final_name;
+            }
         }
     }
     Ok((got, path.to_string_lossy().into_owned()))
@@ -651,6 +705,7 @@ mod tests {
         Xfer {
             cancel: Arc::default(),
             acked: Arc::default(),
+            ack_cv: Arc::default(),
             up: Some((tx, Arc::new(AtomicU64::new(queued)))),
         }
     }

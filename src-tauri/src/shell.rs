@@ -48,16 +48,37 @@ fn set_phase(app: &AppHandle, p: Phase) {
     crate::commands::state_changed(app, &["updatePhase"]);
 }
 
+/// Only clear `Checking` -> `Done` at startup so a manual `Installing` is never clobbered.
+fn finish_start_phase(app: &AppHandle) {
+    let mut g = PHASE.lock().unwrap_or_else(|e| e.into_inner());
+    if *g == Phase::Checking {
+        *g = Phase::Done;
+        drop(g);
+        crate::commands::state_changed(app, &["updatePhase"]);
+    }
+}
+
 #[tauri::command]
 pub fn update_phase() -> Phase {
     PHASE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Submenu entries as (menu id, label). Empty = submenu disabled.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
     pub recents: Vec<(String, String)>,
     pub favorites: Vec<(String, String)>,
+}
+
+static TRAY_LOCK: Mutex<()> = Mutex::new(());
+static LAST_MENU: Mutex<Option<(bool, Model)>> = Mutex::new(None);
+static REFRESH_DIRTY: AtomicBool = AtomicBool::new(false);
+static REFRESH_BUSY: AtomicBool = AtomicBool::new(false);
+static GUARDS_READY: AtomicBool = AtomicBool::new(false);
+
+/// Startup finished taking multi-instance/cookie guards; login autostart may proceed.
+pub fn signal_guards_ready() {
+    GUARDS_READY.store(true, Ordering::Release);
 }
 
 /// Windows menus treat `&` as a mnemonic marker.
@@ -141,19 +162,28 @@ fn just_installed(app: &AppHandle, on: bool, at_start: bool) {
     }
 }
 
-fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+fn model_now(app: &AppHandle) -> (bool, Model) {
     let st = app.state::<AppState>();
-    let recents = crate::launch::recents::list(&crate::launch::launcher::library(&st), MAX_ITEMS);
     let hide =
         crate::settings::names_hidden(&st.settings.lock().unwrap_or_else(|e| e.into_inner()));
-    let (locked, m) = {
+    let accounts: Option<Vec<Account>> = {
         let g = st.vault.lock().unwrap_or_else(|e| e.into_inner());
-        let accounts = g.as_ref().map(|v| v.payload().accounts.as_slice());
-        (
-            g.is_none(),
-            model(g.is_none(), hide, &recents, accounts.unwrap_or(&[])),
-        )
+        g.as_ref().map(|v| v.payload().accounts.clone())
     };
+    let Some(accounts) = accounts else {
+        return (
+            true,
+            Model {
+                recents: vec![],
+                favorites: vec![],
+            },
+        );
+    };
+    let recents = crate::launch::recents::list(&crate::launch::launcher::library(&st), MAX_ITEMS);
+    (false, model(false, hide, &recents, &accounts))
+}
+
+fn build_menu_from(app: &AppHandle, locked: bool, m: &Model) -> tauri::Result<Menu<tauri::Wry>> {
     let sub = |title: &str, items: &[(String, String)]| {
         items
             .iter()
@@ -185,8 +215,68 @@ fn refresh(app: &AppHandle) {
     let Some(t) = app.tray_by_id(TRAY) else {
         return;
     };
-    if let Err(e) = build_menu(app).and_then(|m| t.set_menu(Some(m))) {
-        log::warn!("tray menu rebuild failed: {e}");
+    let cur = model_now(app);
+    {
+        let last = LAST_MENU.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref() == Some(&cur) {
+            return;
+        }
+    }
+    match build_menu_from(app, cur.0, &cur.1).and_then(|m| t.set_menu(Some(m))) {
+        Ok(()) => {
+            *LAST_MENU.lock().unwrap_or_else(|e| e.into_inner()) = Some(cur);
+        }
+        Err(e) => log::warn!("tray menu rebuild failed: {e}"),
+    }
+}
+
+/// Coalesces bursts of account/recent/vault events into at most one running + one pending rebuild.
+fn schedule_refresh(app: &AppHandle) {
+    REFRESH_DIRTY.store(true, Ordering::Release);
+    if REFRESH_BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let h = app.clone();
+    tauri::async_runtime::spawn_blocking(move || loop {
+        REFRESH_DIRTY.store(false, Ordering::Release);
+        refresh(&h);
+        if !REFRESH_DIRTY.load(Ordering::Acquire) {
+            REFRESH_BUSY.store(false, Ordering::Release);
+            if !REFRESH_DIRTY.load(Ordering::Acquire) || REFRESH_BUSY.swap(true, Ordering::AcqRel) {
+                break;
+            }
+        }
+    });
+}
+
+/// If a frameless window restored off-screen (e.g. a monitor was unplugged), center it.
+fn ensure_on_screen(w: &tauri::WebviewWindow) {
+    let (Ok(pos), Ok(size), Ok(mons)) =
+        (w.outer_position(), w.outer_size(), w.available_monitors())
+    else {
+        return;
+    };
+    if mons.is_empty() {
+        return;
+    }
+    let wx0 = pos.x;
+    let wy0 = pos.y;
+    let wx1 = wx0.saturating_add(size.width.min(i32::MAX as u32) as i32);
+    let wy1 = wy0.saturating_add(size.height.min(i32::MAX as u32) as i32);
+    let visible = mons.iter().any(|m| {
+        let a = m.work_area();
+        let mx0 = a.position.x;
+        let my0 = a.position.y;
+        let mx1 = mx0.saturating_add(a.size.width.min(i32::MAX as u32) as i32);
+        let my1 = my0.saturating_add(a.size.height.min(i32::MAX as u32) as i32);
+        let ox = wx1.min(mx1) - wx0.max(mx0);
+        let oy = wy1.min(my1) - wy0.max(my0);
+        ox >= 40 && oy >= 40
+    });
+    if !visible {
+        if let Err(e) = w.center() {
+            log::warn!("centering off-screen window failed: {e}");
+        }
     }
 }
 
@@ -195,6 +285,7 @@ pub fn show_main(app: &AppHandle) {
     let Some(w) = app.get_webview_window("main") else {
         return;
     };
+    ensure_on_screen(&w);
     for r in [w.unminimize(), w.show(), w.set_focus()] {
         if let Err(e) = r {
             log::warn!("showing the window failed: {e}");
@@ -273,7 +364,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         "open" => show_main(app),
         "lock" => {
             let a = app.clone();
-            tauri::async_runtime::spawn(async move { crate::vault::lock(&a) });
+            tauri::async_runtime::spawn_blocking(move || crate::vault::lock(&a));
         }
         // RunEvent::Exit runs `shutdown`
         "quit" => app.exit(0),
@@ -295,11 +386,13 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
     } else {
         include_bytes!("../icons/tray.png")
     };
+    let cur = model_now(app);
+    let menu = build_menu_from(app, cur.0, &cur.1)?;
     TrayIconBuilder::with_id(TRAY)
         .icon(tauri::image::Image::from_bytes(icon)?)
         .icon_as_template(mac)
         .tooltip("RMI")
-        .menu(&build_menu(app)?)
+        .menu(&menu)
         .show_menu_on_left_click(mac)
         .on_menu_event(|app, e| on_menu(app, e.id().as_ref()))
         .on_tray_icon_event(|t, e| {
@@ -313,40 +406,47 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    *LAST_MENU.lock().unwrap_or_else(|e| e.into_inner()) = Some(cur);
     Ok(())
 }
 
 /// Settings saved: apply `tray.enabled`; push the keys in `patch` that touch the OS.
 /// Err: start-on-login could not be changed (the setting is put back to the real state).
-pub fn on_settings(app: &AppHandle, patch: &Value) -> CmdResult<()> {
-    sync_tray(app);
+pub async fn on_settings(app: &AppHandle, patch: &Value) -> CmdResult<()> {
+    if patch.get("tray").is_some() {
+        sync_tray(app);
+    }
     if patch.pointer("/ui/showUsernames").is_some() {
-        let h = app.clone();
-        tauri::async_runtime::spawn_blocking(move || refresh(&h)); // favorites' labels
+        schedule_refresh(app); // favorites' labels
     }
     // E2E instance: never touch the real OS login item or the update server.
     if crate::paths::override_dir().is_some() {
         return Ok(());
     }
     if patch.pointer("/startup/launchOnLogin").is_some() {
-        use tauri_plugin_autostart::ManagerExt;
-        let al = app.autolaunch();
-        let r = if flag(app, "/startup/launchOnLogin") {
-            al.enable()
-        } else {
-            al.disable()
-        };
-        if let Err(e) = r {
-            log::error!("start on login could not be changed: {e}");
-            let actual = al.is_enabled().unwrap_or(false);
-            let fix = json!({ "startup": { "launchOnLogin": actual } });
-            if let Err(e2) = crate::commands::persist(&app.state::<AppState>(), &fix) {
-                log::error!("launchOnLogin not reset: {e2}");
+        let h = app.clone();
+        let want = flag(app, "/startup/launchOnLogin");
+        tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+            use tauri_plugin_autostart::ManagerExt;
+            let al = h.autolaunch();
+            let r = if want { al.enable() } else { al.disable() };
+            if let Err(e) = r {
+                log::error!("start on login could not be changed: {e}");
+                let actual = al.is_enabled().unwrap_or(false);
+                let fix = json!({ "startup": { "launchOnLogin": actual } });
+                if let Err(e2) = crate::commands::persist(&h.state::<AppState>(), &fix) {
+                    log::error!("launchOnLogin not reset: {e2}");
+                }
+                return Err(crate::commands::AUTOSTART_FAILED.into()); // details logged above
             }
-            return Err(crate::commands::AUTOSTART_FAILED.into()); // details logged above
-        }
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("internal error: {e}"))??;
     }
-    if patch.pointer("/updates/auto") == Some(&Value::Bool(true)) {
+    if patch.pointer("/updates/auto") == Some(&Value::Bool(true))
+        && !app.state::<AppState>().portable
+    {
         let h = app.clone();
         tauri::async_runtime::spawn(async move { quiet_check(&h).await });
     }
@@ -354,6 +454,7 @@ pub fn on_settings(app: &AppHandle, patch: &Value) -> CmdResult<()> {
 }
 
 fn sync_tray(app: &AppHandle) {
+    let _g = TRAY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match (flag(app, "/tray/enabled"), app.tray_by_id(TRAY)) {
         (true, None) => {
             if let Err(e) = create(app) {
@@ -362,6 +463,7 @@ fn sync_tray(app: &AppHandle) {
         }
         (false, Some(_)) => {
             app.remove_tray_by_id(TRAY);
+            *LAST_MENU.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         _ => {}
     }
@@ -431,10 +533,13 @@ fn login_launch(app: &AppHandle) {
     }
     let h = app.clone();
     tauri::async_runtime::spawn(async move {
-        // An update found at start installs first: its restart does the launching. Not
-        // counted below (a download, or Linux's admin prompt, can take a while).
-        while !START_CHECKED.load(Ordering::SeqCst) || update_installing() {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        // An update found at start installs first: its restart does the launching. Also wait for
+        // startup multi-instance guards before launching any Roblox client.
+        while !GUARDS_READY.load(Ordering::Acquire)
+            || !START_CHECKED.load(Ordering::SeqCst)
+            || update_installing()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
         // ponytail: one batch, no retry of an account that fails; 5 s polls for 10 min
         for _ in 0..120 {
@@ -506,21 +611,14 @@ pub fn on_close(w: &Window, api: &tauri::CloseRequestApi) {
 
 /// Setup: tray, autostart, menu refresh listeners, start minimized, quiet update checks.
 pub fn init(app: &AppHandle) {
-    sync_tray(app);
     let isolated = crate::paths::override_dir().is_some(); // E2E: no login item, no updater
-    if isolated || app.state::<AppState>().portable || !flag(app, "/updates/auto") {
+    let is_portable = app.state::<AppState>().portable;
+    if isolated || is_portable || !flag(app, "/updates/auto") {
         set_phase(app, Phase::Done); // no check this start: the update screen steps aside
-    }
-    if !isolated {
-        read_autostart(app);
     }
     for ev in ["accounts://changed", "recents://changed", "vault://locked"] {
         let h = app.clone();
-        // off the emitter's thread: emitters may hold locks build_menu takes
-        app.listen_any(ev, move |_| {
-            let h = h.clone();
-            tauri::async_runtime::spawn_blocking(move || refresh(&h));
-        });
+        app.listen_any(ev, move |_| schedule_refresh(&h));
     }
     // The page asks for the window when a tray play has nothing to launch, so its toast is seen.
     let h = app.clone();
@@ -531,25 +629,38 @@ pub fn init(app: &AppHandle) {
     // That update installed itself while RMI was starting: this restart is still the start.
     let still_starting = flag(app, AT_START);
     if updated {
-        just_installed(app, false, false);
+        let h = app.clone();
+        tauri::async_runtime::spawn_blocking(move || just_installed(&h, false, false));
     }
     let autostart = std::env::args().any(|a| a == AUTOSTART_ARG);
     // Not after an update the user installed mid-session: accounts they closed stay closed.
     let login = autostart && (!updated || still_starting);
-    let minimized = !updated && autostart && flag(app, "/startup/minimized");
-    if !minimized || app.tray_by_id(TRAY).is_none() {
+    let minimized = (!updated || still_starting) && autostart && flag(app, "/startup/minimized");
+    if !minimized {
+        // Show the main window first so tray/autostart setup never delays first paint.
         show_main(app);
-        if minimized {
+        sync_tray(app);
+    } else {
+        sync_tray(app);
+        if app.tray_by_id(TRAY).is_none() {
+            show_main(app);
             if let Some(Err(e)) = app.get_webview_window("main").map(|w| w.minimize()) {
                 log::warn!("start minimized failed: {e}");
             }
         }
     }
     if isolated {
+        START_CHECKED.store(true, Ordering::SeqCst);
         return;
     }
+    let h_as = app.clone();
+    tauri::async_runtime::spawn_blocking(move || read_autostart(&h_as));
     if login {
         login_launch(app);
+    }
+    if is_portable {
+        START_CHECKED.store(true, Ordering::SeqCst);
+        return;
     }
     let h = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -578,7 +689,7 @@ pub fn init(app: &AppHandle) {
                 }
             }
             if at_start {
-                set_phase(&h, Phase::Done); // up to date, offline, or the install failed
+                finish_start_phase(&h); // up to date, offline, or the install failed
             }
             at_start = false;
             START_CHECKED.store(true, Ordering::SeqCst);
@@ -721,20 +832,30 @@ async fn install_held(
         }
     };
     let bytes = u.download(on_chunk, || {}).await.map_err(fail)?;
+    // Nobody asked for this restart: check before pausing background work so a busy launch
+    // doesn't bounce automation/watcher unnecessarily.
+    if at_start && crate::launch::launcher::busy() {
+        return Err("a launch is running; the update waits for the next start".into());
+    }
     // Windows exits inside `install` (no RunEvent::Exit): stop background work first, but keep
     // the vault open so a failure still shows in Settings. Elsewhere restart() -> Exit -> shutdown.
     let was_running = cfg!(windows) && pause(&app).await;
-    // Nobody asked for this restart: a launch begun since RMI opened is not cut off.
-    // ponytail: a batch starting in the instant after this check still is.
     if at_start && crate::launch::launcher::busy() {
         if cfg!(windows) {
             resume(&app, was_running).await;
         }
         return Err("a launch is running; the update waits for the next start".into());
     }
+    if cfg!(windows) {
+        crate::accounts::signin::close_session_windows(&app);
+    }
     // Settings write and installer run block: off the async workers.
     let a = app.clone();
     let done = tauri::async_runtime::spawn_blocking(move || {
+        if cfg!(windows) {
+            // Windows exits inside u.install(): never leave a copied secret on the clipboard.
+            crate::accounts::cmds::clear_secret_clip(&a.state::<AppState>().accounts);
+        }
         // Set before install: Windows relaunches from inside it.
         just_installed(&a, true, at_start);
         let r = u.install(bytes);

@@ -161,7 +161,8 @@ export async function sendTo(accounts: AccountView[], target: RemoteTarget): Pro
           : t("elsewhere.sent", { n: ok.length, device }),
       );
     }
-    if (ok.length < go.length) toast(t("elsewhere.stayedHere", { n: go.length - ok.length }));
+    if (ok.length < go.length && !old)
+      toast(t("elsewhere.stayedHere", { n: go.length - ok.length }));
     if (still.length) toast(t("elsewhere.notClosed", { n: still.length }));
     // a computer with an older RMI runs some of them: it has to update before they can move
     if (old) toast(t("elsewhere.updateFirst", { device: old }));

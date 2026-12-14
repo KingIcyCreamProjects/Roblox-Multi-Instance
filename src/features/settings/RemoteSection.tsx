@@ -113,16 +113,20 @@ export function RemoteExtras() {
     if (codeLive === false) setCode(null);
   }, [codeLive]);
 
-  // the refresh after it: codeLive turns true, so its later false hides the code
+  // Cancel any stale remoteStatus fetch before showing the new code and mark codeLive true
+  // optimistically, so a pre-existing codeLive:false cannot erase a fresh code and a fast
+  // consumption always transitions true -> false.
   const showCode = () =>
-    act("code", () =>
-      call("remote_pair_code").then((c) => {
-        // one reading for both: a millisecond between two would show 5:01 for a 5:00 code
-        const at = Date.now();
-        setNow(at);
-        setCode({ code: c.code, until: at + c.expiresInSec * 1000 });
-      }),
-    );
+    act("code", async () => {
+      await qc.cancelQueries({ queryKey: ["remoteStatus"] });
+      const c = await call("remote_pair_code");
+      const at = Date.now();
+      setNow(at);
+      setCode({ code: c.code, until: at + c.expiresInSec * 1000 });
+      qc.setQueryData<RemoteStatus>(["remoteStatus"], (cur) =>
+        cur ? { ...cur, codeLive: true } : cur,
+      );
+    });
 
   const statusText = !saved
     ? t("rs.off")

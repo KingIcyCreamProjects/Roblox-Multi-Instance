@@ -1068,6 +1068,8 @@ const en = {
   "friend.newPw": "New password",
   "friend.newPwAsk": "Sign your friend out and make a new password?",
   "friend.pwNew": "New password set. Your friend was signed out.",
+  "friend.passwordMemoryOnly":
+    "The new friend password could not be saved. It works until RMI closes; generate a new one after a restart.",
   "friend.linkNoUrl": "Add a public address first.",
   "friend.linkUnsaved": "Save to copy the new link.",
   "friend.accounts": "Accounts your friend can control",

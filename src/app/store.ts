@@ -40,7 +40,7 @@ type UiState = {
 };
 
 export const useUi = create<UiState>((set) => ({
-  route: "accounts",
+  route: "home",
   lastError: null,
   moreErrors: [],
   sel: emptySel,

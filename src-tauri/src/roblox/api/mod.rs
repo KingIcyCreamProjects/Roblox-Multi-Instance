@@ -11,6 +11,15 @@ pub mod servers;
 pub mod thumbnails;
 pub mod users;
 
+/// Deserialize `null` as `T::default()` (used alongside `#[serde(default)]` for missing fields).
+pub(crate) fn null_default<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::Deserialize<'de>,
+{
+    Ok(<Option<T> as serde::Deserialize>::deserialize(d)?.unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

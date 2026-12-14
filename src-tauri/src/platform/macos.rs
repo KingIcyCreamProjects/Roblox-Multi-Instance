@@ -5,7 +5,9 @@
 //! the Accessibility API (`ax`), which needs RMI allowed under Privacy & Security.
 
 use super::{Capabilities, Guard, Held, Platform, RobloxInstall};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use zeroize::Zeroizing;
@@ -84,7 +86,19 @@ pub fn has_tracker(cmd: &str, t: &str) -> bool {
 
 /// An unreadable process list counts as alive: never "closed" on a failed read.
 fn alive(pid: u32, started: i64) -> bool {
-    snapshot().is_none_or(|all| all.iter().any(|p| p.0 == pid && p.2 == started))
+    let mut s = System::new();
+    let target = Pid::from_u32(pid);
+    let me = Pid::from_u32(std::process::id());
+    s.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[target, me]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    if s.process(me).is_none() {
+        return true;
+    }
+    s.process(target)
+        .is_some_and(|p| p.name() == PLAYER && p.start_time() as i64 == started)
 }
 
 /// Close `pid` if it is still the same Roblox player (`started` s, `tracker`): SIGTERM,
@@ -103,7 +117,19 @@ pub fn close_verified(
         return Err("That process is no longer this Roblox client.".into());
     }
     let pid_t = pid as libc::pid_t;
-    for sig in [libc::SIGTERM, libc::SIGKILL] {
+    for (i, sig) in [libc::SIGTERM, libc::SIGKILL].into_iter().enumerate() {
+        if i > 0 {
+            // Re-verify before SIGKILL so a reused PID or unreadable snapshot is never killed.
+            let Some(cur) = snapshot() else {
+                return Ok(false);
+            };
+            let same = cur
+                .iter()
+                .any(|p| p.0 == pid && p.2 == st && tracker.is_none_or(|t| has_tracker(&p.1, t)));
+            if !same {
+                return Ok(true);
+            }
+        }
         // SAFETY: plain signal to a pid just re-checked to be this client.
         unsafe { libc::kill(pid_t, sig) };
         let end = Instant::now() + Duration::from_secs(1);
@@ -211,8 +237,20 @@ impl Platform for MacOs {
         if !ax::trusted(false) {
             return Err(std::io::Error::other(ax::NOT_TRUSTED));
         }
+        // A newer poll for the same tracker (quick relaunch) supersedes this one.
+        static POLLS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+        let poll = |bump: bool| {
+            let mut g = POLLS.lock().unwrap_or_else(PoisonError::into_inner);
+            let n = g.entry(tracker_id.to_owned()).or_default();
+            *n += u64::from(bump);
+            *n
+        };
+        let me = poll(true);
         let end = Instant::now() + Duration::from_secs(45);
         while Instant::now() < end {
+            if poll(false) != me {
+                return Err(std::io::Error::other("superseded by a newer launch"));
+            }
             for pid in tracked(tracker_id)
                 .into_iter()
                 .filter(|p| !skip.contains(p))
@@ -252,9 +290,16 @@ impl Platform for MacOs {
     }
 
     fn minimize(&self, clients: &[(u32, String)]) -> usize {
+        if clients.is_empty() {
+            return 0;
+        }
+        let live: HashSet<(u32, String)> = players()
+            .into_iter()
+            .filter_map(|(pid, cmd, _)| Some((pid, crate::watcher::tracker_from_cmdline(&cmd)?)))
+            .collect();
         clients
             .iter()
-            .filter(|(pid, t)| tracked(t).contains(pid))
+            .filter(|(pid, t)| live.contains(&(*pid, t.clone())))
             .flat_map(|(pid, _)| ax::windows(*pid))
             .filter(|w| ax::set_minimized(w, true))
             .count()
@@ -273,6 +318,9 @@ impl Platform for MacOs {
         let prev = ax::frontmost_pid();
         let mut n = 0;
         for (pid, _, _) in players() {
+            if self.idle_ms().is_some_and(|ms| ms < 1000) {
+                break;
+            }
             if !ax::activate(pid) {
                 continue;
             }
@@ -327,9 +375,8 @@ pub fn ordered_windows(order: &[(String, String)], keep: usize) -> Vec<(usize, u
     let wins = players()
         .into_iter()
         .flat_map(|(pid, cmd, _)| {
-            let rank = order
-                .iter()
-                .position(|(t, _)| has_tracker(&cmd, t))
+            let rank = crate::watcher::tracker_from_cmdline(&cmd)
+                .and_then(|tr| order.iter().position(|(t, _)| t.as_str() == tr))
                 .unwrap_or(usize::MAX);
             ax::windows(pid).into_iter().map(move |w| (rank, pid, w))
         })

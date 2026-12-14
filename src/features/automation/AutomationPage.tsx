@@ -473,7 +473,7 @@ function Panel({ a }: { a: AutomationAccount }) {
       <ConsoleView key={a.account} a={a} />
       <section aria-label={t("auto.controls")} className="flex flex-col gap-2">
         <h3 className="text-12 font-semibold text-text-2">{t("auto.controls")}</h3>
-        <Controls account={a.account} controls={a.controls} />
+        <Controls key={a.account} account={a.account} controls={a.controls} />
       </section>
       <div className="h-px bg-hairline" />
       <RelaunchDelay key={`d-${a.account}`} a={a} />

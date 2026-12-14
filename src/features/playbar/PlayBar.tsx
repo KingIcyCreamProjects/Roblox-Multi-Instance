@@ -5,7 +5,15 @@ import { Check, ChevronUp, Grid2X2, Play, TriangleAlert, X } from "lucide-react"
 import { motion, useReducedMotionConfig } from "motion/react";
 import { createPortal } from "react-dom";
 import { toast } from "@/components/Toasts";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
 import { Avatar } from "@/features/accounts/AccountRow";
@@ -16,7 +24,7 @@ import { call, type AccountView, type LaunchMode, type LaunchTarget } from "@/li
 import { t } from "@/lib/i18n";
 import { Chip } from "./DestChip";
 import { ServerPick } from "./ServerPick";
-import { targetFromBar, usePlayBar } from "./store";
+import { namesServer, targetFromBar, usePlayBar } from "./store";
 import { launchBlocked, useBatchStates, useLaunch, usePlay } from "./usePlay";
 
 const EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
@@ -213,10 +221,6 @@ const hasTarget = (x?: LaunchTarget | null) => !!(x?.placeId || x?.privateLink);
 const hasSavedTarget = (a: AccountView, groupTargets: Record<string, LaunchTarget> = {}) =>
   hasTarget(a.launchTarget) || hasTarget(groupTargets[a.group]);
 
-/** The destination itself picks a server: private link, game instance or share link. */
-const namesServer = (d: string) =>
-  /privateServerLinkCode=|gameInstanceId=|\/share(-links)?\b/i.test(d);
-
 function blockReason(
   sel: AccountView[],
   bar: { destination: string; server: string; mode: LaunchMode },
@@ -360,7 +364,10 @@ export function PlayBar() {
   });
   const qc = useQueryClient();
   const [gridOpen, setGridOpen] = useState(false);
-  const sel = (list?.accounts ?? []).filter((a) => ids.includes(a.id));
+  const sel = useMemo(() => {
+    const idSet = new Set(ids);
+    return (list?.accounts ?? []).filter((a) => idSet.has(a.id));
+  }, [list?.accounts, ids]);
   const groupTargets = list?.groupTargets ?? {};
   const reason = blockReason(sel, { destination, server, mode }, caps, rbx?.installed);
   const running = useLaunch((s) => !!s.batch);
@@ -427,6 +434,11 @@ export function PlayBar() {
               <span className="truncate" data-pii={destName ? undefined : true}>
                 {t("playbar.dest", { dest: destName ?? destination.trim() })}
               </span>
+              {mode !== "any" && (
+                <span className="shrink-0 rounded-chip bg-surface-3 px-1.5 py-0.5 text-11 font-medium text-text-2">
+                  {t(`mode.${mode}`)}
+                </span>
+              )}
               <button
                 type="button"
                 aria-label={t("playbar.destClear")}

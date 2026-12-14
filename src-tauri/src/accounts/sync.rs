@@ -3,14 +3,15 @@
 
 use super::cmds::{emit_changed, thumb_file};
 use super::{map_presence, now_iso, session_of, set_session, SessionState};
-use crate::commands::{guard, Gen};
+use crate::commands::{blocking, guard, Gen};
 use crate::roblox::{
     api::{games, presence, thumbnails, users},
     RobloxClient, RobloxError, Secret,
 };
 use crate::AppState;
-use std::collections::HashSet;
-use std::sync::atomic::Ordering::SeqCst;
+use futures_util::stream::{self, StreamExt};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::PoisonError;
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Manager};
@@ -69,7 +70,8 @@ async fn presence_loop(app: AppHandle) {
 }
 
 async fn presence_tick(app: &AppHandle) {
-    let st = app.state::<AppState>();
+    let st_guard = app.state::<AppState>();
+    let st: &AppState = &st_guard;
     let start = Gen::now(&st.lock_gen);
     // Authenticated presence shows game info; use the first account with a good session.
     let snap = guard(&st.vault).as_ref().map(|v| {
@@ -101,7 +103,8 @@ async fn presence_tick(app: &AppHandle) {
         .collect();
     let (res, dead) = fetch_presence(&st.roblox, &uids, owner.as_ref().map(|(_, c)| c)).await;
     if let (true, Some((id, c))) = (dead, &owner) {
-        match super::cmds::expire_session(&st, id, c) {
+        let (id, c) = (id.clone(), Secret::new(c.expose()));
+        match blocking(app, move |st| super::cmds::expire_session(st, &id, &c)).await {
             Ok(true) => emit_changed(app),
             Ok(false) => {}
             Err(e) => log::debug!("session state not saved: {e}"),
@@ -114,8 +117,11 @@ async fn presence_tick(app: &AppHandle) {
             return;
         }
     };
-    let names = game_names(&st, pres.iter().filter_map(|p| p.universe_id).collect()).await;
+    let names = game_names(st, pres.iter().filter_map(|p| p.universe_id).collect()).await;
     let now = now_iso();
+    let pres_by_uid: HashMap<u64, &presence::Presence> =
+        pres.iter().map(|p| (p.user_id, p)).collect();
+    let id_to_uid: HashMap<&str, u64> = ids.iter().map(|(i, u)| (i.as_str(), *u)).collect();
     let mut changed = false;
     {
         let mut map = st
@@ -129,12 +135,13 @@ async fn presence_tick(app: &AppHandle) {
         // entries for removed accounts, or users Roblox no longer reports, go
         let before = map.len();
         map.retain(|id, _| {
-            ids.iter()
-                .any(|(i, u)| i == id && pres.iter().any(|p| p.user_id == *u))
+            id_to_uid
+                .get(id.as_str())
+                .is_some_and(|u| pres_by_uid.contains_key(u))
         });
         changed |= map.len() != before;
         for (id, uid) in &ids {
-            let Some(p) = pres.iter().find(|p| p.user_id == *uid) else {
+            let Some(&p) = pres_by_uid.get(uid) else {
                 continue;
             };
             let name = p.universe_id.and_then(|u| names.get(&u).cloned());
@@ -265,7 +272,8 @@ impl Drop for Flight {
 /// `false` = skipped (locked, or a lock happened mid-pass). Results that couldn't be saved
 /// are dropped but the pass still counts.
 pub(crate) async fn validate(app: &AppHandle, ids: Option<Vec<String>>, _flight: Flight) -> bool {
-    let st = app.state::<AppState>();
+    let st_guard = app.state::<AppState>();
+    let st: &AppState = &st_guard;
     let start = Gen::now(&st.lock_gen);
     let list: Vec<(String, Secret)> = match guard(&st.vault).as_ref() {
         Some(v) => {
@@ -281,36 +289,74 @@ pub(crate) async fn validate(app: &AppHandle, ids: Option<Vec<String>>, _flight:
         }
         None => return false,
     };
+    let stopped = AtomicBool::new(false);
     let mut results = Vec::with_capacity(list.len());
-    for (id, c) in list {
-        if !start.current(&st.lock_gen) {
-            return false; // locked: stop; cookies drop (zeroized) here
+    let mut s = stream::iter(list)
+        .map(|(id, c)| {
+            let stopped = &stopped;
+            async move {
+                if stopped.load(Relaxed) || !start.current(&st.lock_gen) {
+                    stopped.store(true, Relaxed);
+                    return None;
+                }
+                let r = users::authenticated(&st.roblox, &c).await;
+                if !start.current(&st.lock_gen) {
+                    stopped.store(true, Relaxed);
+                    return None;
+                }
+                Some(Checked {
+                    id,
+                    cookie: c,
+                    session: session_of(&r),
+                    user: r.ok(),
+                })
+            }
+        })
+        .buffer_unordered(8);
+    while let Some(item) = s.next().await {
+        match item {
+            Some(c) => results.push(c),
+            None => return false, // locked: stop; cookies drop (zeroized) here
         }
-        let r = users::authenticated(&st.roblox, &c).await;
-        results.push(Checked {
-            id,
-            cookie: c,
-            session: session_of(&r),
-            user: r.ok(),
-        });
     }
-    {
+    if !start.current(&st.lock_gen) {
+        return false;
+    }
+    let h = app.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let st = h.state::<AppState>();
         let mut g = guard(&st.vault);
-        let Some(v) = g.as_mut() else { return false };
+        let v = g.as_mut()?;
         if !start.current(&st.lock_gen) {
-            return false;
+            return None;
         }
-        let before = v.payload().clone();
-        if apply_checks(v.payload_mut(), results, &now_iso()) {
+        let mut before = v.payload().clone();
+        let changed = if apply_checks(v.payload_mut(), results, &now_iso()) {
             if let Err(e) = v.save() {
                 // Memory must match disk: the pass is dropped. Still counts as run, so the
                 // next try waits the normal interval (no 5 s retry storm against Roblox).
                 *v.payload_mut() = before;
                 log::warn!("saving session states failed: {}", crate::commands::verr(e));
+                false
+            } else {
+                before.wipe();
+                true
             }
-        }
+        } else {
+            before.wipe();
+            false
+        };
+        Some(changed)
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(changed) = outcome else {
+        return false;
+    };
+    if changed {
+        emit_changed(app);
     }
-    emit_changed(app);
     true
 }
 
@@ -341,6 +387,12 @@ pub(crate) fn apply_checks(
     for id in lost {
         dirty |= set_session(p, &id, SessionState::Expired, None);
     }
+    let by_id: HashMap<String, usize> = p
+        .accounts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.id.clone(), i))
+        .collect();
     for c in results
         .into_iter()
         .filter(|c| c.session != SessionState::Unknown)
@@ -352,13 +404,12 @@ pub(crate) fn apply_checks(
         if !same {
             continue; // cookie replaced (re-sign-in, paste) while we were checking
         }
+        let Some(&idx) = by_id.get(&c.id) else {
+            continue;
+        };
         // A cookie that signs in as someone else (mis-paired import) is no good session for
         // this account: it needs a sign-in. The cookie itself is kept, and the row keeps its name.
-        let saved_uid = p
-            .accounts
-            .iter()
-            .find(|a| a.id == c.id)
-            .and_then(|a| a.user_id);
+        let saved_uid = p.accounts[idx].user_id;
         let other = match (&c.user, saved_uid) {
             (Some(u), Some(x)) if u.id != x => {
                 // RMI's own id: a Roblox user id resolves publicly to the username
@@ -375,10 +426,8 @@ pub(crate) fn apply_checks(
         } else {
             c.session
         };
-        dirty |= set_session(p, &c.id, session, None);
-        let Some(a) = p.accounts.iter_mut().find(|a| a.id == c.id) else {
-            continue;
-        };
+        let _ = set_session(p, &c.id, session, None);
+        let a = &mut p.accounts[idx];
         a.last_validated_at = Some(now.to_owned());
         dirty = true; // saved too, or the next unlock forgets the check
         if let Some(u) = c.user.filter(|_| !other) {
@@ -408,16 +457,16 @@ fn images_on(app: &AppHandle) -> bool {
         .unwrap_or(true)
 }
 
-async fn save_image(st: &AppState, url: &str, dest: &std::path::Path) -> bool {
+async fn save_image(st: &AppState, url: &str, dest: std::path::PathBuf) -> bool {
     match st.roblox.get_cdn(url).await {
-        Ok(b) => {
+        Ok(b) => tokio::task::spawn_blocking(move || {
             let r = dest
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .and_then(|_| {
                     // own temp name: concurrent fetches of one image never share a .tmp
                     let tmp = dest.with_extension(format!("{}.tmp", super::new_id()));
-                    let r = std::fs::write(&tmp, &b).and_then(|_| std::fs::rename(&tmp, dest));
+                    let r = std::fs::write(&tmp, &b).and_then(|_| std::fs::rename(&tmp, &dest));
                     if r.is_err() {
                         let _ = std::fs::remove_file(&tmp);
                     }
@@ -425,7 +474,9 @@ async fn save_image(st: &AppState, url: &str, dest: &std::path::Path) -> bool {
                 });
             r.inspect_err(|e| log::warn!("thumbnail write failed: {e}"))
                 .is_ok()
-        }
+        })
+        .await
+        .unwrap_or(false),
         Err(e) => {
             log::debug!("thumbnail download: {e}");
             false
@@ -438,20 +489,32 @@ pub async fn headshots(app: &AppHandle) {
     if !images_on(app) {
         return;
     }
-    let st = app.state::<AppState>();
-    let need: Vec<u64> = match guard(&st.vault).as_ref() {
+    let st_guard = app.state::<AppState>();
+    let st: &AppState = &st_guard;
+    let start = Gen::now(&st.lock_gen);
+    let uids: Vec<u64> = match guard(&st.vault).as_ref() {
         Some(v) => v
             .payload()
             .accounts
             .iter()
             .filter_map(|a| a.user_id)
-            .filter(|u| !fresh(&thumb_file(&st, *u, 48)))
             .collect::<HashSet<_>>()
             .into_iter()
             .collect(),
         None => return,
     };
-    if need.is_empty() {
+    if uids.is_empty() {
+        return;
+    }
+    let thumbs_dir = st.paths.cache.join("thumbs");
+    let need: Vec<u64> = tokio::task::spawn_blocking(move || {
+        uids.into_iter()
+            .filter(|u| !fresh(&thumbs_dir.join(format!("{u}-48.png"))))
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+    if need.is_empty() || !start.current(&st.lock_gen) {
         return;
     }
     let thumbs = match thumbnails::headshots(&st.roblox, &need, "48x48").await {
@@ -461,13 +524,30 @@ pub async fn headshots(app: &AppHandle) {
             return;
         }
     };
+    if !start.current(&st.lock_gen) {
+        return;
+    }
+    let jobs: Vec<(u64, String)> = thumbs
+        .into_iter()
+        .filter(|t| t.state == "Completed")
+        .filter_map(|t| Some((t.target_id, t.image_url?)))
+        .collect();
     let mut any = false;
-    for t in thumbs {
-        if let (true, Some(url)) = (t.state == "Completed", t.image_url.as_deref()) {
-            any |= save_image(&st, url, &thumb_file(&st, t.target_id, 48)).await;
+    let mut s = stream::iter(jobs)
+        .map(|(uid, url)| async move {
+            if !start.current(&st.lock_gen) {
+                return false;
+            }
+            save_image(st, &url, thumb_file(st, uid, 48)).await
+        })
+        .buffer_unordered(8);
+    while let Some(ok) = s.next().await {
+        any |= ok;
+        if !start.current(&st.lock_gen) {
+            return;
         }
     }
-    if any {
+    if any && start.current(&st.lock_gen) {
         emit_changed(app);
     }
 }
@@ -479,16 +559,31 @@ pub fn kick_headshots(app: &AppHandle) {
 
 /// Cached 420x420 full-body PNG path, fetched when missing or stale.
 pub async fn avatar_full(app: &AppHandle, user_id: u64) -> Option<String> {
-    let st = app.state::<AppState>();
-    let f = thumb_file(&st, user_id, 420);
-    if !fresh(&f) && images_on(app) {
+    let st_guard = app.state::<AppState>();
+    let st: &AppState = &st_guard;
+    let start = Gen::now(&st.lock_gen);
+    let f = thumb_file(st, user_id, 420);
+    let f_check = f.clone();
+    let is_fresh = tokio::task::spawn_blocking(move || fresh(&f_check))
+        .await
+        .unwrap_or(false);
+    if !is_fresh && images_on(app) && start.current(&st.lock_gen) {
         if let Ok(Some(t)) = thumbnails::avatar(&st.roblox, user_id, "420x420").await {
-            if let (true, Some(url)) = (t.state == "Completed", t.image_url.as_deref()) {
-                save_image(&st, url, &f).await;
+            if start.current(&st.lock_gen) {
+                if let (true, Some(url)) = (t.state == "Completed", t.image_url.as_deref()) {
+                    save_image(st, url, f.clone()).await;
+                }
             }
         }
     }
-    f.is_file().then(|| f.display().to_string())
+    if !start.current(&st.lock_gen) {
+        return None;
+    }
+    let f_out = f.clone();
+    let exists = tokio::task::spawn_blocking(move || f_out.is_file())
+        .await
+        .unwrap_or(false);
+    exists.then(|| f.display().to_string())
 }
 
 #[cfg(test)]

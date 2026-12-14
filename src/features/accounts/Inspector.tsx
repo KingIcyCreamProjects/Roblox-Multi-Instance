@@ -45,7 +45,8 @@ export const PANEL_W = "w-[25rem] max-w-[42%] shrink-0 rounded-panel";
 export const Inspector = memo(function Inspector({ list }: { list: AccountsList }) {
   const ids = useUi((u) => u.sel.ids);
   const selGroup = useUi((u) => u.selGroup);
-  const picked = list.accounts.filter((a) => ids.includes(a.id));
+  const idSet = new Set(ids);
+  const picked = list.accounts.filter((a) => idSet.has(a.id));
   // a header click selects the group; any other selection change clears selGroup
   const group =
     selGroup && picked.length && picked.every((a) => a.group === selGroup) ? selGroup : null;
@@ -115,8 +116,11 @@ function DestEditor({
   const id = useId();
   const [text, setText] = useState(initial);
   const [bad, setBad] = useState<MsgKey | null>(null);
+  const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<LaunchMode>(saved?.mode ?? (saved?.jobId ? "specific" : "any"));
   const [job, setJob] = useState(saved?.jobId ?? "");
+  const textRef = useRef(text);
+  textRef.current = text;
   // saved value changed (our Save, Clear, or elsewhere): resync in place, no remount (keeps focus)
   // keyed on the whole saved target: a new mode or JobId on the same place resyncs too
   const savedKey = `${initial}\0${JSON.stringify(saved ?? null)}`;
@@ -138,12 +142,13 @@ function DestEditor({
       (mode !== (saved?.mode ?? (saved?.jobId ? "specific" : "any")) ||
         job.trim() !== (saved?.jobId ?? "")));
   const submit = () => {
-    if (!text.trim() || !dirty) return;
+    if (busy || !text.trim() || !dirty) return;
     if (!place) return setBad("dest.invalid");
     if (!parsed || (showMode && mode === "specific" && !parsed.jobId))
       return setBad("play.noServer");
     setBad(null);
-    void onSave(parsed);
+    setBusy(true);
+    void onSave(parsed).finally(() => setBusy(false));
   };
   return (
     <div className="flex flex-col gap-4">
@@ -203,22 +208,30 @@ function DestEditor({
         </div>
       )}
       <div className="flex gap-2">
-        <Button variant="primary" disabled={!text.trim() || !dirty} onClick={submit}>
+        <Button variant="primary" disabled={busy || !text.trim() || !dirty} onClick={submit}>
           <Save size={14} strokeWidth={1.75} />
           {t("dest.save")}
         </Button>
         {onClear && (
           <Button
-            onClick={() =>
-              // a failed write keeps the field on what is still saved
-              void onClear().then((ok) => {
-                if (!ok) return;
-                setText("");
-                setMode("any");
-                setJob("");
-                setBad(null);
-              })
-            }
+            disabled={busy}
+            onClick={() => {
+              if (busy) return;
+              const typedBefore = textRef.current;
+              setBusy(true);
+              // a failed write keeps the field on what is still saved; mid-clear typing is preserved
+              void onClear()
+                .then((ok) => {
+                  if (!ok) return;
+                  if (textRef.current === typedBefore) {
+                    setText("");
+                    setMode("any");
+                    setJob("");
+                  }
+                  setBad(null);
+                })
+                .finally(() => setBusy(false));
+            }}
           >
             {t("dest.clear")}
           </Button>
@@ -247,20 +260,9 @@ function GroupPanel({ name, list }: { name: string; list: AccountsList }) {
     .sort((x, y) => Number(y.pinned) - Number(x.pinned) || x.order - y.order);
   const ids = members.map((a) => a.id);
   const saved = list.groupTargets[name] ?? null;
-  // every member's own (one atomic write), then the group's; a failed group write puts the
-  // members' old targets back, so the two never disagree
+  // one atomic vault save updates the group target and every member's launchTarget together
   const apply = async (target: LaunchTarget | null) => {
-    const before = new Map<string, string[]>();
-    for (const a of members) {
-      const k = JSON.stringify(a.launchTarget ?? null);
-      before.set(k, [...(before.get(k) ?? []), a.id]);
-    }
-    let ok = await act.updateMany(ids, { launchTarget: target });
-    if (ok && !(await act.setGroupTarget(name, target))) {
-      ok = false;
-      for (const [k, back] of before)
-        await act.updateMany(back, { launchTarget: JSON.parse(k) as LaunchTarget | null });
-    }
+    const ok = await act.setGroupTarget(name, target, true);
     if (!ok) toast(t("dest.saveFailed"));
     else if (namesHidden(qc))
       toast(t(target ? "dest.savedGroupAnon" : "dest.clearedGroupAnon", { n: ids.length }));
@@ -606,6 +608,7 @@ function NumField({
 }) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
+  const cancelled = useRef(false);
   const shown = draft ?? (value === null ? "" : String(value));
   const n = Number(shown.trim());
   const bad = draft !== null && draft.trim() !== "" && (!Number.isInteger(n) || n < 1 || n > max);
@@ -620,13 +623,25 @@ function NumField({
         placeholder={t("inspector.fpsGlobal")}
         aria-invalid={bad}
         aria-describedby={bad ? `${id}-err` : undefined}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          cancelled.current = false;
+          setDraft(e.target.value);
+        }}
         onBlur={() => {
-          // invalid input reverts to the saved value
-          if (draft !== null && !bad) onCommit(draft.trim() === "" ? null : n);
+          // invalid or cancelled input reverts to the saved value; unchanged values skip saving
+          const next = draft !== null && draft.trim() !== "" ? n : null;
+          if (!cancelled.current && draft !== null && !bad && next !== value) onCommit(next);
+          cancelled.current = false;
           setDraft(null);
         }}
-        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") {
+            cancelled.current = true;
+            setDraft(null);
+            e.currentTarget.blur();
+          }
+        }}
         className={clsx(inputCls, "h-8 w-32 tnum", bad && "border-error focus:border-error")}
       />
       {bad && (

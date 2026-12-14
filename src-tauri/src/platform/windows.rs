@@ -1,6 +1,6 @@
 use super::{Capabilities, Gpu, Guard, Platform, RobloxInstall};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
@@ -14,9 +14,9 @@ use windows_sys::Wdk::System::Threading::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND,
-        INVALID_HANDLE_VALUE, LPARAM, LRESULT, RECT, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
-        WPARAM,
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, FILETIME, HANDLE,
+        HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, RECT, UNICODE_STRING, WAIT_OBJECT_0,
+        WAIT_TIMEOUT, WPARAM,
     },
     Graphics::{
         Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
@@ -36,7 +36,7 @@ use windows_sys::Win32::{
         Registry::{RegGetValueW, HKEY_CLASSES_ROOT, RRF_RT_REG_SZ},
         Threading::{
             CreateEventW, CreateMutexW, GetProcessTimes, OpenEventW, OpenMutexW, OpenProcess,
-            QueryFullProcessImageNameW, ReleaseMutex, SetEvent, TerminateProcess,
+            QueryFullProcessImageNameW, ReleaseMutex, ResetEvent, SetEvent, TerminateProcess,
             WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, DETACHED_PROCESS,
             EVENT_MODIFY_STATE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
@@ -47,12 +47,13 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
             GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindow,
-            GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
-            IsWindow, IsWindowVisible, IsZoomed, PostMessageW, RegisterClassW, SendMessageTimeoutW,
-            SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync,
-            SystemParametersInfoW, GW_OWNER, HWND_TOP, LWA_ALPHA, MSG, SMTO_ABORTIFHUNG,
-            SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MINIMIZE,
-            SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WM_CLOSE, WM_PAINT, WM_SETTEXT, WM_TIMER,
+            GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+            IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+            RegisterClassW, SendMessageTimeoutW, SetLayeredWindowAttributes, SetTimer,
+            SetWindowPlacement, SetWindowPos, ShowWindow, ShowWindowAsync, SystemParametersInfoW,
+            GW_OWNER, HWND_TOP, LWA_ALPHA, MSG, SMTO_ABORTIFHUNG, SPI_GETWORKAREA, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MINIMIZE, SW_SHOWMINNOACTIVE,
+            SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WM_CLOSE, WM_PAINT, WM_SETTEXT, WM_TIMER,
             WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
             WS_EX_TRANSPARENT, WS_POPUP,
         },
@@ -77,7 +78,7 @@ mod nudge {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect,
         GetWindowThreadProcessId, IsIconic, IsWindow, SetCursorPos, SetForegroundWindow,
-        ShowWindow, ShowWindowAsync, WindowFromPoint, GA_ROOT, SW_SHOWMINNOACTIVE,
+        ShowWindow, ShowWindowAsync, WindowFromPoint, GA_ROOT, SW_MINIMIZE, SW_SHOWMINNOACTIVE,
         SW_SHOWNOACTIVATE,
     };
 
@@ -85,7 +86,10 @@ mod nudge {
     const CHAT: (i32, i32) = (138, 33);
 
     use std::ptr::null_mut;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    use std::sync::atomic::{
+        AtomicBool, AtomicU64,
+        Ordering::{AcqRel, Acquire, Relaxed, Release},
+    };
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::SystemInformation::GetTickCount64;
     use windows_sys::Win32::System::Threading::{
@@ -138,13 +142,17 @@ mod nudge {
     /// GetLastInputInfo is also reset by injected input (other tools, our own clicks) and by
     /// some devices, so it can read 0 forever. Only timestamps are kept, never keys.
     /// `None` (anti-AFK paused) when a hook could not be installed.
+    pub(super) fn cursor_near(cur: (i32, i32), target: (i32, i32), max_px: i32) -> bool {
+        (cur.0 - target.0).abs() <= max_px && (cur.1 - target.1).abs() <= max_px
+    }
+
     pub fn idle_ms() -> Option<u64> {
         // SAFETY: plain call.
         let now = unsafe { GetTickCount64() };
-        ASKED.store(now, Relaxed);
-        if !RUNNING.swap(true, Relaxed) {
-            LAST.store(now, Relaxed);
-            HOOKED.store(true, Relaxed);
+        ASKED.store(now, Release);
+        if !RUNNING.swap(true, AcqRel) {
+            LAST.store(now, Release);
+            HOOKED.store(true, Release);
             // SAFETY: hooks live on a thread that only pumps messages; handles unhooked once.
             std::thread::spawn(|| unsafe {
                 // Every system-wide key/mouse event waits on this thread: never let a busy
@@ -153,12 +161,15 @@ mod nudge {
                 let arm = || {
                     let k = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), null_mut(), 0);
                     let m = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), null_mut(), 0);
-                    HOOKED.store(!k.is_null() && !m.is_null(), Relaxed);
+                    HOOKED.store(!k.is_null() && !m.is_null(), Release);
                     [k, m]
                 };
-                let unhook = |hooks: [_; 2]| {
-                    for h in hooks.into_iter().filter(|h: &HHOOK| !h.is_null()) {
-                        UnhookWindowsHookEx(h);
+                let unhook = |hooks: &mut [HHOOK; 2]| {
+                    for h in hooks.iter_mut() {
+                        if !h.is_null() {
+                            UnhookWindowsHookEx(*h);
+                            *h = null_mut();
+                        }
                     }
                 };
                 let mut hooks = arm();
@@ -168,21 +179,23 @@ mod nudge {
                 let mut m: MSG = std::mem::zeroed();
                 while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
                     if m.message == WM_TIMER {
-                        unhook(hooks);
-                        if hooks_unwanted(GetTickCount64(), ASKED.load(Relaxed)) {
-                            HOOKED.store(false, Relaxed); // stale LAST: never read as idle
-                            RUNNING.store(false, Relaxed);
-                            return;
+                        unhook(&mut hooks);
+                        if hooks_unwanted(GetTickCount64(), ASKED.load(Acquire)) {
+                            break;
                         }
                         hooks = arm();
                     }
                 }
+                // Always clear HOOKED/RUNNING even if GetMessageW exits unexpectedly.
+                unhook(&mut hooks);
+                HOOKED.store(false, Release);
+                RUNNING.store(false, Release);
             });
         }
         // SAFETY: plain call.
         HOOKED
-            .load(Relaxed)
-            .then(|| unsafe { GetTickCount64() }.saturating_sub(LAST.load(Relaxed)))
+            .load(Acquire)
+            .then(|| unsafe { GetTickCount64() }.saturating_sub(LAST.load(Acquire)))
     }
 
     unsafe fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32) {
@@ -218,14 +231,32 @@ mod nudge {
         SetCursorPos(p.x - 3, p.y);
         for _ in 0..3 {
             sleep(Duration::from_millis(30));
+            if PRESS.load(Relaxed) > t0 || GetForegroundWindow() != w {
+                return false;
+            }
             mouse(MOUSEEVENTF_MOVE, 1);
         }
+        let mut cur: POINT = std::mem::zeroed();
+        if GetCursorPos(&mut cur) == 0
+            || !cursor_near((cur.x, cur.y), (p.x, p.y), 16)
+            || GetForegroundWindow() != w
+            || GetAncestor(WindowFromPoint(p), GA_ROOT) != w
+        {
+            return false;
+        }
+        // Snap back onto the exact button pixel (Enhance Pointer Precision can overshoot dx=1).
+        SetCursorPos(p.x, p.y);
         sleep(Duration::from_millis(120));
         for i in 0..2 {
             if i > 0 {
                 sleep(Duration::from_millis(300));
             }
-            if PRESS.load(Relaxed) > t0 {
+            if PRESS.load(Relaxed) > t0
+                || GetForegroundWindow() != w
+                || GetCursorPos(&mut cur) == 0
+                || !cursor_near((cur.x, cur.y), (p.x, p.y), 4)
+                || GetAncestor(WindowFromPoint(cur), GA_ROOT) != w
+            {
                 return false;
             }
             mouse(MOUSEEVENTF_LEFTDOWN, 0);
@@ -296,7 +327,12 @@ mod nudge {
                 n += 1;
             }
             if min {
-                ShowWindowAsync(w, SW_SHOWMINNOACTIVE);
+                let flag = if GetForegroundWindow() == w {
+                    SW_MINIMIZE
+                } else {
+                    SW_SHOWMINNOACTIVE
+                };
+                ShowWindowAsync(w, flag);
             }
         }
         if had_cur {
@@ -414,8 +450,8 @@ pub fn arrange_grid(
             set_title(hw, name);
         }
         if t.minimize {
-            // SAFETY: as below.
-            unsafe { ShowWindow(hw, SW_MINIMIZE) };
+            // SAFETY: ShowWindowAsync tolerates stale handles and never blocks on hung windows.
+            unsafe { ShowWindowAsync(hw, SW_MINIMIZE) };
             continue;
         }
         let c = t.cell;
@@ -499,7 +535,8 @@ pub fn ordered_windows(order: &[(String, String)], keep: usize) -> Vec<(usize, u
             .filter(|&(_, hw)| unsafe { IsHungAppWindow(hw) } == 0)
             .map(|(pid, hw)| {
                 let rank = cmdline(pid)
-                    .and_then(|c| order.iter().position(|(t, _)| has_tracker(&c, t)))
+                    .and_then(|c| crate::watcher::tracker_from_cmdline(&c))
+                    .and_then(|tr| order.iter().position(|(t, _)| t == &tr))
                     .unwrap_or(usize::MAX);
                 (rank, pid, hw)
             })
@@ -638,6 +675,11 @@ fn class(hw: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
+/// True when `hw` is a Roblox game window (not a popup or launcher dialog).
+pub fn is_game_window(hw: HWND) -> bool {
+    class(hw) == GAME_CLASS
+}
+
 /// Game windows (not the launcher splash) of `pids`: (pid, hwnd).
 pub fn game_windows(pids: &[u32]) -> Vec<(u32, HWND)> {
     let mut w = windows_of(pids);
@@ -688,8 +730,6 @@ impl Platform for Windows {
     /// Blocking (ShellExecute can stall on a slow handler) and initialises COM (STA) on the
     /// calling thread: call from `spawn_blocking`, never the UI thread.
     fn open_uri(&self, uri: &str) -> io::Result<()> {
-        // Also before the launch's mutex take (launcher); this catches a tray started since.
-        close_idle_trays();
         // The URI carries the auth ticket: wipe our UTF-16 copy afterwards.
         let (op, file) = (wide("open"), zeroize::Zeroizing::new(wide(uri)));
         // SAFETY: COM init paired with CoUninitialize on success; valid NUL-terminated wide
@@ -833,20 +873,37 @@ impl Platform for Windows {
                 // SAFETY: hw is a live top-level window from EnumWindows.
                 let ok = unsafe {
                     rect.is_none_or(|(x, y, w, h)| {
-                        // SetWindowPos on a minimized window moves its icon, not the rect it
-                        // restores to: restore first (the minimize below re-minimizes it).
-                        if IsIconic(hw) != 0 {
-                            ShowWindow(hw, SW_SHOWNOACTIVATE);
+                        if IsIconic(hw) != 0 && minimize {
+                            // Update the restore rect without un-minimizing and flashing on screen.
+                            let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+                            wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+                            if GetWindowPlacement(hw, &mut wp) != 0 {
+                                wp.rcNormalPosition = RECT {
+                                    left: x,
+                                    top: y,
+                                    right: x.saturating_add(w),
+                                    bottom: y.saturating_add(h),
+                                };
+                                SetWindowPlacement(hw, &wp) != 0
+                            } else {
+                                false
+                            }
+                        } else {
+                            // SetWindowPos on a minimized window moves its icon, not the rect it
+                            // restores to: restore first when the launch wants a visible window.
+                            if IsIconic(hw) != 0 {
+                                ShowWindow(hw, SW_SHOWNOACTIVATE);
+                            }
+                            SetWindowPos(
+                                hw,
+                                std::ptr::null_mut(),
+                                x,
+                                y,
+                                w,
+                                h,
+                                SWP_NOZORDER | SWP_NOACTIVATE,
+                            ) != 0
                         }
-                        SetWindowPos(
-                            hw,
-                            std::ptr::null_mut(),
-                            x,
-                            y,
-                            w,
-                            h,
-                            SWP_NOZORDER | SWP_NOACTIVATE,
-                        ) != 0
                     })
                 };
                 if minimize {
@@ -898,7 +955,7 @@ impl Platform for Windows {
 
     fn hold_multi(&self) -> io::Result<Guard> {
         let r = match ensure_holder() {
-            Ok(()) => return Ok(Box::new(HolderGuard)),
+            Ok(()) => return Ok(Box::new(HolderGuard::new())),
             Err(e) if !in_process_fallback(e.kind()) => Err(e),
             Err(e) => {
                 // Fallback: released when RMI exits, which closes waiting Roblox clients.
@@ -988,6 +1045,32 @@ fn holder_idle(idle: u32, seen_self: bool, roblox_clients: usize, rmi_processes:
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StopState {
+    Live,
+    Gone,
+    Unknown,
+}
+
+/// Checks whether the holder's stop event exists and is still unsignaled (not a dying holder).
+unsafe fn holder_stop_state() -> StopState {
+    let h = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(HOLDER_STOP).as_ptr());
+    if h.is_null() {
+        return if GetLastError() == ERROR_FILE_NOT_FOUND {
+            StopState::Gone
+        } else {
+            StopState::Unknown
+        };
+    }
+    let live = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    CloseHandle(h);
+    if live {
+        StopState::Live
+    } else {
+        StopState::Gone
+    }
+}
+
 /// Body of the holder process: owns `ROBLOX_singletonMutex` outside RMI, so closing or
 /// crashing RMI (or updating it) never releases it. Prints `ok` / `busy` for the spawner.
 /// Exits once no Roblox client and no `main_exe` remain (polled every 15 s), or when RMI
@@ -1001,20 +1084,32 @@ pub fn run_holder(main_exe: &str) -> i32 {
     // SAFETY: valid NUL-terminated names; GetLastError read right after each create; the
     // handles live until process exit (which releases and closes them anyway).
     unsafe {
-        let stop = CreateEventW(std::ptr::null(), 1, 0, wide(HOLDER_STOP).as_ptr());
-        if stop.is_null() {
-            return 1;
-        }
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            say("ok"); // another holder has it
-            return 0;
-        }
+        // Acquire ROBLOX_MUTEX first so HOLDER_STOP never advertises a holder that doesn't
+        // actually own the mutex.
         let m = CreateMutexW(std::ptr::null(), 1, wide(ROBLOX_MUTEX).as_ptr());
-        if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
-            // Gone before the spawner reads: the stop event must not look like a holder.
-            CloseHandle(stop);
+        if m.is_null() {
             say("busy");
             return 2;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(m);
+            if matches!(holder_stop_state(), StopState::Live) {
+                say("ok"); // another live holder owns it
+                return 0;
+            }
+            say("busy");
+            return 2;
+        }
+        let stop = CreateEventW(std::ptr::null(), 1, 0, wide(HOLDER_STOP).as_ptr());
+        if stop.is_null() {
+            ReleaseMutex(m);
+            CloseHandle(m);
+            return 1;
+        }
+        // If a dying holder already released ROBLOX_MUTEX while its signaled HOLDER_STOP
+        // handle was still closing, reset the event so our own wait loop does not exit at once.
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            ResetEvent(stop);
         }
         say("ok");
         // One process snapshot per check, all night: slow polls (the stop event is instant).
@@ -1058,9 +1153,7 @@ fn ensure_holder() -> io::Result<()> {
     use std::process::{Command, Stdio};
     // SAFETY: valid NUL-terminated names; handles closed once.
     unsafe {
-        let h = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(HOLDER_STOP).as_ptr());
-        if !h.is_null() {
-            CloseHandle(h);
+        if matches!(holder_stop_state(), StopState::Live) {
             return Ok(());
         }
         // Cheap check before spawning (roblox_status polls this while Roblox has it).
@@ -1136,7 +1229,17 @@ fn ensure_holder() -> io::Result<()> {
 
 /// Dropped only when `/multi/enabled` is turned off (never on exit): tell the holder to
 /// release the mutex and wait briefly so a re-enable right after spawns a fresh one.
-struct HolderGuard;
+struct HolderGuard {
+    dead: std::sync::atomic::AtomicBool,
+}
+
+impl HolderGuard {
+    fn new() -> Self {
+        Self {
+            dead: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
 
 impl super::Held for std::fs::File {}
 impl super::Held for MultiInstance {
@@ -1146,22 +1249,29 @@ impl super::Held for MultiInstance {
 }
 
 impl super::Held for HolderGuard {
-    /// A holder is up while its stop event exists (killed / crashed holder: gone).
+    /// A holder is up while its stop event exists and is unsignaled. Unknown OS errors
+    /// stay `true` so a transient failure never drops the guard and kills live clients.
     fn alive(&self) -> bool {
+        if self.dead.load(Ordering::Relaxed) {
+            return false;
+        }
         // SAFETY: valid NUL-terminated name; handle closed once.
-        unsafe {
-            let h = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(HOLDER_STOP).as_ptr());
-            if h.is_null() {
-                return false;
+        match unsafe { holder_stop_state() } {
+            StopState::Live | StopState::Unknown => true,
+            StopState::Gone => {
+                self.dead.store(true, Ordering::Relaxed);
+                false
             }
-            CloseHandle(h);
-            true
         }
     }
 }
 
 impl Drop for HolderGuard {
     fn drop(&mut self) {
+        // Already observed gone: never signal a fresh holder that may have come up since.
+        if self.dead.load(Ordering::Relaxed) {
+            return;
+        }
         let name = wide(HOLDER_STOP);
         // SAFETY: valid NUL-terminated name; handles closed once.
         unsafe {
@@ -1340,8 +1450,26 @@ pub fn cmdline(pid: u32) -> Option<zeroize::Zeroizing<String>> {
     }
 }
 
+const STATUS_ACCESS_DENIED: i32 = 0xC000_0022u32 as i32;
+const STATUS_PROCESS_IS_TERMINATING: i32 = 0xC000_010Au32 as i32;
+const STATUS_PARTIAL_COPY: i32 = 0x8000_000Du32 as i32;
+
+/// NTSTATUS codes on a single exiting/inaccessible process that should skip that PID rather
+/// than marking the entire process snapshot unreadable.
+fn cmdline_skip(status: i32) -> bool {
+    matches!(
+        status,
+        STATUS_PROCESS_IS_TERMINATING | STATUS_ACCESS_DENIED | STATUS_PARTIAL_COPY
+    )
+}
+
 /// SAFETY: `h` is a process handle with QUERY_LIMITED_INFORMATION.
 unsafe fn cmdline_of(h: HANDLE) -> Option<zeroize::Zeroizing<String>> {
+    unsafe { cmdline_of_status(h).ok() }
+}
+
+/// SAFETY: `h` is a process handle with QUERY_LIMITED_INFORMATION.
+unsafe fn cmdline_of_status(h: HANDLE) -> Result<zeroize::Zeroizing<String>, i32> {
     // SAFETY: buffer is u64-aligned for UNICODE_STRING and sized from the first call; Buffer
     // points inside our allocation, Length is in bytes.
     unsafe {
@@ -1363,14 +1491,14 @@ unsafe fn cmdline_of(h: HANDLE) -> Option<zeroize::Zeroizing<String>> {
         );
         let buf = zeroize::Zeroizing::new(buf);
         if st < 0 {
-            return None;
+            return Err(st);
         }
         let us = &*(buf.as_ptr() as *const UNICODE_STRING);
         if us.Buffer.is_null() {
-            return None;
+            return Err(STATUS_PARTIAL_COPY);
         }
         let s = std::slice::from_raw_parts(us.Buffer, us.Length as usize / 2);
-        Some(zeroize::Zeroizing::new(String::from_utf16_lossy(s)))
+        Ok(zeroize::Zeroizing::new(String::from_utf16_lossy(s)))
     }
 }
 
@@ -1392,25 +1520,36 @@ fn idle_tray(cmd: &str, game_window: bool) -> bool {
 /// Close idle tray players so the launch starts a fresh, tracked client. One that already
 /// hosts a game (game window up) is left alone.
 fn close_idle_trays() {
-    for pid in process_ids(PLAYER_EXE).unwrap_or_default() {
+    let pids = process_ids(PLAYER_EXE).unwrap_or_default();
+    let mut closed_any = false;
+    for &pid in &pids {
         let (Some(c), Some(ms)) = (cmdline(pid), start_ms(pid)) else {
             continue;
         };
+        // Short-circuit before EnumWindows (`game_windows`): normal game clients never carry
+        // `--launch-to-tray` and carry a tracker id.
+        if !c.contains("--launch-to-tray") || crate::watcher::tracker_from_cmdline(&c).is_some() {
+            continue;
+        }
         if !idle_tray(&c, !game_windows(&[pid]).is_empty()) {
             continue;
         }
         match close_verified(pid, Some(ms.div_euclid(1000)), None) {
-            Ok(true) => log::info!("closed idle Roblox tray process {pid} before launching"),
+            Ok(true) => {
+                closed_any = true;
+                log::info!("closed idle Roblox tray process {pid} before launching");
+            }
             Ok(false) => log::warn!("idle Roblox tray process {pid} survived the close"),
             Err(e) => log::debug!("close tray pid {pid}: {e}"),
         }
     }
     // After the closes, and with no tray too: an earlier one may have left it stale.
-    let mut exes: Vec<String> = process_ids(PLAYER_EXE)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(image)
-        .collect();
+    let guard_pids = if closed_any {
+        process_ids(PLAYER_EXE).unwrap_or_default()
+    } else {
+        pids
+    };
+    let mut exes: Vec<String> = guard_pids.into_iter().filter_map(image).collect();
     exes.sort();
     exes.dedup();
     exes.iter().for_each(|e| clear_stale_guard(e));
@@ -1474,9 +1613,10 @@ fn image(pid: u32) -> Option<String> {
 }
 
 /// Running players of any of `trackers`: `(pid, tracker id)`. `None`: unknown, also when a
-/// player opened but its command line could not be read. One that cannot be opened has
-/// exited or is another user's, so not RMI's.
+/// player opened but its command line failed with an unexpected system error. Processes that
+/// cannot be opened, are terminating, or belong to another session/elevation are skipped.
 fn tracked_clients(trackers: &[String]) -> Option<Vec<(u32, String)>> {
+    let wanted: HashSet<&str> = trackers.iter().map(String::as_str).collect();
     let mut out = vec![];
     for p in process_ids(PLAYER_EXE)? {
         // SAFETY: handle checked, closed by `Handle`.
@@ -1486,13 +1626,32 @@ fn tracked_clients(trackers: &[String]) -> Option<Vec<(u32, String)>> {
                 continue;
             }
             let h = Handle(h);
-            cmdline_of(h.0)?
+            match cmdline_of_status(h.0) {
+                Ok(c) => c,
+                Err(st) if cmdline_skip(st) => continue,
+                Err(_) => return None,
+            }
         };
-        if let Some(t) = trackers.iter().find(|t| has_tracker(&c, t)) {
-            out.push((p, t.clone()));
+        if let Some(t) = crate::watcher::tracker_from_cmdline(&c) {
+            if wanted.contains(t.as_str()) {
+                out.push((p, t));
+            }
         }
     }
     Some(out)
+}
+
+/// Fast single-PID check: is `pid` a `RobloxPlayerBeta.exe`?
+pub fn is_player_pid(pid: u32) -> bool {
+    // SAFETY: handle checked and closed by `Handle`.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let h = Handle(h);
+        image_is_player(h.0)
+    }
 }
 
 /// SAFETY: `h` is a process handle with QUERY_LIMITED_INFORMATION.

@@ -285,7 +285,14 @@ pub fn stamp(before: &VaultPayload, after: &mut VaultPayload, now: i64, removals
         let live: HashSet<u64> = after.accounts.iter().filter_map(|a| a.user_id).collect();
         for b in before.accounts.iter().filter(|b| !b.friend_added) {
             if let Some(u) = b.user_id.filter(|u| !live.contains(u)) {
-                after.sync_removed.insert(u, now);
+                let prev = after
+                    .sync_removed
+                    .get(&u)
+                    .copied()
+                    .max(touched(b.updated_at, b.cookie_at));
+                if let Some(t) = later(prev, now) {
+                    after.sync_removed.insert(u, t);
+                }
             }
         }
     }
@@ -423,10 +430,17 @@ fn take_fields(a: &mut Account, r: &WireAccount) {
     if let Some(t) = target {
         fields.push(("launchTarget", t));
     }
-    refused += fields
-        .into_iter()
-        .filter(|(k, v)| apply_patch(a, &json!({ *k: v })).is_err())
-        .count();
+    // Fast path: one JSON round-trip when every field is valid; per-field fallback otherwise.
+    let batch: serde_json::Map<String, Value> = fields
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect();
+    if apply_patch(a, &Value::Object(batch)).is_err() {
+        refused += fields
+            .into_iter()
+            .filter(|(k, v)| apply_patch(a, &json!({ *k: v })).is_err())
+            .count();
+    }
     if refused > 0 {
         log::warn!("account sync: kept {refused} field(s) this computer refuses");
     }
@@ -589,7 +603,7 @@ pub(crate) fn merge_into(
             return None;
         }
         let v = g.as_mut()?;
-        let before = v.payload().clone();
+        let mut before = v.payload().clone();
         let ch = merge(v.payload_mut(), w);
         if ch.any() {
             let saved = if ch.removed > 0 {
@@ -603,6 +617,7 @@ pub(crate) fn merge_into(
                 return None;
             }
         }
+        before.wipe();
         (ch, (export(v.payload()), digest(v.payload())))
     };
     if ch.any() {
@@ -1057,5 +1072,34 @@ mod tests {
             "the restore spread instead of being undone"
         );
         assert_eq!(digest(&a), digest(&b));
+    }
+
+    #[test]
+    fn removal_stamps_past_clock_skew_and_strips_bidi() {
+        let (mut a, mut b) = (VaultPayload::default(), VaultPayload::default());
+        acct(&mut a, 1, "one", &ck("a1"));
+        a.accounts[0].updated_at = Some(5_000);
+        swap(&mut a, &mut b);
+        // b's local clock is behind a's stored timestamp: removal must still advance past 5_000.
+        let before = b.clone();
+        let ib = b.accounts[0].id.clone();
+        remove(&mut b, std::slice::from_ref(&ib));
+        stamp(&before, &mut b, 1_000, true);
+        assert!(b.sync_removed.get(&1).copied().unwrap_or(0) > 5_000);
+        swap(&mut a, &mut b);
+        assert!(a.accounts.is_empty(), "skewed clock must not resurrect");
+
+        // Synced alias/group strip bidi and zero-width characters.
+        let (mut c, mut d) = (VaultPayload::default(), VaultPayload::default());
+        acct(&mut c, 2, "two", &ck("a2"));
+        c.accounts[0].updated_at = Some(100);
+        c.accounts[0].alias = Some("Al\u{202E}ice\u{200B}".into());
+        c.accounts[0].group = "Fa\u{202E}rm\u{FEFF}".into();
+        c.groups = vec!["Fa\u{202E}rm\u{FEFF}".into()];
+        c.sync_groups_at = Some(100);
+        merge(&mut d, &export(&c));
+        assert_eq!(d.accounts[0].alias.as_deref(), Some("Alice"));
+        assert_eq!(d.accounts[0].group, "Farm");
+        assert_eq!(d.groups, vec!["Farm".to_string()]);
     }
 }

@@ -43,13 +43,20 @@ pub fn tracker_from_cmdline(cmd: &str) -> Option<String> {
     re.captures(cmd).map(|c| c[1].to_string())
 }
 
+/// Zero-allocation ASCII case-insensitive substring check (no heap copy of command lines
+/// containing auth tickets).
+fn contains_ci(hay: &str, needle: &[u8]) -> bool {
+    hay.as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// A game client carries a tracker id or launch args (a bare roblox-player URI only with
 /// `launchmode:play`); the desktop/tray app is also a RobloxPlayerBeta.exe but has
 /// neither, and must never be judged or closed.
 pub fn is_game_client(cmd: &str) -> bool {
-    let lc = cmd.to_ascii_lowercase();
     tracker_from_cmdline(cmd).is_some()
-        || (lc.contains("roblox-player:") && lc.contains("launchmode:play"))
+        || (contains_ci(cmd, b"roblox-player:") && contains_ci(cmd, b"launchmode:play"))
         || cmd
             .split_whitespace()
             .any(|a| matches!(a, "-j" | "--play" | "--joinurl"))
@@ -57,10 +64,7 @@ pub fn is_game_client(cmd: &str) -> bool {
 
 /// Launched to the home screen (empty Play bar, `launchmode:app` + a tracker).
 pub fn is_home_launch(cmd: &str) -> bool {
-    // No lowercase copy: the command line holds the auth ticket.
-    cmd.as_bytes()
-        .windows(14)
-        .any(|w| w.eq_ignore_ascii_case(b"launchmode:app"))
+    contains_ci(cmd, b"launchmode:app")
 }
 
 /// Only real game logs: `..._Player_XXXXX_last.log`, never the CrashHandler's.
@@ -93,10 +97,10 @@ pub fn pick_log<'a>(
         .map(|(p, _)| p.as_path())
 }
 
-/// A log created (ms) at/after the client's start (secs) is its own; an earlier one may be
+/// A log created (ms) at/after the client's start (ms) is its own; an earlier one may be
 /// a foreign log (an exited client's), so keep re-picking and do not judge on it.
-pub fn log_settled(created_ms: i64, started_s: i64) -> bool {
-    created_ms >= started_s * 1000
+pub fn log_settled(created_ms: i64, started_ms: i64) -> bool {
+    created_ms >= started_ms
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -150,6 +154,8 @@ pub struct Watcher {
     wake: Mutex<Arc<tokio::sync::Notify>>,
     /// Clients (pid, start time) already running when the app started.
     existing: OnceLock<HashSet<(u32, i64)>>,
+    /// Cached platform watcher capability (avoids blocking `capabilities()` on every settings save).
+    capable: OnceLock<bool>,
     /// Serializes `reconcile` (read setting + start/stop) against quick toggles.
     reconciling: Mutex<()>,
     /// The current run, so an exit can wait for its final rect flush (`stop_wait`).
@@ -164,6 +170,7 @@ impl Default for Watcher {
             epoch: Default::default(),
             wake: Default::default(),
             existing: OnceLock::new(),
+            capable: OnceLock::new(),
             reconciling: Mutex::new(()),
             task: Mutex::new(None),
         }
@@ -241,8 +248,14 @@ impl Watcher {
 pub fn init(app: &tauri::AppHandle) {
     use tauri::Manager;
     let st = app.state::<crate::AppState>();
-    if st.platform.capabilities().watcher {
-        let _ = st.watcher.existing.set(win::running_clients());
+    let cap = *st
+        .watcher
+        .capable
+        .get_or_init(|| st.platform.capabilities().watcher);
+    if cap {
+        if let Some(running) = win::running_clients() {
+            let _ = st.watcher.existing.set(running);
+        }
     }
 }
 
@@ -253,7 +266,11 @@ pub fn reconcile(app: &tauri::AppHandle) {
     use tauri::Manager;
     let st = app.state::<crate::AppState>();
     let _g = lock(&st.watcher.reconciling);
-    let want = st.platform.capabilities().watcher
+    let cap = *st
+        .watcher
+        .capable
+        .get_or_init(|| st.platform.capabilities().watcher);
+    let want = cap
         && lock(&st.settings)
             .pointer("/watcher/enabled")
             .and_then(serde_json::Value::as_bool)
@@ -336,6 +353,11 @@ struct RejoinReq {
     start_place: Option<u64>,
     same_server: bool,
     delay_s: u64,
+    /// Disconnect came from `joined_elsewhere` (264/273/276): never unquiet auto-relaunch.
+    elsewhere: bool,
+    /// Watcher generation that scheduled this reconnect (stale across watcher stop/restart).
+    epoch: Arc<AtomicU64>,
+    my_epoch: u64,
 }
 
 /// Bar (and `use_bar_for_all`) of an auto reconnect. `target`: the account/group saved
@@ -413,14 +435,39 @@ fn has_destination(
     target.is_some() || reconnect_bar(last_join, plain, start_place, target, false).1
 }
 
+/// Username only while the vault is currently unlocked; account id when locked.
+fn log_who<'a>(st: &crate::AppState, id: &'a str, name: &'a str) -> &'a str {
+    if lock(&st.vault).is_some() {
+        name
+    } else {
+        id
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RejoinOutcome {
+    /// Client already running/launched, or moved to another device: no hand-back.
+    Done,
+    /// Stood down because watcher stopped/disabled or friend paused: stay quiet.
+    KeepQuiet,
+    /// Transient give-up or failed launch: hand back to auto-relaunch unless `elsewhere`.
+    Handback,
+}
+
+fn should_handback(elsewhere: bool, outcome: RejoinOutcome) -> bool {
+    !elsewhere && outcome == RejoinOutcome::Handback
+}
+
 /// Wait out the delay (and for the network, up to 10 min), then relaunch through the
 /// launcher (TURN serializes it with every other batch); target per `reconnect_bar`.
-/// Stands down if the account already has a client or an RMI launch. Every give-up or
-/// failed launch hands the account back to auto-relaunch (the watcher quieted it).
+/// Stands down if the account already has a client or an RMI launch. Transient give-ups
+/// hand the account back to auto-relaunch unless it was quieted for `joined_elsewhere`.
 async fn rejoin(app: tauri::AppHandle, r: RejoinReq) {
     use tauri::Manager;
     let name = r.name.clone();
-    if !rejoin_go(&app, r).await {
+    let elsewhere = r.elsewhere;
+    let outcome = rejoin_go(&app, r).await;
+    if should_handback(elsewhere, outcome) {
         app.state::<crate::AppState>()
             .automation
             .relaunch
@@ -430,22 +477,36 @@ async fn rejoin(app: tauri::AppHandle, r: RejoinReq) {
     }
 }
 
-/// `rejoin`; true = a client runs or launched (no hand-back).
-async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> bool {
+/// `rejoin` body.
+async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
     use std::time::Duration;
     use tauri::{Emitter, Manager};
+    let still_live = || r.epoch.load(Ordering::SeqCst) == r.my_epoch;
     tokio::time::sleep(Duration::from_secs(r.delay_s)).await;
+    if !still_live() {
+        return RejoinOutcome::KeepQuiet;
+    }
     // watcher.waitForGame: no launch while a fullscreen app (a game) is in front; every
-    // check below runs fresh once it is gone.
+    // check below runs fresh once it is gone. Stop waiting immediately on lock/pause/stop.
     let wait = || async {
+        if !still_live() {
+            return false;
+        }
+        let st = app.state::<crate::AppState>();
         let on = {
-            let st = app.state::<crate::AppState>();
             let s = lock(&st.settings);
             let b = |p| s.pointer(p) == Some(&serde_json::Value::Bool(true));
             b("/watcher/waitForGame") && b("/watcher/reconnect") && b("/watcher/enabled")
         };
+        if !on
+            || lock(&st.vault).is_none()
+            || friend_paused(&st, &r.id)
+            || st.automation.handed_over(&r.id)
+        {
+            return false;
+        }
         // Process and window queries: off the async workers.
-        on && tauri::async_runtime::spawn_blocking(|| {
+        tauri::async_runtime::spawn_blocking(|| {
             other_app_front().is_some_and(|(h, _)| win::fullscreen(h))
         })
         .await
@@ -461,14 +522,23 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> bool {
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
     }
+    if !still_live() {
+        return RejoinOutcome::KeepQuiet;
+    }
     let mut tries = 0;
     while !crate::automation::relaunch::online().await {
+        if !still_live() {
+            return RejoinOutcome::KeepQuiet;
+        }
         tries += 1;
         if tries > 60 {
             log::warn!("watcher: still offline; not reconnecting {}", r.id);
-            return false;
+            return RejoinOutcome::Handback;
         }
         tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    if !still_live() {
+        return RejoinOutcome::KeepQuiet;
     }
     let st = app.state::<crate::AppState>();
     // Turned off during the wait (the watcher itself too: its stop does not end this task).
@@ -478,20 +548,23 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> bool {
         b("/watcher/enabled") && b("/watcher/reconnect")
     };
     if !on {
-        return false;
+        return RejoinOutcome::KeepQuiet;
     }
     if friend_paused(&st, &r.id) {
         log::info!("watcher: {} is friend-paused; not reconnecting", r.id);
-        return false;
+        return RejoinOutcome::KeepQuiet;
     }
     let Some(target) = saved_target(&st, &r.id) else {
         log::info!("watcher: vault locked; not reconnecting {}", r.id);
-        return false;
+        return RejoinOutcome::Handback;
     };
     // The saved target may have been cleared during the delay.
     if !has_destination(r.last_join.clone(), r.plain, r.start_place, target) {
-        log::info!("watcher: not reconnecting {}: no destination known", r.name);
-        return false;
+        log::info!(
+            "watcher: not reconnecting {}: no destination known",
+            log_who(&st, &r.id, &r.name)
+        );
+        return RejoinOutcome::Handback;
     }
     let (bar, all) = reconnect_bar(r.last_join, r.plain, r.start_place, target, r.same_server);
     let (a, tracker) = (app.clone(), r.tracker.clone());
@@ -503,24 +576,33 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> bool {
     })
     .await
     .unwrap_or((None, None));
+    if !still_live() {
+        return RejoinOutcome::KeepQuiet;
+    }
     let Some(pids) = pids else {
         // Unknown is not "none run": no launch over a client that may still be there.
         // Handed back: auto-relaunch judges it once the process list reads again.
         log::warn!(
             "watcher: process list unreadable; not reconnecting {}",
-            r.name
+            log_who(&st, &r.id, &r.name)
         );
-        return false;
+        return RejoinOutcome::Handback;
     };
     if !pids.is_empty() {
-        log::info!("watcher: {} already has a client; not reconnecting", r.name);
-        return true;
+        log::info!(
+            "watcher: {} already has a client; not reconnecting",
+            log_who(&st, &r.id, &r.name)
+        );
+        return RejoinOutcome::Done;
     }
     // A queued / validating RMI launch has no process yet. Not its grace: that may belong to
     // the launch whose client was just closed.
     if st.automation.own_running(&r.id) {
-        log::info!("watcher: {} has an RMI launch; not reconnecting", r.name);
-        return true;
+        log::info!(
+            "watcher: {} has an RMI launch; not reconnecting",
+            log_who(&st, &r.id, &r.name)
+        );
+        return RejoinOutcome::Done;
     }
     // Another computer took it meanwhile (Run here there, Run on, or a paired computer's
     // plain Play it reports): it stays closed here.
@@ -535,26 +617,35 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> bool {
     if elsewhere || st.automation.handed_over(&r.id) {
         log::info!(
             "watcher: {} runs on another computer now; not reconnecting",
-            r.name
+            log_who(&st, &r.id, &r.name)
         );
-        return true;
+        return RejoinOutcome::Done;
     }
     // A pause can land while the close ran: start_batch would clear it.
     if friend_paused(&st, &r.id) {
-        log::info!("watcher: {} is friend-paused; not reconnecting", r.name);
-        return false;
+        log::info!(
+            "watcher: {} is friend-paused; not reconnecting",
+            log_who(&st, &r.id, &r.name)
+        );
+        return RejoinOutcome::KeepQuiet;
     }
-    let batch = match crate::launch::launcher::start_batch(app, vec![r.id], bar, all, false) {
+    let batch = match crate::launch::launcher::start_batch(app, vec![r.id.clone()], bar, all, false)
+    {
         Ok(b) => b,
         Err(e) => {
-            log::warn!("watcher: reconnect of {} failed: {e}", r.name);
-            return false;
+            log::warn!(
+                "watcher: reconnect of {} failed: {e}",
+                log_who(&st, &r.id, &r.name)
+            );
+            return RejoinOutcome::Handback;
         }
     };
-    let _ = app.emit(
-        "watcher://reconnect",
-        serde_json::json!({ "username": r.name }),
-    );
+    if lock(&st.vault).is_some() {
+        let _ = app.emit(
+            "watcher://reconnect",
+            serde_json::json!({ "username": r.name }),
+        );
+    }
     if let Some((prev, _)) = prev {
         let b = batch.clone();
         let _ =
@@ -563,23 +654,40 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> bool {
     // Follow the batch to its end (at most 10 min): no launch = hand back.
     for _ in 0..600 {
         match crate::launch::launcher::batch_status(&batch) {
-            Some(v) if v["done"] == true => return v["launched"].as_u64().unwrap_or(0) > 0,
-            None => return true, // evicted: unknown, don't risk a second launch
+            Some(v) if v["done"] == true => {
+                return if v["launched"].as_u64().unwrap_or(0) > 0 {
+                    RejoinOutcome::Done
+                } else {
+                    RejoinOutcome::Handback
+                };
+            }
+            None => return RejoinOutcome::Done, // evicted: unknown, don't risk a second launch
             _ => tokio::time::sleep(Duration::from_secs(1)).await,
         }
     }
-    true
+    RejoinOutcome::Done
 }
 
 /// The foreground window and its pid, unless it is RMI or a Roblox client.
 fn other_app_front() -> Option<(isize, u32)> {
     win::foreground().filter(|(_, pid)| {
         *pid != std::process::id() && {
-            let mut s = sysinfo::System::new();
-            let p = sysinfo::Pid::from_u32(*pid);
-            s.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[p]), true);
-            !s.process(p)
-                .is_some_and(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
+            #[cfg(windows)]
+            {
+                !crate::platform::windows::is_player_pid(*pid)
+            }
+            #[cfg(not(windows))]
+            {
+                let mut s = sysinfo::System::new();
+                let p = sysinfo::Pid::from_u32(*pid);
+                s.refresh_processes_specifics(
+                    sysinfo::ProcessesToUpdate::Some(&[p]),
+                    true,
+                    sysinfo::ProcessRefreshKind::nothing(),
+                );
+                !s.process(p)
+                    .is_some_and(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
+            }
         }
     })
 }
@@ -600,11 +708,17 @@ fn keep_focus(prev: isize, tracker: &str, batch: &str) {
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(50));
         n += 1;
-        if end == hard
-            && n % 10 == 0
-            && crate::launch::launcher::batch_status(batch).is_none_or(|v| v["done"] == true)
-        {
-            end = Instant::now() + Duration::from_secs(30);
+        if end == hard && n % 10 == 0 {
+            match crate::launch::launcher::batch_status(batch) {
+                Some(v) if v["done"] == true => {
+                    if v["launched"].as_u64().unwrap_or(0) == 0 {
+                        return; // reconnect batch failed/cancelled: nothing will grab focus
+                    }
+                    end = Instant::now() + Duration::from_secs(30);
+                }
+                None => end = Instant::now() + Duration::from_secs(30),
+                _ => {}
+            }
         }
         match win::foreground() {
             Some((fg, _)) if fg == prev => {}
@@ -818,9 +932,11 @@ mod tests {
 
     #[test]
     fn log_settled_only_at_or_after_start() {
-        assert!(log_settled(1_000_000, 1_000));
-        assert!(log_settled(1_000_001, 1_000));
-        assert!(!log_settled(999_999, 1_000));
+        assert!(log_settled(1_000_000, 1_000_000));
+        assert!(log_settled(1_000_001, 1_000_000));
+        assert!(!log_settled(999_999, 1_000_000));
+        // Same-second launch: foreign log created 450 ms before this client started is not settled.
+        assert!(!log_settled(1_000_150, 1_000_600));
     }
 
     #[test]

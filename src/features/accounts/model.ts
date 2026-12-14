@@ -35,16 +35,39 @@ export const groupKey = (g: string) => `group:${g}`;
 
 /** Groups in display order, pinned first then manual order; empty groups hidden while searching. */
 export function buildRows(list: AccountsList, q: string, collapsed: ReadonlySet<string>): Row[] {
-  const names = [...list.groups];
-  for (const a of list.accounts) if (!names.includes(a.group)) names.push(a.group);
+  const s = q.trim().toLowerCase();
+  const byGroup = new Map<string, AccountView[]>();
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const g of list.groups) {
+    if (!seen.has(g)) {
+      seen.add(g);
+      names.push(g);
+    }
+  }
+  for (const a of list.accounts) {
+    if (!seen.has(a.group)) {
+      seen.add(a.group);
+      names.push(a.group);
+    }
+    const bucket = byGroup.get(a.group);
+    if (bucket) bucket.push(a);
+    else byGroup.set(a.group, [a]);
+  }
   const rows: Row[] = [];
   for (const name of names) {
-    const all = list.accounts.filter((a) => a.group === name);
-    const hits = all
-      .filter((a) => matches(a, q))
-      .sort((x, y) => Number(y.pinned) - Number(x.pinned) || x.order - y.order);
-    if (!hits.length && (q.trim() || !all.length)) continue;
-    const isCollapsed = collapsed.has(name) && !q.trim();
+    const all = byGroup.get(name) ?? [];
+    const hits = (
+      s
+        ? all.filter((a) =>
+            [a.alias, a.username, a.displayName, a.note, a.group].some((f) =>
+              f?.toLowerCase().includes(s),
+            ),
+          )
+        : [...all]
+    ).sort((x, y) => Number(y.pinned) - Number(x.pinned) || x.order - y.order);
+    if (!hits.length && (s || !all.length)) continue;
+    const isCollapsed = collapsed.has(name) && !s;
     rows.push({
       kind: "group",
       key: groupKey(name),
@@ -96,10 +119,12 @@ export function move(
 
 /** Header checkbox: all of the group selected → remove them, else add the rest. */
 export function selectGroup(sel: Sel, groupIds: string[]): Sel {
-  const all = groupIds.length > 0 && groupIds.every((id) => sel.ids.includes(id));
+  const selSet = new Set(sel.ids);
+  const groupSet = new Set(groupIds);
+  const all = groupIds.length > 0 && groupIds.every((id) => selSet.has(id));
   const ids = all
-    ? sel.ids.filter((id) => !groupIds.includes(id))
-    : [...sel.ids, ...groupIds.filter((id) => !sel.ids.includes(id))];
+    ? sel.ids.filter((id) => !groupSet.has(id))
+    : [...sel.ids, ...groupIds.filter((id) => !selSet.has(id))];
   return { ids, anchor: groupIds[0] ?? sel.anchor, cursor: sel.cursor ?? groupIds[0] ?? null };
 }
 

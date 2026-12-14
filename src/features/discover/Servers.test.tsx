@@ -135,7 +135,10 @@ test("Set server, then join is busy while the reservations run", async () => {
   await user.click(await screen.findByRole("menuitem", { name: t("servers.reserveJoin") }));
   expect(launchBusy()).toBe(true); // Play / Join are refused until the reserve call returns
   await act(async () => finish({ batchId: "b1" }));
-  expect(launchBusy()).toBe(false);
+  // Placeholder promotes directly to the returned batchId (no idle gap between reserve and launch)
+  expect(launchBusy()).toBe(true);
+  expect(useLaunch.getState().batch).toMatchObject({ id: "b1", reserve: false });
+  act(() => useLaunch.setState({ batch: null }));
   spy.mockRestore();
   await stopStream(user);
 });

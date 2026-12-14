@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { CircleAlert, CircleCheck, FolderOpen, LogIn } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
 import { Sheet } from "@/components/ui/Sheet";
@@ -118,20 +118,27 @@ function Flow({
         favorites: d.favorites,
       });
     });
-  // the folder dialog is open: a second click must not open another
+  // the folder dialog is open: a second click must not open another; skip if sheet unmounted
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
   const [picking, setPicking] = useState(false);
   const browse = async () => {
     setPicking(true);
     try {
       const r = await call("import_pick_folder");
-      if (r) {
+      if (r && mounted.current) {
         setPath(r.path);
         void look(r.path);
       }
     } catch (e) {
-      setErr(errMessage(e));
+      if (mounted.current) setErr(errMessage(e));
     } finally {
-      setPicking(false);
+      if (mounted.current) setPicking(false);
     }
   };
 
@@ -301,6 +308,7 @@ function Flow({
                 id={pwId}
                 type="password"
                 value={pw}
+                disabled={busy === "read"}
                 onChange={(e) => setPw(e.target.value)}
                 autoComplete="off"
                 spellCheck={false}
@@ -490,60 +498,94 @@ function Results({
 }) {
   const { data } = useAccounts();
   const { signIn } = useAccountActions();
-  const byId = new Map(data?.accounts.map((a) => [a.id, a]));
+  const byId = useMemo(() => new Map(data?.accounts.map((a) => [a.id, a])), [data?.accounts]);
   const [gaveUp, setGaveUp] = useState(false);
   useEffect(() => {
     const h = setTimeout(() => setGaveUp(true), CHECK_MS);
     return () => clearTimeout(h);
   }, []);
+  const virtualize = done.results.length > 50;
+  const scroller = useRef<HTMLDivElement>(null);
+  const v = useVirtualizer({
+    count: virtualize ? done.results.length : 0,
+    getScrollElement: () => scroller.current,
+    estimateSize: () => ROW_H,
+    overscan: 8,
+  });
+  const renderRow = (r: ImportResult, style?: React.CSSProperties) => {
+    const ok = r.status === "added" || r.status === "updated";
+    const a = r.id ? byId.get(r.id) : undefined;
+    return (
+      <li
+        key={r.key}
+        style={style}
+        className={clsx(
+          "flex items-start gap-2.5 border-t border-hairline py-2 text-13 first:border-t-0",
+          style && "absolute inset-x-0 px-2",
+        )}
+      >
+        {ok ? (
+          <CircleCheck size={15} strokeWidth={1.75} className="mt-0.5 shrink-0 text-online" />
+        ) : (
+          <CircleAlert
+            size={15}
+            strokeWidth={1.75}
+            className={clsx(
+              "mt-0.5 shrink-0",
+              r.status === "failed" ? "text-error" : "text-text-3",
+            )}
+          />
+        )}
+        <span className="min-w-0 flex-1">
+          <span data-pii className="text-text-1">
+            @{r.username}
+          </span>{" "}
+          <span className="text-text-2">{t(resKey[r.status])}</span>
+          {r.message && <span className="block text-text-2">{r.message}</span>}
+        </span>
+        {a?.session === "unknown" && (
+          <span className="shrink-0 text-12 text-text-3">
+            {gaveUp ? t("session.unknown") : t("imp.checking")}
+          </span>
+        )}
+        {a?.session === "ok" && (
+          <span className="shrink-0 text-12 text-online">{t("session.ok")}</span>
+        )}
+        {(a?.session === "expired" || a?.session === "pending") && (
+          <Button className="-my-1 shrink-0" onClick={() => void signIn(a.id, a.username)}>
+            <LogIn size={14} strokeWidth={1.75} />
+            {a.session === "expired" ? t("imp.signInAgain") : t("imp.signIn")}
+          </Button>
+        )}
+      </li>
+    );
+  };
   return (
     <div className="flex flex-col gap-4">
-      <ul aria-label={t("imp.results")} className="flex flex-col">
-        {done.results.map((r) => {
-          const ok = r.status === "added" || r.status === "updated";
-          const a = r.id ? byId.get(r.id) : undefined;
-          return (
-            <li
-              key={r.key}
-              className="flex items-start gap-2.5 border-t border-hairline py-2 text-13 first:border-t-0"
-            >
-              {ok ? (
-                <CircleCheck size={15} strokeWidth={1.75} className="mt-0.5 shrink-0 text-online" />
-              ) : (
-                <CircleAlert
-                  size={15}
-                  strokeWidth={1.75}
-                  className={clsx(
-                    "mt-0.5 shrink-0",
-                    r.status === "failed" ? "text-error" : "text-text-3",
-                  )}
-                />
-              )}
-              <span className="min-w-0 flex-1">
-                <span data-pii className="text-text-1">
-                  @{r.username}
-                </span>{" "}
-                <span className="text-text-2">{t(resKey[r.status])}</span>
-                {r.message && <span className="block text-text-2">{r.message}</span>}
-              </span>
-              {a?.session === "unknown" && (
-                <span className="shrink-0 text-12 text-text-3">
-                  {gaveUp ? t("session.unknown") : t("imp.checking")}
-                </span>
-              )}
-              {a?.session === "ok" && (
-                <span className="shrink-0 text-12 text-online">{t("session.ok")}</span>
-              )}
-              {(a?.session === "expired" || a?.session === "pending") && (
-                <Button className="-my-1 shrink-0" onClick={() => void signIn(a.id, a.username)}>
-                  <LogIn size={14} strokeWidth={1.75} />
-                  {a.session === "expired" ? t("imp.signInAgain") : t("imp.signIn")}
-                </Button>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+      {virtualize ? (
+        <div
+          ref={scroller}
+          className="overflow-auto rounded-control bg-surface-1"
+          style={{ height: 360, maxHeight: "max(9rem, calc(100vh - 24rem))" }}
+        >
+          <ul
+            aria-label={t("imp.results")}
+            className="relative"
+            style={{ height: v.getTotalSize() }}
+          >
+            {v.getVirtualItems().map((vi) =>
+              renderRow(done.results[vi.index]!, {
+                top: vi.start,
+                height: ROW_H,
+              }),
+            )}
+          </ul>
+        </div>
+      ) : (
+        <ul aria-label={t("imp.results")} className="flex flex-col">
+          {done.results.map((r) => renderRow(r))}
+        </ul>
+      )}
       {done.notes.map((m) => (
         <p key={m} className="text-13 text-text-2">
           {m}

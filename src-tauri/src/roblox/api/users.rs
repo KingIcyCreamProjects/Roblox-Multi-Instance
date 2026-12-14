@@ -1,6 +1,9 @@
 use crate::roblox::{Result, RobloxClient, Secret};
+use futures_util::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
+
+const CHUNK_CONCURRENCY: usize = 4;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -31,17 +34,30 @@ pub async fn by_usernames(c: &RobloxClient, names: &[String]) -> Result<Vec<User
     struct R {
         data: Vec<UserRef>,
     }
+    let bodies: Vec<serde_json::Value> = names
+        .chunks(100)
+        .map(|chunk| json!({"usernames": chunk, "excludeBannedUsers": false}))
+        .collect();
     let mut out = Vec::with_capacity(names.len());
-    for chunk in names.chunks(100) {
-        let r: R = c
-            .post_json(
-                "users",
-                "/v1/usernames/users",
-                &json!({"usernames": chunk, "excludeBannedUsers": false}),
-                None,
-            )
-            .await?;
-        out.extend(r.data);
+    if bodies.len() <= 1 {
+        if let Some(body) = bodies.into_iter().next() {
+            let r: R = c
+                .post_json("users", "/v1/usernames/users", &body, None)
+                .await?;
+            out.extend(r.data);
+        }
+        return Ok(out);
+    }
+    let mut s = stream::iter(bodies)
+        .map(|body| async move {
+            let r: R = c
+                .post_json("users", "/v1/usernames/users", &body, None)
+                .await?;
+            Ok::<_, crate::roblox::RobloxError>(r.data)
+        })
+        .buffered(CHUNK_CONCURRENCY);
+    while let Some(res) = s.next().await {
+        out.extend(res?);
     }
     Ok(out)
 }
@@ -66,17 +82,26 @@ pub async fn by_ids(c: &RobloxClient, ids: &[u64]) -> Result<Vec<AuthUser>> {
     struct R {
         data: Vec<AuthUser>,
     }
+    let bodies: Vec<serde_json::Value> = ids
+        .chunks(100)
+        .map(|chunk| json!({"userIds": chunk, "excludeBannedUsers": false}))
+        .collect();
     let mut out = Vec::with_capacity(ids.len());
-    for chunk in ids.chunks(100) {
-        let r: R = c
-            .post_json(
-                "users",
-                "/v1/users",
-                &json!({"userIds": chunk, "excludeBannedUsers": false}),
-                None,
-            )
-            .await?;
-        out.extend(r.data);
+    if bodies.len() <= 1 {
+        if let Some(body) = bodies.into_iter().next() {
+            let r: R = c.post_json("users", "/v1/users", &body, None).await?;
+            out.extend(r.data);
+        }
+        return Ok(out);
+    }
+    let mut s = stream::iter(bodies)
+        .map(|body| async move {
+            let r: R = c.post_json("users", "/v1/users", &body, None).await?;
+            Ok::<_, crate::roblox::RobloxError>(r.data)
+        })
+        .buffered(CHUNK_CONCURRENCY);
+    while let Some(res) = s.next().await {
+        out.extend(res?);
     }
     Ok(out)
 }

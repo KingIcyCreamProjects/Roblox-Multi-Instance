@@ -15,11 +15,14 @@ pub enum Kind {
 pub struct Server {
     /// JobId; private servers that aren't running have none.
     pub id: Option<String>,
+    #[serde(deserialize_with = "super::null_default")]
     pub playing: u32,
+    #[serde(deserialize_with = "super::null_default")]
     pub max_players: u32,
     pub ping: Option<f64>,
     pub fps: Option<f64>,
     /// Empty without a cookie (docs/ROBLOX-API-NOTES.md).
+    #[serde(deserialize_with = "super::null_default")]
     pub player_tokens: Vec<String>,
     /// Private server name (VIP list only).
     pub name: Option<String>,

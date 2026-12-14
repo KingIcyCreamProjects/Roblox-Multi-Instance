@@ -545,12 +545,12 @@ impl Vault {
 
     /// A backup's payload (it must decrypt with the current DK), for `replace_payload`.
     pub fn backup_payload(&self, backup: &Path) -> Result<VaultPayload> {
-        let b =
+        let mut b =
             Vault::open_with_dk(backup, self.dk.clone(), self.os.clone()).map_err(|e| match e {
                 VaultError::Corrupt => VaultError::Refused(RESTORE_KEY),
                 e => e,
             })?;
-        Ok(b.payload.clone())
+        Ok(std::mem::take(&mut b.payload))
     }
 
     /// Install a header from `keys.rewrap()` and save. Refuses if the vault changed since

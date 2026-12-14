@@ -6,7 +6,7 @@ import { t } from "@/lib/i18n";
 export function layoutLabel({ layout: l, label }: GridSuggestion, count: number): string {
   if (l.type === "single") return t("grid.l.single");
   if (l.type === "cascade") return t("grid.l.cascade");
-  if (l.type === "focus") return t("grid.l.focus", { n: count - 1 });
+  if (l.type === "focus") return t("grid.l.focus", { n: Math.max(1, count - 1) });
   if (l.type !== "rows") return label;
   const [k, ...rest] = l.counts;
   if (!rest.length) return k === 2 ? t("grid.l.side") : t("grid.l.across", { n: k });
@@ -23,7 +23,9 @@ export function sameLayout(a: GridLayout | undefined, b: GridLayout | undefined)
       return a.count === (b as typeof a).count;
     case "rows": {
       const r = b as typeof a;
-      return String(a.counts) === String(r.counts) && (a.align ?? "left") === (r.align ?? "left");
+      return (
+        String(a.counts) === String(r.counts) && (a.align ?? "center") === (r.align ?? "center")
+      );
     }
     case "focus": {
       const f = b as typeof a;
@@ -110,19 +112,23 @@ export function tiles(layout: GridLayout, n: number): Tile[] {
     }
     case "cascade":
       return cascade(n);
-    case "wide": // main left, the rest stacked on the right
+    case "bands": {
+      const counts = [Math.ceil(n / 2), Math.floor(n / 2)].filter((k) => k > 0);
+      return rows(counts);
+    }
+    case "wide": // main left, the rest stacked on the right (2 wide for 4+ others, matching grid.rs)
       return n < 2
         ? tiles({ type: "single" }, 1)
-        : [{ i: 0, x: 0, y: 0, w: 0.6, h: 1 }, ...box(n - 1, 1, { x: 0.6, y: 0, w: 0.4, h: 1 }, 1)];
+        : [
+            { i: 0, x: 0, y: 0, w: 0.6, h: 1 },
+            ...box(n - 1, n - 1 > 3 ? 2 : 1, { x: 0.6, y: 0, w: 0.4, h: 1 }, 1),
+          ];
     case "focus": {
       const main = { i: 0, x: 0, y: 0, w: 1, h: 1 };
       const k = n - 1;
       if (k < 1 || layout.others === "minimize" || layout.others === "behind") return [main];
       if (layout.others === "side")
-        return [
-          { ...main, w: 0.55 },
-          ...box(k, k > 3 ? 2 : 1, { x: 0.55, y: 0, w: 0.45, h: 1 }, 1),
-        ];
+        return [{ ...main, w: 0.72 }, ...box(k, 1, { x: 0.72, y: 0, w: 0.28, h: 1 }, 1)];
       if (layout.others === "strip")
         return [{ ...main, h: 0.68 }, ...box(k, k, { x: 0, y: 0.68, w: 1, h: 0.32 }, 1)];
       // corner: small ones stacked on the main's bottom-right
@@ -133,7 +139,7 @@ export function tiles(layout: GridLayout, n: number): Tile[] {
         ...Array.from({ length: k }, (_, j) => ({ i: j + 1, x: 1 - w, y: 1 - (j + 1) * h, w, h })),
       ];
     }
-    default: // auto, bands
+    default: // auto
       return grid(n, Math.ceil(Math.sqrt(n * ASPECT)));
   }
 }

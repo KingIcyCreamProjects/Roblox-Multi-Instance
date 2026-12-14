@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Box, Check, Info, Lock, RotateCcw, Search, SlidersHorizontal, Zap } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -308,6 +308,8 @@ export function SettingsPage() {
     );
   // Failures reach the banner once, via the shared mutation cache (reportError).
   const set = useSetSettings();
+  // Shared across mounts: switching tabs while a save is in flight keeps Save/Discard disabled.
+  const saving = useIsMutating({ mutationKey: KEY_SET }) > 0;
   const { edits, edit, setAll, clear } = useDraft();
   // No leave prompt: tauri-plugin-dialog makes window.confirm async (a Promise, always truthy).
   // The draft outlives the page, so unsaved edits are still here on the next visit.
@@ -417,9 +419,13 @@ export function SettingsPage() {
     setActive(id);
     scroller.current!.scrollTo({ top: place(el) - 36, behavior: scrollBehavior() });
   };
-  // scroll-spy: the last block whose top passed the line near the top; the bottom counts as the last
-  const spy = () => {
-    const sc = scroller.current!;
+  // scroll-spy: leading + trailing rAF throttle (at most 1 layout read per animation frame)
+  const spyRaf = useRef(0);
+  const spyPending = useRef(false);
+  useEffect(() => () => cancelAnimationFrame(spyRaf.current), []);
+  const spyNow = () => {
+    const sc = scroller.current;
+    if (!sc) return;
     const blocks = [...sc.querySelectorAll<HTMLElement>("[data-sub]")];
     if (!blocks.length) return;
     const line = sc.getBoundingClientRect().top + 60;
@@ -436,6 +442,20 @@ export function SettingsPage() {
       goal.current = null;
     }
     setActive(next);
+  };
+  const spy = () => {
+    if (spyRaf.current) {
+      spyPending.current = true;
+      return;
+    }
+    spyNow();
+    spyRaf.current = requestAnimationFrame(() => {
+      spyRaf.current = 0;
+      if (spyPending.current) {
+        spyPending.current = false;
+        spyNow();
+      }
+    });
   };
   /** the glide ended short of its section (the page's end), or the user scrolls on their own */
   const free = () => {
@@ -538,7 +558,9 @@ export function SettingsPage() {
 
   // per-call promise, not mutate callbacks: those skip superseded calls and unmounted pages
   const save = () => {
-    const sent = edits;
+    if (saving) return;
+    const sent = useDraft.getState().edits;
+    if (!Object.keys(sent).length) return;
     const done = () => useDraft.getState().dropSent(sent);
     set.mutateAsync(draftPatch(sent)).then(done, (e: unknown) => {
       // a failed automation restart comes after the write: the edits are saved
@@ -707,12 +729,12 @@ export function SettingsPage() {
               <RotateCcw size={16} strokeWidth={1.75} aria-hidden />
               {t("settings.resetAll")}
             </Button>
-            <Button disabled={n === 0 || set.isPending} onClick={clear}>
+            <Button disabled={n === 0 || saving} onClick={clear}>
               {t("settings.discard")}
             </Button>
             <Button
               variant="primary"
-              disabled={n === 0 || set.isPending || ownerClash || anyPortClash}
+              disabled={n === 0 || saving || ownerClash || anyPortClash}
               onClick={save}
             >
               <Check size={16} strokeWidth={1.75} aria-hidden />

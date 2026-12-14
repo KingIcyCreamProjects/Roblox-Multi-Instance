@@ -29,16 +29,13 @@ import { useUi } from "@/app/store";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/features/home/EmptyState";
-import { useTargets } from "@/features/devices/elsewhere";
+import { useElsewhere, useTargets } from "@/features/devices/elsewhere";
 import { usePlay } from "@/features/playbar/usePlay";
 import type { AccountView, AccountsList } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { DROP, lockX } from "@/lib/sort";
 import { AccountRow, GroupGhost, GroupHeader, HEAD_H, RowGhost, SkeletonRows } from "./AccountRow";
-import { ImportSheet } from "@/features/import/ImportSheet";
-import { ToolsSheet } from "@/features/tools/ToolsSheet";
 import { startNewGroup } from "./AccountMenu";
-import { AddSheet } from "./AddSheet";
 import { Inspector, PANEL_W } from "./Inspector";
 import {
   buildRows,
@@ -60,7 +57,6 @@ type UAData = { userAgentData?: { platform?: string } };
 const isMac = /mac/i.test(
   (navigator as Navigator & UAData).userAgentData?.platform ?? navigator.userAgent,
 );
-const NONE: string[] = [];
 // header buttons below 34rem: a square around the icon
 const ICON_WHEN_NARROW = "shrink-0 @max-[34rem]:w-[var(--control-h)] @max-[34rem]:px-0";
 // module-level: a fresh options object each render gives every row new grip listeners
@@ -118,17 +114,6 @@ export function AccountsScreen() {
   return body;
 }
 
-/** Mounted once by the Shell: Home switching from empty to loaded must not unmount a sheet mid-flow. */
-export function AccountSheets() {
-  return (
-    <>
-      <AddSheet />
-      <ImportSheet />
-      <ToolsSheet />
-    </>
-  );
-}
-
 /** Names a header button: in a narrow list it shrinks to its icon. */
 function Hint({ text, children }: { text: string; children: React.ReactNode }) {
   return (
@@ -183,7 +168,11 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   );
   const selSet = useMemo(() => new Set(sel.ids), [sel.ids]);
   const order = useMemo(() => rows.flatMap((r) => (r.kind === "account" ? [r.a.id] : [])), [rows]);
+  const orderSet = useMemo(() => new Set(order), [order]);
+  const orderRef = useRef(order);
+  orderRef.current = order;
   const keys = useMemo(() => rows.map((r) => r.key), [rows]);
+  const elsewhere = useElsewhere();
   const searching = !!query.trim();
   const scale = (s?.ui.scale ?? 100) / 100;
   const rowH = ROW_H[s?.ui.density ?? "comfortable"] * scale;
@@ -205,14 +194,17 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   });
   useEffect(() => v.measure(), [rowH, headH, v]);
 
-  // A search hides rows: selected accounts it hides leave the selection, so no entry point
-  // (Play bar, Inspector, menus, keys) acts on accounts the user can't see.
+  // A search hides rows: selected accounts, anchor and cursor it hides leave the selection,
+  // so no entry point acts on hidden rows and ArrowDown from search picks the first visible hit.
   useEffect(() => {
     if (!searching) return;
     const cur = useUi.getState().sel;
-    const ids = cur.ids.filter((id) => order.includes(id));
-    if (ids.length < cur.ids.length) setSel({ ...cur, ids });
-  }, [searching, order, setSel]);
+    const ids = cur.ids.filter((id) => orderSet.has(id));
+    const anchor = cur.anchor && orderSet.has(cur.anchor) ? cur.anchor : null;
+    const cursor = cur.cursor && orderSet.has(cur.cursor) ? cur.cursor : null;
+    if (ids.length < cur.ids.length || anchor !== cur.anchor || cursor !== cur.cursor)
+      setSel({ ids, anchor, cursor });
+  }, [searching, orderSet, setSel]);
   // targets cached before any row menu opens: its "Run on" item must not pop in after opening
   useTargets();
 
@@ -250,10 +242,10 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   const pick = useCallback(
     (e: MouseEvent, id: string, force?: "replace") => {
       const mode = force ?? (e.shiftKey ? "range" : e.ctrlKey || e.metaKey ? "toggle" : "replace");
-      setSel(select(useUi.getState().sel, order, id, mode));
+      setSel(select(useUi.getState().sel, orderRef.current, id, mode));
       scrollRef.current?.focus({ preventScroll: true });
     },
-    [order, setSel],
+    [setSel],
   );
   const open = useCallback((id: string) => play([id]), [play]);
 
@@ -277,6 +269,42 @@ function Loaded({ list: passed }: { list: AccountsList }) {
     if (searching || j < 0 || j >= groupOrder.length) return;
     void act.reorderGroups(arrayMove(groupOrder, i, j));
   };
+  const moveGroupRef = useRef(moveGroup);
+  moveGroupRef.current = moveGroup;
+  const renameGroupRef = useRef(act.renameGroup);
+  renameGroupRef.current = act.renameGroup;
+
+  const onToggleGroup = useCallback(
+    (name: string, wasCollapsed: boolean, ids: string[]) => {
+      const cur = useUi.getState().sel;
+      if (!wasCollapsed && cur.cursor && ids.includes(cur.cursor)) setSel({ ...cur, cursor: null });
+      useUi.setState(({ collapsed: c }) => {
+        const n = new Set(c);
+        if (n.has(name)) n.delete(name);
+        else n.add(name);
+        return { collapsed: n };
+      });
+    },
+    [setSel],
+  );
+  const onSelectGroup = useCallback(
+    (
+      name: string,
+      ids: string[],
+      wasCollapsed: boolean,
+      e: { ctrlKey: boolean; metaKey: boolean },
+    ) =>
+      e.ctrlKey || e.metaKey
+        ? setSel(selectGroup(useUi.getState().sel, ids))
+        : useUi.getState().selectGroupOf(name, ids, wasCollapsed),
+    [setSel],
+  );
+  const onMoveGroup = useCallback((name: string, d: number) => moveGroupRef.current(name, d), []);
+  const onPlayGroup = useCallback((ids: string[]) => play(ids), [play]);
+  const onRenameGroup = useCallback(
+    (name: string, to: string) => void renameGroupRef.current(name, to),
+    [],
+  );
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.target !== e.currentTarget) return;
@@ -284,7 +312,7 @@ function Loaded({ list: passed }: { list: AccountsList }) {
     const k = e.key;
     const cursor = sel.cursor;
     // a search hides rows; never delete or launch selected accounts the user can't see
-    const shown = searching ? sel.ids.filter((id) => order.includes(id)) : sel.ids;
+    const shown = searching ? sel.ids.filter((id) => orderSet.has(id)) : sel.ids;
     if (k === "ArrowDown" || k === "ArrowUp" || k === "Home" || k === "End") {
       e.preventDefault();
       const d = k === "ArrowDown" ? 1 : k === "ArrowUp" ? -1 : k === "End" ? Infinity : -Infinity;
@@ -294,19 +322,21 @@ function Loaded({ list: passed }: { list: AccountsList }) {
       e.preventDefault();
       setSel(select(sel, order, cursor, "toggle"));
     } else if (k === "Enter") {
-      const ids = shown.length ? shown : cursor && order.includes(cursor) ? [cursor] : [];
+      const ids = shown.length ? shown : cursor && orderSet.has(cursor) ? [cursor] : [];
       if (ids.length) play(ids);
     } else if (k === "Delete" || (k === "Backspace" && e.metaKey)) {
       e.preventDefault();
       if (!shown.length) return;
       // the cursor moves to the next row left (the previous one at the end), not back to the top
-      const at = cursor && shown.includes(cursor) ? order.indexOf(cursor) : -1;
-      const left = (id: string) => !shown.includes(id);
+      const shownSet = new Set(shown);
+      const at = cursor && shownSet.has(cursor) ? order.indexOf(cursor) : -1;
+      const left = (id: string) => !shownSet.has(id);
       const next =
         at < 0
           ? undefined
           : (order.slice(at + 1).find(left) ?? order.slice(0, at).reverse().find(left));
       if (next) setSel({ ids: [next], anchor: next, cursor: next });
+      else if (at >= 0) setSel(emptySel);
       void act.remove(shown);
     } else if (k === "F2" && cursor) {
       e.preventDefault();
@@ -362,7 +392,7 @@ function Loaded({ list: passed }: { list: AccountsList }) {
     void act.reorder(g, arrayMove(ids, ids.indexOf(from), ids.indexOf(to)));
   };
 
-  const newGroup = () => startNewGroup(useUi.getState().sel.ids);
+  const newGroup = useCallback(() => startNewGroup(useUi.getState().sel.ids), []);
   const total = list.accounts.length;
   const groupMode = selGroup !== null && sel.ids.every((id) => byId.get(id)?.group === selGroup);
   const destOf = (a: AccountView) => a.launchTarget ?? list.groupTargets[a.group];
@@ -488,7 +518,7 @@ function Loaded({ list: passed }: { list: AccountsList }) {
                 // first arrow press picks the first row; with a selection, resume there
                 if (e.target !== e.currentTarget || sel.cursor) return;
                 // first shown selected row (a collapsed group's rows are hidden)
-                const cursor = rows.find((r) => r.kind === "account" && sel.ids.includes(r.a.id));
+                const cursor = rows.find((r) => r.kind === "account" && selSet.has(r.a.id));
                 if (cursor?.kind === "account") setSel({ ...sel, cursor: cursor.a.id });
               }}
               // stable gutter: rows do not shift when the list starts or stops overflowing
@@ -511,6 +541,7 @@ function Loaded({ list: passed }: { list: AccountsList }) {
                           <GroupHeader
                             key={r.key}
                             name={r.name}
+                            ids={r.ids}
                             index={vi.index}
                             count={r.ids.length}
                             total={r.total}
@@ -518,31 +549,18 @@ function Loaded({ list: passed }: { list: AccountsList }) {
                             start={vi.start}
                             selected={selGroup === r.name && r.ids.every((id) => selSet.has(id))}
                             dragDisabled={searching}
-                            onToggle={() => {
-                              const cur = useUi.getState().sel;
-                              if (!r.collapsed && cur.cursor && r.ids.includes(cur.cursor))
-                                setSel({ ...cur, cursor: null });
-                              useUi.setState(({ collapsed: c }) => {
-                                const n = new Set(c);
-                                if (n.has(r.name)) n.delete(r.name);
-                                else n.add(r.name);
-                                return { collapsed: n };
-                              });
-                            }}
-                            // Ctrl/Cmd adds or removes the whole group, so several groups can play together
-                            onSelect={(e) =>
-                              e.ctrlKey || e.metaKey
-                                ? setSel(selectGroup(useUi.getState().sel, r.ids))
-                                : useUi.getState().selectGroupOf(r.name, r.ids, r.collapsed)
-                            }
-                            onMove={(d) => moveGroup(r.name, d)}
+                            onToggle={onToggleGroup}
+                            onSelect={onSelectGroup}
+                            onMove={onMoveGroup}
                             onNewGroup={newGroup}
-                            onPlay={() => play(r.ids)}
-                            onRename={(to) => void act.renameGroup(r.name, to)}
+                            onPlay={onPlayGroup}
+                            onRename={onRenameGroup}
                           />
                         );
                       }
                       const selected = selSet.has(r.a.id);
+                      const whereDevice =
+                        r.a.userId !== null ? elsewhere.get(r.a.userId)?.device : undefined;
                       return (
                         <AccountRow
                           key={r.key}
@@ -551,8 +569,7 @@ function Loaded({ list: passed }: { list: AccountsList }) {
                           start={vi.start}
                           selected={selected}
                           active={sel.cursor === r.a.id}
-                          // unselected rows only use [a.id]: a stable array keeps their memo
-                          selIds={selected ? sel.ids : NONE}
+                          whereDevice={whereDevice}
                           dest={destOf(r.a)}
                           calm={groupMode}
                           dragDisabled={searching}

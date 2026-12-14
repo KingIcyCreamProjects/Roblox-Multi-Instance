@@ -154,14 +154,15 @@ fn decode_keys(path: &std::path::Path, plain: Result<zeroize::Zeroizing<Vec<u8>>
 /// seconds and must not ask the OS secret store each time. Blocking on a changed file.
 /// ponytail: keys that could not be read count as none until the file changes or the app
 /// restarts (no asking the secret store again every round); pairing reads them afresh.
+static KEYS_CACHE: std::sync::Mutex<Option<(std::time::SystemTime, Keys)>> =
+    std::sync::Mutex::new(None);
+
 fn cached_keys(st: &AppState) -> Keys {
-    static CACHE: std::sync::Mutex<Option<(std::time::SystemTime, Keys)>> =
-        std::sync::Mutex::new(None);
     let Ok(at) = std::fs::metadata(keys_path(st)).and_then(|m| m.modified()) else {
         return Keys::new(); // no file: paired with nobody
     };
     let cache = || {
-        CACHE
+        KEYS_CACHE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
@@ -172,6 +173,12 @@ fn cached_keys(st: &AppState) -> Keys {
     let keys = load_keys(st).unwrap_or_default();
     *cache() = Some((at, keys.clone()));
     keys
+}
+
+fn invalidate_keys_cache() {
+    *KEYS_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 /// Held around every load-change-save of the keys file (two at once would drop one's change).
@@ -384,6 +391,7 @@ pub(super) async fn sync_post(
 
 /// One account sync round with `ip`: compare digests, and when they differ send this
 /// computer's list, merge the answer (that computer's list after merging ours) here.
+/// Returns `Some(new_digest)` if the local digest changed so subsequent peers see it.
 async fn sync_with(
     app: &tauri::AppHandle,
     c: &reqwest::Client,
@@ -391,23 +399,27 @@ async fn sync_with(
     port: u16,
     k: &Key,
     mine: &str,
-) -> Option<()> {
+) -> Option<String> {
     let theirs = sync_post(c, ip, port, k, b"{}".to_vec(), PROBE)
         .await?
         .digest;
     let same = (mine.to_owned(), theirs.clone());
     if theirs == mine || swapped().get(ip) == Some(&same) {
-        return Some(());
+        return None;
     }
     // the lock generation before the list leaves: a lock meanwhile drops the answer
-    let (body, start) = blocking(app, |st| {
+    let (body, sent_digest, start) = blocking(app, |st| {
         let start = crate::commands::Gen::now(&st.lock_gen);
-        Ok(crate::accounts::mirror::local_export(st).map(|w| {
-            (
-                crate::vault::json_wiped(&SyncBody { set: &w }, false),
-                start,
-            )
-        }))
+        let d = crate::accounts::mirror::local_digest(st);
+        Ok(crate::accounts::mirror::local_export(st)
+            .zip(d)
+            .map(|(w, d)| {
+                (
+                    crate::vault::json_wiped(&SyncBody { set: &w }, false),
+                    d,
+                    start,
+                )
+            }))
     })
     .await
     .ok()??;
@@ -422,13 +434,19 @@ async fn sync_with(
     let a = sync_post(c, ip, port, k, body.to_vec(), SWAP_WAIT).await?;
     let w = a.set.filter(crate::accounts::mirror::Wire::fits)?;
     let (h, from) = (app.clone(), k.name.clone());
-    let (_, after) = tauri::async_runtime::spawn_blocking(move || {
-        crate::accounts::mirror::merge_into(&h, &w, &from, start)
+    let (before_merge, (_, after)) = tauri::async_runtime::spawn_blocking(move || {
+        let before = crate::accounts::mirror::local_digest(h.state::<AppState>().inner());
+        let merged = crate::accounts::mirror::merge_into(&h, &w, &from, start)?;
+        Some((before, merged))
     })
     .await
     .ok()??;
-    swapped().insert(ip.to_owned(), (after, a.digest));
-    Some(())
+    // Only cache `(after, a.digest)` when peers converged or no concurrent local edit happened
+    // while the swap was in flight (otherwise the peer is missing our local edit!).
+    if after == a.digest || before_merge.as_deref() == Some(sent_digest.as_str()) {
+        swapped().insert(ip.to_owned(), (after.clone(), a.digest));
+    }
+    (after != mine).then_some(after)
 }
 
 /// Account sync (`accounts::mirror`, docs/remote-access.md) with every computer this one is
@@ -448,16 +466,19 @@ pub async fn push_accounts(app: &tauri::AppHandle) {
         Ok(tailnet(keys).map(|(me, keys)| (keys, d, st.remote.port(), me)))
     })
     .await;
-    let Ok(Some((keys, mine, port, me))) = found else {
+    let Ok(Some((keys, mut mine, port, me))) = found else {
         return;
     };
     let Ok(c) = client_from(Some(me)) else {
         return;
     };
-    let rounds = keys
-        .iter()
-        .map(|(ip, k)| sync_with(app, &c, ip, port, k, &mine));
-    futures_util::future::join_all(rounds).await;
+    // Run sequentially so updates merged from peer A propagate immediately to peer B
+    // and `SWAPPED` never caches a post-merge digest that peer B has not seen.
+    for (ip, k) in &keys {
+        if let Some(updated) = sync_with(app, &c, ip, port, k, &mine).await {
+            mine = updated;
+        }
+    }
 }
 
 /// Run here, direct: asks `ip` (this one holds its token) to close `ids`; the ids it let go.
@@ -491,13 +512,17 @@ async fn ask(
 ) -> Result<Vec<u64>, String> {
     let unreachable = || format!("Could not reach {name}.");
     let k = ip.clone();
-    let key = blocking(app, move |st| Ok(cached_keys(st).remove(&k)))
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(unreachable)?;
+    // Bind to Tailscale's local IPv4 while Tailscale is Running so Bearer tokens never leave
+    // over LAN/ISP CGNAT if Tailscale went down mid-window.
+    let (key, me) = blocking(app, move |st| {
+        Ok(cached_keys(st).remove(&k).zip(tailscale_self_ip()))
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(unreachable)?;
     let port = app.state::<AppState>().remote.port();
-    let r = client()?
+    let r = client_from(Some(me))?
         .post(format!("http://{ip}:{port}/v1/remote/{route}"))
         .timeout(super::HANDOVER_WAIT) // closing clients takes a few seconds
         .bearer_auth(&key.token)
@@ -522,7 +547,9 @@ fn save_keys(st: &AppState, keys: &Keys) -> Result<(), String> {
     let plain = zeroize::Zeroizing::new(serde_json::to_vec(keys).map_err(|e| e.to_string())?);
     let blob = os.wrap(&plain).map_err(|e| e.to_string())?;
     crate::vault::store::write_atomic(&keys_path(st), &blob, crate::vault::store::Backup::Skip)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    invalidate_keys_cache();
+    Ok(())
 }
 
 async fn blocking<T: Send + 'static>(
@@ -542,14 +569,22 @@ fn peer_ip(ip: &str) -> Result<Ipv4Addr, String> {
         .ok_or_else(|| "That is not a Tailscale address.".into())
 }
 
-/// No redirects: an answer that points elsewhere must never get a body sent on (an account
-/// list carries cookies).
-fn client() -> Result<reqwest::Client, String> {
-    client_from(None)
-}
-
-/// `client`, its connections leaving from `me` (this computer's Tailscale address) when given.
+/// HTTP client whose connections leave from `me` (this computer's Tailscale address) when given.
+/// No redirects: an answer that points elsewhere must never get a body sent on (an account list
+/// carries cookies). Cached per local IP so repeated 10-15 s polls reuse keep-alive connections.
 fn client_from(me: Option<Ipv4Addr>) -> Result<reqwest::Client, String> {
+    static CLIENTS: std::sync::Mutex<Option<(Option<Ipv4Addr>, reqwest::Client)>> =
+        std::sync::Mutex::new(None);
+    {
+        let g = CLIENTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((ip, c)) = g.as_ref() {
+            if *ip == me {
+                return Ok(c.clone());
+            }
+        }
+    }
     let mut b = reqwest::Client::builder()
         .timeout(PROBE)
         .no_proxy()
@@ -557,7 +592,21 @@ fn client_from(me: Option<Ipv4Addr>) -> Result<reqwest::Client, String> {
     if let Some(ip) = me {
         b = b.local_address(std::net::IpAddr::V4(ip));
     }
-    b.build().map_err(|e| e.to_string())
+    let c = b.build().map_err(|e| e.to_string())?;
+    *CLIENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((me, c.clone()));
+    Ok(c)
+}
+
+/// This computer's Tailscale IPv4 while Tailscale is Running. Blocking.
+fn tailscale_self_ip() -> Option<Ipv4Addr> {
+    let j = status_cached()?;
+    let (running, _) = parse_peers(&j);
+    if !running {
+        return None;
+    }
+    crate::friend::tailscale::self_ipv4(&j).filter(|i| bind_ok(*i))
 }
 
 /// `tailscale status --json`, asked at most every 5 s (both 15 s pushes use it). Blocking.
@@ -650,7 +699,7 @@ pub async fn remote_peers(app: tauri::AppHandle) -> Result<Peers, String> {
     })
     .await
     .map_err(|e| e.to_string())?;
-    let (running, mut peers) = status.map(|j| parse_peers(&j)).unwrap_or_default();
+    let (running, mut peers) = status.as_deref().map(parse_peers).unwrap_or_default();
     if !running {
         return Ok(Peers {
             installed,
@@ -658,12 +707,15 @@ pub async fn remote_peers(app: tauri::AppHandle) -> Result<Peers, String> {
             peers: Vec::new(),
         });
     }
-    let keys = blocking(&app, load_keys).await.unwrap_or_else(|e| {
-        log::warn!("remote: device keys not loaded: {e}");
-        Keys::new()
-    });
+    let me = status
+        .as_deref()
+        .and_then(crate::friend::tailscale::self_ipv4)
+        .filter(|i| bind_ok(*i));
+    let keys = blocking(&app, |st| Ok(cached_keys(st)))
+        .await
+        .unwrap_or_default();
     let port = app.state::<AppState>().remote.port();
-    let c = client()?;
+    let c = client_from(me)?;
     let mut set = tokio::task::JoinSet::new();
     for (i, p) in peers.iter().enumerate().filter(|(_, p)| p.online) {
         let (c, ip) = (c.clone(), p.ip.clone());
@@ -697,9 +749,14 @@ pub async fn remote_pair(
     let ip = peer_ip(&ip)?;
     let st = app.state::<AppState>();
     let (port, me) = (st.remote.port(), st.remote.device_name());
-    // before the code is spent: a keys file that cannot be read must not cost a pairing
-    blocking(&app, load_keys).await?;
-    let r = client()?
+    // before the code is spent: a keys file that cannot be read must not cost a pairing,
+    // and pairing codes only leave through the active Tailscale tunnel
+    let self_ip = blocking(&app, |st| {
+        load_keys(st)?;
+        tailscale_self_ip().ok_or_else(|| "Tailscale is not running on this computer.".to_owned())
+    })
+    .await?;
+    let r = client_from(Some(self_ip))?
         .post(format!("http://{ip}:{port}/v1/remote/pair"))
         .json(&json!({ "code": code, "name": me }))
         .send()
@@ -816,7 +873,20 @@ async fn relay(to: std::net::SocketAddrV4) -> Result<u16, String> {
                         }
                     })
                     .collect();
-                let Ok(mut c) = tokio::net::TcpStream::connect(to).await else {
+                let me = tokio::task::spawn_blocking(tailscale_self_ip)
+                    .await
+                    .ok()
+                    .flatten();
+                let Some(me) = me else {
+                    log::warn!("remote: relay aborted because Tailscale is not running");
+                    return;
+                };
+                let conn = async {
+                    let sock = tokio::net::TcpSocket::new_v4()?;
+                    sock.bind(std::net::SocketAddr::V4(std::net::SocketAddrV4::new(me, 0)))?;
+                    sock.connect(std::net::SocketAddr::V4(to)).await
+                };
+                let Ok(Ok(mut c)) = tokio::time::timeout(PROBE * 2, conn).await else {
                     log::warn!("remote: relay could not reach the device");
                     return;
                 };
@@ -857,8 +927,9 @@ pub async fn remote_connect(app: tauri::AppHandle, ip: String) -> Result<Connect
 #[tauri::command]
 pub async fn remote_forget(app: tauri::AppHandle, ip: String) -> Result<(), String> {
     let ip = peer_ip(&ip)?.to_string();
-    // its answers go too: Run here / Run on stop offering it at once
+    // its answers and sync cache go too: Run here / Run on stop offering it at once
     app.state::<AppState>().remote.forget_host(&ip);
+    swapped().remove(&ip);
     blocking(&app, move |st| {
         let _g = keys_lock();
         let mut keys = load_keys(st)?;

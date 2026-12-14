@@ -17,7 +17,7 @@ type Control = {
 const field =
   "h-[var(--control-h)] w-36 rounded-control bg-field px-2.5 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)]";
 
-function Field({ c, fire }: { c: Control; fire: (v: unknown) => void }) {
+function Field({ c, fire }: { c: Control; fire: (v: unknown) => Promise<boolean> }) {
   const num = c.kind === "number";
   const [draft, setDraft] = useState(String(c.value ?? ""));
   // Enter then blur must not fire twice; an empty or non-numeric number never fires.
@@ -36,9 +36,13 @@ function Field({ c, fire }: { c: Control; fire: (v: unknown) => void }) {
       v = Number(draft);
       if (c.decimals !== undefined) v = Number(v.toFixed(Math.min(Math.max(c.decimals, 0), 20)));
     }
-    if (String(v) === last.current) return;
-    last.current = String(v);
-    fire(v);
+    const next = String(v);
+    if (next === last.current) return;
+    const prev = last.current;
+    last.current = next;
+    void fire(v).then((ok) => {
+      if (!ok && last.current === next) last.current = prev;
+    });
   };
   return (
     <label className="flex flex-col gap-1 text-12 text-text-3">
@@ -60,8 +64,14 @@ function Field({ c, fire }: { c: Control; fire: (v: unknown) => void }) {
 
 /** Controls created by ui.create, in a flowing grid; `break` forces a new row. */
 export function Controls({ account, controls }: { account: string; controls: Control[] }) {
-  const fire = (name: string, value: unknown) =>
-    void call("automation_ui_event", { account, name, value }).catch(reportError);
+  const fire = (name: string, value: unknown): Promise<boolean> =>
+    call("automation_ui_event", { account, name, value }).then(
+      () => true,
+      (e) => {
+        reportError(e);
+        return false;
+      },
+    );
   if (!controls.length) return <p className="text-13 text-text-3">{t("auto.noControls")}</p>;
   return (
     <div className="flex flex-wrap items-end gap-3">

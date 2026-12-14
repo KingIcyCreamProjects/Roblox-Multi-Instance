@@ -76,6 +76,8 @@ function showLogin(msg) {
   dropToken();
   for (const c of cards.values()) c.li.remove();
   cards.clear();
+  for (const a of avatars.values()) if (a.url) URL.revokeObjectURL(a.url);
+  avatars.clear();
   lastOk = 0;
   $("login-msg").textContent = msg || "";
   $("login-msg").hidden = !msg;
@@ -88,6 +90,8 @@ function showLogin(msg) {
   $("summary").hidden = true;
   $("add").hidden = true;
   addAt = 0;
+  addSeq++;
+  addBusySeq = 0;
   if ($("add-sheet").open) $("add-sheet").close();
   if ($("sheet").open) $("sheet").close("no"); // a Disconnect confirm must not sit over the login
   loading();
@@ -116,7 +120,7 @@ function uptime(s) {
 }
 
 function updatedText() {
-  if (!lastOk) return;
+  if (!lastOk || document.hidden) return;
   const s = Math.round((Date.now() - lastOk) / 1000);
   $("updated").textContent = s < 5 ? "Updated just now" : s < 60 ? `Updated ${s}s ago` : `Updated ${Math.floor(s / 60)}m ago`;
   $("updated").hidden = false;
@@ -136,9 +140,14 @@ async function loadAvatar(c) {
   const hit = avatars.get(id);
   if (hit?.url) return mountAvatar(c, hit.url); // cached: a re-created card still needs the image
   if (hit && Date.now() - hit.t < 60000) return;
+  const t = token;
   avatars.set(id, { url: null, t: Date.now() });
   try {
     const url = URL.createObjectURL(await (await api(`/v1/accounts/${encodeURIComponent(id)}/avatar`)).blob());
+    if (token !== t || cards.get(id) !== c) {
+      URL.revokeObjectURL(url);
+      return;
+    }
     avatars.set(id, { url, t: Date.now() });
     mountAvatar(c, url);
   } catch { /* 404 or offline: keep initials */ }
@@ -521,13 +530,16 @@ let addAt = 0; // last /v1/add check
 let addLive = false; // a code is out: keep polling while the sheet is open
 let addTimer = 0;
 let addHold = 0; // sheet buttons ignore taps until then (they just swapped)
-let addBusy = false;
+let addSeq = 0;
+let addBusySeq = 0;
 let addState = "";
 
 async function addInfo() {
   addAt = Date.now();
+  const t = token;
   let ok = false;
   try { ok = (await (await api("/v1/add")).json()).allowed === true; } catch { /* locked, offline or an older RMI: no button */ }
+  if (token !== t) return;
   $("add").hidden = !ok || !token;
 }
 
@@ -570,42 +582,46 @@ function addError(e) {
 }
 
 async function addStart() {
+  const seq = ++addSeq;
+  addBusySeq = 0;
+  clearTimeout(addTimer);
   addLive = true;
   showCode("");
   addSay("Getting a code…", "spin");
   addButtons("pending");
   try {
     const r = await (await api("/v1/add/start", { method: "POST" })).json();
-    if (!$("add-sheet").open) return;
+    if (seq !== addSeq || !$("add-sheet").open) return;
     showCode(r.code);
     addButtons("pending");
     addSay("Waiting for you to confirm in Roblox", "spin");
-    addLater();
+    addLater(seq);
   } catch (e) {
-    if ($("add-sheet").open) addError(e);
+    if (seq === addSeq && $("add-sheet").open) addError(e);
   }
 }
 
-function addLater() {
+function addLater(seq = addSeq) {
   clearTimeout(addTimer);
-  if (addLive && $("add-sheet").open) addTimer = setTimeout(addPoll, ADD_POLL_MS);
+  if (seq === addSeq && addLive && $("add-sheet").open) addTimer = setTimeout(() => addPoll(seq), ADD_POLL_MS);
 }
 
-async function addPoll() {
-  if (!addLive || !$("add-sheet").open || addBusy) return;
-  if (document.hidden) return addLater(); // no requests from a background tab
-  addBusy = true;
+async function addPoll(seq = addSeq) {
+  if (seq !== addSeq || !addLive || !$("add-sheet").open || addBusySeq === seq) return;
+  if (document.hidden) return addLater(seq); // no requests from a background tab
+  addBusySeq = seq;
   let s;
   try {
     s = await (await api("/v1/add/status")).json();
   } catch (e) {
-    if (e.code === "network" || e.code === "timeout") { addSay(NO_REACH + " Still trying…", "err"); addLater(); }
+    if (seq !== addSeq) return;
+    if (e.code === "network" || e.code === "timeout") { addSay(NO_REACH + " Still trying…", "err"); addLater(seq); }
     else if ($("add-sheet").open) addError(e);
     return;
   } finally {
-    addBusy = false;
+    if (addBusySeq === seq) addBusySeq = 0;
   }
-  if (!addLive || !$("add-sheet").open) return;
+  if (seq !== addSeq || !addLive || !$("add-sheet").open) return;
   if (s.status === "waiting") addSay("Waiting for you to confirm in Roblox", "spin");
   else if (s.status === "linked") addSay(s.accountName ? `Found ${s.accountName}. Finishing…` : "Found your account. Finishing…", "spin");
   else if (s.status === "done") {
@@ -618,7 +634,7 @@ async function addPoll() {
   } else if (s.status === "expired") return addOver("This code expired.", true);
   else if (s.status === "cancelled") return addOver("Cancelled in Roblox.", true);
   else return addOver(s.message || "Could not add the account.", true);
-  addLater();
+  addLater(seq);
 }
 
 $("add").addEventListener("click", () => {
@@ -641,6 +657,8 @@ $("add-copy").addEventListener("click", async () => {
 $("add-sheet").addEventListener("close", () => {
   quiet = Date.now() + SHEET_MS;
   clearTimeout(addTimer);
+  addSeq++;
+  addBusySeq = 0;
   if (addLive && token) api("/v1/add/cancel", { method: "POST" }).catch(() => {});
   addLive = false;
   if (!$("add").hidden) $("add").focus();
@@ -650,5 +668,5 @@ try { token = localStorage.getItem(KEY); } catch { token = null; }
 if (!token) showLogin("");
 else loading();
 setInterval(updatedText, 1000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden && token) poke(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && token) { updatedText(); poke(); } });
 tick();

@@ -5,6 +5,7 @@
 
 use image::RgbaImage;
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{E_FAIL, HMODULE};
@@ -35,7 +36,10 @@ struct Dup {
     ctx: ID3D11DeviceContext,
     dup: IDXGIOutputDuplication,
     stage: Option<ID3D11Texture2D>,
-    img: Option<RgbaImage>,
+    img: Option<Arc<RgbaImage>>,
+    /// True when `unchanged()` already acquired and swizzled a new frame so the immediate
+    /// `grab()` can return `img` with zero second AcquireNextFrame / copy / compare.
+    fresh: bool,
 }
 
 /// A monitor (top-left) where DXGI last failed to open: when, and the wait before the next
@@ -47,9 +51,9 @@ thread_local! {
     static FAILED: RefCell<Vec<Failed>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The monitor whose top-left is `at`, physical pixels; the last picture again if nothing
-/// changed since.
-pub fn grab(at: (i32, i32)) -> Option<RgbaImage> {
+/// The monitor whose top-left is `at`, physical pixels; returns `(image, proved_changed)`.
+/// If `unchanged()` already acquired a new frame, returns it directly with zero second copy.
+pub fn grab(at: (i32, i32)) -> Option<(Arc<RgbaImage>, bool)> {
     DUPS.with_borrow_mut(|dups| {
         let i = match dups.iter().position(|d| d.at == at) {
             Some(i) => i,
@@ -76,8 +80,13 @@ pub fn grab(at: (i32, i32)) -> Option<RgbaImage> {
                 }
             }
         };
-        next(dups, i).ok()?;
-        dups[i].img.clone()
+        if dups[i].fresh {
+            dups[i].fresh = false;
+            return dups[i].img.clone().map(|img| (img, true));
+        }
+        let changed = next(dups, i).ok()?;
+        dups[i].fresh = false;
+        dups[i].img.clone().map(|img| (img, changed))
     })
 }
 
@@ -89,8 +98,18 @@ pub fn unchanged(at: (i32, i32)) -> bool {
         let Some(i) = dups.iter().position(|d| d.at == at) else {
             return false;
         };
+        if dups[i].fresh {
+            return false;
+        }
         dups[i].img.is_some() && matches!(next(dups, i), Ok(false))
     })
+}
+
+/// Drop duplications for disconnected/repositioned monitors so their D3D11 devices and
+/// staging textures are released immediately.
+pub fn prune(keep: &[(i32, i32)]) {
+    DUPS.with_borrow_mut(|dups| dups.retain(|d| keep.contains(&d.at)));
+    FAILED.with_borrow_mut(|f| f.retain(|e| keep.contains(&e.0)));
 }
 
 /// `dups[i]` takes in the newest picture (true if there was one); access lost (mode
@@ -145,6 +164,7 @@ fn open(at: (i32, i32)) -> Result<Dup> {
                     dup,
                     stage: None,
                     img: None,
+                    fresh: false,
                 });
             }
         }
@@ -154,7 +174,7 @@ fn open(at: (i32, i32)) -> Result<Dup> {
 
 impl Dup {
     /// Copies the newest picture into `img`; false if none came in (or only the pointer
-    /// moved).
+    /// moved). Releases the DXGI frame immediately after GPU CopyResource (before CPU Map/swizzle).
     fn frame(&mut self) -> Result<bool> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut res = None;
@@ -165,15 +185,24 @@ impl Dup {
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
             r => r?,
         }
-        let r = self.copy(&info, res);
-        // SAFETY: a frame is held (acquired above).
+        let staged = self.stage_copy(&info, res);
+        // SAFETY: a frame is held (acquired above); drop GPU texture before ReleaseFrame.
         unsafe { self.dup.ReleaseFrame() }?;
-        r
+        let Some((w, h)) = staged? else {
+            return Ok(false);
+        };
+        self.swizzle_stage(w, h)?;
+        self.fresh = true;
+        Ok(true)
     }
 
-    fn copy(&mut self, info: &DXGI_OUTDUPL_FRAME_INFO, res: Option<IDXGIResource>) -> Result<bool> {
+    fn stage_copy(
+        &mut self,
+        info: &DXGI_OUTDUPL_FRAME_INFO,
+        res: Option<IDXGIResource>,
+    ) -> Result<Option<(u32, u32)>> {
         if info.LastPresentTime == 0 && self.img.is_some() {
-            return Ok(false); // only the pointer moved
+            return Ok(None); // only the pointer moved
         }
         let tex: ID3D11Texture2D = res.ok_or(E_FAIL)?.cast()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -183,7 +212,7 @@ impl Dup {
         if w == 0 || h == 0 {
             return Err(E_FAIL.into());
         }
-        if self.img.as_ref().is_none_or(|i| i.dimensions() != (w, h)) {
+        if self.stage.is_none() || self.img.as_ref().is_none_or(|i| i.dimensions() != (w, h)) {
             let sd = D3D11_TEXTURE2D_DESC {
                 MipLevels: 1,
                 ArraySize: 1,
@@ -201,15 +230,25 @@ impl Dup {
             // SAFETY: desc and out pointer are live locals.
             unsafe { self.dev.CreateTexture2D(&sd, None, Some(&mut t)) }?;
             self.stage = Some(t.ok_or(E_FAIL)?);
-            self.img = Some(RgbaImage::new(w, h));
+            self.img = Some(Arc::new(RgbaImage::new(w, h)));
         }
-        let (Some(stage), Some(img)) = (&self.stage, &mut self.img) else {
+        let Some(stage) = &self.stage else {
+            return Err(E_FAIL.into());
+        };
+        // SAFETY: same-size textures; `tex` drops when this fn returns before `ReleaseFrame`.
+        unsafe {
+            self.ctx.CopyResource(stage, &tex);
+        }
+        Ok(Some((w, h)))
+    }
+
+    fn swizzle_stage(&mut self, w: u32, h: u32) -> Result<()> {
+        let (Some(stage), Some(img_arc)) = (&self.stage, &mut self.img) else {
             return Err(E_FAIL.into());
         };
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: same-size textures; the map is undone below.
+        // SAFETY: staging texture owned by `self`; unmapped before returning.
         unsafe {
-            self.ctx.CopyResource(stage, &tex);
             self.ctx.Map(stage, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
         }
         let (pitch, row) = (m.RowPitch as usize, w as usize * 4);
@@ -218,6 +257,14 @@ impl Dup {
             unsafe { self.ctx.Unmap(stage, 0) };
             return Err(E_FAIL.into());
         }
+        // Reuse the existing pixel buffer in place when the encoder is done with it; allocate
+        // a fresh buffer only if the encoder still holds a reference (no full-frame clone).
+        let img = if Arc::strong_count(img_arc) == 1 {
+            Arc::make_mut(img_arc)
+        } else {
+            *img_arc = Arc::new(RgbaImage::new(w, h));
+            Arc::get_mut(img_arc).expect("fresh Arc is unique")
+        };
         // SAFETY: a mapped BGRA texture: `h` rows `pitch` bytes apart, `row` bytes each.
         let src = unsafe {
             std::slice::from_raw_parts(m.pData as *const u8, pitch * (h as usize - 1) + row)
@@ -234,6 +281,6 @@ impl Dup {
         }
         // SAFETY: mapped above.
         unsafe { self.ctx.Unmap(stage, 0) };
-        Ok(true)
+        Ok(())
     }
 }

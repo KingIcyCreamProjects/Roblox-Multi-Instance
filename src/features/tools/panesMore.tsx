@@ -179,13 +179,13 @@ export function Sessions() {
             >
               {t("tools.sess.yes")}
             </Button>
-            <Button variant="ghost" onClick={() => setAsk(false)}>
+            <Button variant="ghost" disabled={a.busy} onClick={() => setAsk(false)}>
               {t("tools.cancel")}
             </Button>
           </div>
         </div>
       ) : (
-        <Button className="self-start" onClick={() => setAsk(true)}>
+        <Button className="self-start" disabled={a.busy} onClick={() => setAsk(true)}>
           {t("tools.sess.cta")}
         </Button>
       )}
@@ -331,12 +331,16 @@ export function Blocks() {
                       >
                         {t("tools.bl.all")}
                       </Button>
-                      <Button variant="ghost" onClick={() => setAsk(false)}>
+                      <Button variant="ghost" disabled={x.busy} onClick={() => setAsk(false)}>
                         {t("tools.cancel")}
                       </Button>
                     </div>
                   ) : (
-                    <Button className="mt-3 self-start" onClick={() => setAsk(true)}>
+                    <Button
+                      className="mt-3 self-start"
+                      disabled={x.busy}
+                      onClick={() => setAsk(true)}
+                    >
                       {t("tools.bl.all")}
                     </Button>
                   )}
@@ -367,8 +371,8 @@ export function Blocks() {
 }
 
 export function OutfitsPane() {
-  const { accounts } = useTools();
-  return <Outfits embedded defaultUser={accounts[0].username} />;
+  const { accounts, guard } = useTools();
+  return <Outfits embedded defaultUser={accounts[0].username} guard={guard} />;
 }
 
 const groupId = (s: string) =>

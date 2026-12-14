@@ -17,7 +17,37 @@ use std::{
 };
 
 pub(crate) const TTL: Duration = Duration::from_secs(600);
+const SHARE_TTL: Duration = Duration::from_secs(30);
+const FOLLOW_TTL: Duration = Duration::from_secs(60);
+const CACHE_MAX: usize = 512;
 pub const SHARE_FAILED: &str = "Couldn't resolve this share link";
+
+#[derive(Debug, PartialEq)]
+pub enum ResolveError {
+    Unauthorized,
+    Message(String),
+}
+
+impl ResolveError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Unauthorized => "Session expired. Sign in again.".into(),
+            Self::Message(m) => m,
+        }
+    }
+}
+
+impl From<String> for ResolveError {
+    fn from(s: String) -> Self {
+        Self::Message(s)
+    }
+}
+
+impl From<&str> for ResolveError {
+    fn from(s: &str) -> Self {
+        Self::Message(s.into())
+    }
+}
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -92,6 +122,8 @@ pub struct PlaceInfo {
 pub(crate) type Cache<T> = LazyLock<Mutex<HashMap<String, (T, Instant)>>>;
 static PLACES: Cache<PlaceInfo> = LazyLock::new(Default::default);
 static PREVIEWS: Cache<Preview> = LazyLock::new(Default::default);
+static SHARES: Cache<(u64, Option<String>)> = LazyLock::new(Default::default);
+static FOLLOW_USERS: Cache<(u64, String)> = LazyLock::new(Default::default);
 
 pub(crate) fn cached<T: Clone>(c: &Cache<T>, k: &str) -> Option<T> {
     let g = c.lock().unwrap_or_else(PoisonError::into_inner);
@@ -104,6 +136,18 @@ pub(crate) fn store<T>(c: &Cache<T>, k: String, v: T, ttl: Duration) {
     let mut g = c.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
     g.retain(|_, (_, exp)| *exp > now);
+    if !g.contains_key(&k) {
+        while g.len() >= CACHE_MAX {
+            let Some(oldest) = g
+                .iter()
+                .min_by_key(|(_, (_, exp))| *exp)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            g.remove(&oldest);
+        }
+    }
     g.insert(k, (v, now + ttl));
 }
 
@@ -160,30 +204,62 @@ pub async fn share(
     kind: ShareKind,
     cookie: &Secret,
 ) -> Result<(u64, Option<String>), String> {
+    share_checked(c, code, kind, cookie)
+        .await
+        .map_err(|e| match e {
+            ResolveError::Unauthorized => SHARE_FAILED.into(),
+            ResolveError::Message(m) => m,
+        })
+}
+
+pub async fn share_checked(
+    c: &RobloxClient,
+    code: &str,
+    kind: ShareKind,
+    cookie: &Secret,
+) -> Result<(u64, Option<String>), ResolveError> {
     let t = match kind {
         ShareKind::Server => "Server",
         ShareKind::ExperienceInvite => "ExperienceInvite",
     };
+    let key = format!("{t}:{code}");
+    if let Some(hit) = cached(&SHARES, &key) {
+        return Ok(hit);
+    }
     match games::resolve_share(c, code, t, cookie).await {
-        Ok(v) => map_share(&v).ok_or_else(|| {
-            log::info!("share link resolve: unexpected answer shape");
-            SHARE_FAILED.to_owned()
-        }),
+        Ok(v) => match map_share(&v) {
+            Some(hit) => {
+                store(&SHARES, key, hit.clone(), SHARE_TTL);
+                Ok(hit)
+            }
+            None => {
+                log::info!("share link resolve: unexpected answer shape");
+                Err(ResolveError::Message(SHARE_FAILED.to_owned()))
+            }
+        },
+        Err(RobloxError::Unauthorized) => Err(ResolveError::Unauthorized),
         Err(e) => {
             log::info!("share link resolve failed: {e}");
-            Err(SHARE_FAILED.into())
+            Err(ResolveError::Message(SHARE_FAILED.into()))
         }
     }
 }
 
 async fn follow_user(c: &RobloxClient, name: &str) -> Result<(u64, String), String> {
+    let key = name.to_ascii_lowercase();
+    if let Some(hit) = cached(&FOLLOW_USERS, &key) {
+        return Ok(hit);
+    }
     let u = users::by_usernames(c, &[name.to_owned()])
         .await
         .map_err(|e| e.to_string())?;
-    u.into_iter()
+    let hit = u
+        .into_iter()
         .next()
         .map(|u| (u.id, u.name))
-        .ok_or_else(|| format!("No Roblox user named {name}."))
+        .ok_or_else(|| format!("No Roblox user named {name}."))?;
+    store(&FOLLOW_USERS, key, hit.clone(), FOLLOW_TTL);
+    Ok(hit)
 }
 
 fn place_preview(kind: &'static str, place_id: u64, r: Result<PlaceInfo, RobloxError>) -> Preview {
@@ -215,10 +291,20 @@ fn place_preview(kind: &'static str, place_id: u64, r: Result<PlaceInfo, RobloxE
 
 /// Preview chip for the Play bar. `cookie` is any signed-in account (share links only).
 pub async fn preview(c: &RobloxClient, input: &str, cookie: Option<&Secret>) -> Preview {
+    preview_checked(c, input, cookie).await.0
+}
+
+/// `preview`, also reporting whether a share-link lookup got 401 on `cookie`.
+pub async fn preview_checked(
+    c: &RobloxClient,
+    input: &str,
+    cookie: Option<&Secret>,
+) -> (Preview, bool) {
     let key = input.trim().to_owned();
     if let Some(p) = cached(&PREVIEWS, &key) {
-        return p;
+        return (p, false);
     }
+    let mut expired = false;
     let p = match parse_destination(&key) {
         None => err("invalid", "Enter a place id, game link or @username."),
         Some(Destination::Query(_)) => Preview {
@@ -258,20 +344,25 @@ pub async fn preview(c: &RobloxClient, input: &str, cookie: Option<&Secret>) -> 
         },
         Some(Destination::Share { code, kind }) => match cookie {
             None => err("share", "Sign in to an account to resolve share links."),
-            Some(ck) => match share(c, &code, kind, ck).await {
+            Some(ck) => match share_checked(c, &code, kind, ck).await {
                 Ok((place_id, link)) => Preview {
                     private_link_code: link,
                     ..place_preview("share", place_id, place_info(c, place_id).await)
                 },
-                Err(e) => err("share", e),
+                Err(ResolveError::Unauthorized) => {
+                    expired = true;
+                    err("share", "Session expired. Sign in again.")
+                }
+                Err(ResolveError::Message(e)) => err("share", e),
             },
         },
     };
-    // Only clean answers are cached; follow presence goes stale fast.
-    if p.error.is_none() && p.kind != "follow" {
+    // Only clean answers are cached; follow presence goes stale fast and query keystrokes are
+    // local/unbounded.
+    if p.error.is_none() && !matches!(p.kind, "follow" | "query") {
         store(&PREVIEWS, key, p.clone(), TTL);
     }
-    p
+    (p, expired)
 }
 
 /// Saved per-account target beats the bar unless "use bar for all".
@@ -351,6 +442,18 @@ pub async fn join_request(
     recents: &[Recent],
     pages: u32,
 ) -> Result<(Option<JoinRequest>, Option<u64>), String> {
+    join_request_checked(c, bar, cookie, recents, pages)
+        .await
+        .map_err(ResolveError::into_message)
+}
+
+pub async fn join_request_checked(
+    c: &RobloxClient,
+    bar: &Bar,
+    cookie: &Secret,
+    recents: &[Recent],
+    pages: u32,
+) -> Result<(Option<JoinRequest>, Option<u64>), ResolveError> {
     if bar.home && bar.destination.trim().is_empty() && bar.server.trim().is_empty() {
         return Ok((None, None));
     }
@@ -364,7 +467,7 @@ async fn game_request(
     cookie: &Secret,
     recents: &[Recent],
     pages: u32,
-) -> Result<(JoinRequest, Option<u64>), String> {
+) -> Result<(JoinRequest, Option<u64>), ResolveError> {
     let server = parse_server(&bar.server);
     if bar.mode == Mode::Specific {
         if let Some(ServerTarget::PrivateLink {
@@ -382,7 +485,7 @@ async fn game_request(
         // A share link in the server field (or a saved privateLink) is resolved like the
         // destination field would be.
         if let Some(Destination::Share { code, kind }) = parse_destination(&bar.server) {
-            return Ok(match share(c, &code, kind, cookie).await? {
+            return Ok(match share_checked(c, &code, kind, cookie).await? {
                 (place_id, Some(link)) => {
                     let code = PrivateCode::Link(link);
                     (JoinRequest::Private { place_id, code }, Some(place_id))
@@ -408,13 +511,15 @@ async fn game_request(
             let (user_id, _) = follow_user(c, &name).await?;
             return Ok((JoinRequest::Follow { user_id }, None));
         }
-        Some(Destination::Share { code, kind }) => match share(c, &code, kind, cookie).await? {
-            (place_id, Some(link)) => {
-                let code = PrivateCode::Link(link);
-                return Ok((JoinRequest::Private { place_id, code }, Some(place_id)));
+        Some(Destination::Share { code, kind }) => {
+            match share_checked(c, &code, kind, cookie).await? {
+                (place_id, Some(link)) => {
+                    let code = PrivateCode::Link(link);
+                    return Ok((JoinRequest::Private { place_id, code }, Some(place_id)));
+                }
+                (p, None) => p,
             }
-            (p, None) => p,
-        },
+        }
         Some(Destination::Query(q)) => recents
             .iter()
             .find(|r| r.name.eq_ignore_ascii_case(q.trim()))

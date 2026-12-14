@@ -13,9 +13,11 @@ export const merge = (a: unknown, b: unknown): unknown =>
 /** Every settings write that holds an optimistic value runs under this mutation key. */
 export const KEY_SET = ["settings_set"];
 
-export function useSettings() {
-  return useQuery({ queryKey: ["settings"], queryFn: () => call("settings_get") });
+export function useSettings<T = Settings>(select?: (s: Settings) => T) {
+  return useQuery({ queryKey: ["settings"], queryFn: () => call("settings_get"), select });
 }
+
+const AUTO_KEYS = new Set(["automation", "ws", "api", "net"]);
 
 export function useSetSettings() {
   const qc = useQueryClient();
@@ -31,11 +33,14 @@ export function useSetSettings() {
     onSuccess: (s: Settings) => {
       if (qc.isMutating({ mutationKey: KEY_SET }) <= 1) qc.setQueryData(["settings"], s);
     },
-    // Also on error: a failed server restart still saved the settings.
-    onSettled: () => {
-      if (qc.isMutating({ mutationKey: KEY_SET }) <= 1)
+    // Only refetch settings on error (onSuccess already wrote the authoritative returned Settings;
+    // a failed server restart still saved the settings on disk).
+    onSettled: (_data, err, patch) => {
+      if (err && qc.isMutating({ mutationKey: KEY_SET }) <= 1)
         void qc.invalidateQueries({ queryKey: ["settings"] });
-      void qc.invalidateQueries({ queryKey: ["autoStatus"] }); // ports / LAN / enabled may have changed
+      const touchesAuto =
+        !!err || (isObj(patch) && Object.keys(patch).some((k) => AUTO_KEYS.has(k)));
+      if (touchesAuto) void qc.invalidateQueries({ queryKey: ["autoStatus"] });
     },
   });
 }

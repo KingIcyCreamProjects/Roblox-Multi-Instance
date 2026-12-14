@@ -223,12 +223,19 @@ pub async fn grid_identify(app: tauri::AppHandle, order: Option<Vec<String>>) ->
 /// window (points) for 3 s, never focused.
 #[cfg(target_os = "macos")]
 fn identify_badges(app: &tauri::AppHandle, frames: &[[i32; 4]]) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static GEN: AtomicU64 = AtomicU64::new(0);
     const S: f64 = 140.0;
-    for (i, [x, y, w, h]) in frames.iter().enumerate() {
-        let label = format!("identify-{i}");
-        if let Some(old) = app.get_webview_window(&label) {
+    let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    // Close any leftovers from a previous click with more windows.
+    for (label, old) in app.webview_windows() {
+        if label.starts_with("identify-") {
             let _ = old.destroy();
         }
+    }
+    let mut labels = Vec::with_capacity(frames.len());
+    for (i, [x, y, w, h]) in frames.iter().enumerate() {
+        let label = format!("identify-{i}");
         let url = tauri::WebviewUrl::App(format!("identify.html?n={}", i + 1).into());
         let built = tauri::WebviewWindowBuilder::new(app, &label, url)
             .title("")
@@ -245,11 +252,22 @@ fn identify_badges(app: &tauri::AppHandle, frames: &[[i32; 4]]) {
             .build();
         if let Ok(win) = built {
             let _ = win.set_ignore_cursor_events(true);
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(3));
-                let _ = win.destroy();
-            });
+            labels.push(label);
         }
+    }
+    if !labels.is_empty() {
+        let h = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            for label in labels {
+                if let Some(win) = h.get_webview_window(&label) {
+                    let _ = win.destroy();
+                }
+            }
+        });
     }
 }
 
@@ -317,35 +335,39 @@ async fn persist_blocking(app: &tauri::AppHandle, patch: Value) -> CmdResult<Val
     blocking(app, move |s| persist(s, &patch)).await
 }
 
+async fn persist_with_prev_blocking(
+    app: &tauri::AppHandle,
+    patch: Value,
+) -> CmdResult<(Value, Value)> {
+    blocking(app, move |s| persist_with_prev(s, &patch)).await
+}
+
 #[tauri::command]
 pub async fn settings_set(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     patch: Value,
 ) -> CmdResult<Value> {
-    let prev = patch.get("friend").map(|_| {
-        state
-            .settings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    });
-    let next = persist_blocking(&app, patch.clone()).await?;
+    let (prev, next) = persist_with_prev_blocking(&app, patch.clone()).await?;
+    let friend_touched = patch.get("friend").is_some();
     // Remote off, moved or address cleared: drop RMI's Funnel entry for the old port first, so
     // it can't expose whatever listens there later. A failure only logs; the save stands.
-    let prev = prev.as_ref();
-    if let Some(port) = prev.and_then(|p| crate::friend::tailscale::stale_port(p, &next)) {
-        let r = tauri::async_runtime::spawn_blocking(move || {
-            crate::friend::tailscale::disable_target(port)
-        })
-        .await;
-        match r {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => log::warn!("removing the friend Funnel entry failed: {}", e.message),
-            Err(e) => log::warn!("removing the friend Funnel entry failed: {e}"),
+    if friend_touched {
+        if let Some(port) = crate::friend::tailscale::stale_port(&prev, &next) {
+            let r = tauri::async_runtime::spawn_blocking(move || {
+                crate::friend::tailscale::disable_target(port)
+            })
+            .await;
+            match r {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log::warn!("removing the friend Funnel entry failed: {}", e.message),
+                Err(e) => log::warn!("removing the friend Funnel entry failed: {e}"),
+            }
         }
     }
-    let moved = prev.and_then(|p| crate::friend::tailscale::moved_port(p, &next));
+    let moved = friend_touched
+        .then(|| crate::friend::tailscale::moved_port(&prev, &next))
+        .flatten();
     let off = |p: &str| patch.pointer(p) == Some(&Value::Bool(false));
     if off("/fps/unlock") || off("/graphics/set") {
         let h = app.clone();
@@ -353,25 +375,39 @@ pub async fn settings_set(
             restore_basic_settings(&h.state::<AppState>(), false)
         });
     }
+    if off("/geo/enabled") {
+        crate::discover::cancel_regions();
+    }
     if patch.get("multi").is_some() {
         state_changed(&app, &["roblox"]); // multiActive / cookieLockActive moved
     }
-    crate::watcher::reconcile(&app);
+    if patch.get("watcher").is_some() || patch.pointer("/ui/showUsernames").is_some() {
+        crate::watcher::reconcile(&app);
+    }
     if patch.get("homelab").is_some() {
         let h = app.clone();
         tauri::async_runtime::spawn_blocking(move || crate::homelab::sync(&h));
     }
-    let os = crate::shell::on_settings(&app, &patch);
-    if next.pointer("/automation/enabled") == Some(&Value::Bool(true)) {
-        token_ready(&app).await;
-    }
-    // Ports / LAN / enabled may have changed: rebind or stop the automation servers.
-    let r = state.automation.reconcile().await;
-    state_changed(&app, &["autoStatus"]); // running or not, on whichever path
+    let os = crate::shell::on_settings(&app, &patch).await;
+    let auto_touched = patch.get("automation").is_some()
+        || patch.get("ws").is_some()
+        || patch.get("api").is_some()
+        || patch.get("net").is_some();
+    let r = if auto_touched {
+        if next.pointer("/automation/enabled") == Some(&Value::Bool(true)) {
+            token_ready(&app).await;
+        }
+        // Ports / LAN / enabled may have changed: rebind or stop the automation servers.
+        let r = state.automation.reconcile().await;
+        state_changed(&app, &["autoStatus"]); // running or not, on whichever path
+        r
+    } else {
+        Ok(())
+    };
 
     // Friend enabled / port may have changed too. Only friend patches wait on (and report)
     // its bind: a port held by another program must not stall unrelated saves.
-    let fr = if prev.is_some() {
+    let fr = if friend_touched {
         friend_sync(&app).await
     } else {
         Ok(())
@@ -405,14 +441,16 @@ pub async fn settings_set(
         };
         if next.pointer("/friend/publicUrl") != Some(&Value::String(url.clone())) {
             let patch = serde_json::json!({ "friend": { "publicUrl": url } });
-            if let Err(e) = persist(&state, &patch) {
+            if let Err(e) = persist_blocking(&app, patch).await {
                 log::error!("saving the friend address failed: {e}");
             }
         }
     }
     // Remote access: listen, move or stop (and end a live session when switched off).
-    state.remote.sync().await;
-    state_changed(&app, &["remoteStatus"]);
+    if patch.get("remote").is_some() {
+        state.remote.sync().await;
+        state_changed(&app, &["remoteStatus"]);
+    }
     // Coded errors (the page branches on them): the details go to the log. Autostart first:
     // on AUTOSTART_FAILED the page keeps the rolled-back launchOnLogin edit; SETTINGS_PARTIAL
     // would mark it saved too.
@@ -467,23 +505,39 @@ pub(crate) fn restore_basic_settings(st: &AppState, all: bool) {
     }
 }
 
-/// Save a settings patch, then re-apply the multi-instance guards to match. Read-only mode
-/// (file unreadable at startup, never overwritten): applies in memory only, for this session.
-pub(crate) fn persist(state: &AppState, patch: &Value) -> CmdResult<Value> {
-    let mut cur = state.settings.lock().unwrap_or_else(|e| e.into_inner());
-    let next = settings::apply_patch(&cur, patch)?;
-    if !state.settings_read_only {
-        let path = state.paths.settings();
-        settings::save(&path, &next).map_err(|e| {
-            log::error!("saving {} failed: {e}", path.display());
-            format!("Could not save settings: {e}")
-        })?;
+/// Save a settings patch and return `(prev, next)`, then sync multi-instance guards outside the
+/// settings mutex if `/multi` was touched. Read-only mode applies in memory only for this session.
+pub(crate) fn persist_with_prev(state: &AppState, patch: &Value) -> CmdResult<(Value, Value)> {
+    let (prev, next) = {
+        let mut cur = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let next = settings::apply_patch(&cur, patch)?;
+        if !state.settings_read_only {
+            let path = state.paths.settings();
+            settings::save(&path, &next).map_err(|e| {
+                log::error!("saving {} failed: {e}", path.display());
+                format!("Could not save settings: {e}")
+            })?;
+        }
+        let prev = std::mem::replace(&mut *cur, next.clone());
+        (prev, next)
+    };
+    if patch.get("multi").is_some() {
+        // Dedicated lock serializes slow holder spawns without stalling settings readers.
+        static GUARD_SYNC: Mutex<()> = Mutex::new(());
+        let _gs = GUARD_SYNC.lock().unwrap_or_else(|e| e.into_inner());
+        let latest = state
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        sync_guards(state, &latest);
     }
-    *cur = next.clone();
-    // Still under the settings lock, so concurrent toggles apply in save order.
-    sync_guards(state, &next);
-    drop(cur);
-    Ok(next)
+    Ok((prev, next))
+}
+
+/// Save a settings patch, then re-apply the multi-instance guards to match.
+pub(crate) fn persist(state: &AppState, patch: &Value) -> CmdResult<Value> {
+    persist_with_prev(state, patch).map(|(_, next)| next)
 }
 
 fn want(s: &Value, p: &str) -> bool {
@@ -618,8 +672,10 @@ pub async fn roblox_status(app: tauri::AppHandle) -> CmdResult<RobloxStatus> {
 fn roblox_status_now(state: &AppState) -> RobloxStatus {
     let held = |m: &Mutex<Option<Guard>>| m.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     // Taken by someone else: only Roblox blocks multi-client; another RMI holding it is fine.
-    let blocked = matches!(ensure_multi(state), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists)
-        && state.platform.roblox_running() != Some(false);
+    let multi_err = ensure_multi(state);
+    let running = state.platform.roblox_running() != Some(false);
+    let blocked =
+        matches!(multi_err, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) && running;
     let install = state.platform.roblox_install();
     install_changed(install.as_ref()); // the UI has this one now
                                        // Own statements: a guard temporary inside the struct literal would live to its end.
@@ -639,7 +695,7 @@ fn roblox_status_now(state: &AppState) -> RobloxStatus {
         version_dir: install
             .and_then(|i| i.version_dir)
             .map(|d| d.display().to_string()),
-        running: state.platform.roblox_running() != Some(false),
+        running,
         multi_active: held(&state.multi_guard),
         cookie_lock_active: held(&state.cookie_guard),
         multi_blocked_by_running_roblox: blocked,
@@ -763,23 +819,26 @@ pub fn settings_defaults() -> Value {
     settings::defaults()
 }
 
-/// Opens the data or logs folder in the OS file manager.
+/// Opens the data or logs folder in the OS file manager (off main/async threads).
 #[tauri::command]
-pub fn open_folder(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    kind: String,
-) -> CmdResult<()> {
-    use tauri_plugin_opener::OpenerExt;
-    let dir = match kind.as_str() {
-        "data" => &state.paths.root,
-        "logs" => &state.paths.logs,
-        "backups" => &state.paths.backups,
-        _ => return Err("Unknown folder.".into()),
+pub async fn open_folder(app: tauri::AppHandle, kind: String) -> CmdResult<()> {
+    let dir = {
+        let state = app.state::<AppState>();
+        match kind.as_str() {
+            "data" => state.paths.root.clone(),
+            "logs" => state.paths.logs.clone(),
+            "backups" => state.paths.backups.clone(),
+            _ => return Err("Unknown folder.".into()),
+        }
     };
-    app.opener()
-        .open_path(dir.display().to_string(), None::<&str>)
-        .map_err(|e| format!("Could not open the folder: {e}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_path(dir.display().to_string(), None::<&str>)
+            .map_err(|e| format!("Could not open the folder: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Could not open the folder: {e}"))?
 }
 
 #[tauri::command]
@@ -870,6 +929,8 @@ pub async fn automation_token(
 /// Secret: issues a new token, saves it (OS-wrapped) and drops connected control clients.
 #[tauri::command]
 pub async fn automation_token_regenerate(app: tauri::AppHandle) -> CmdResult<String> {
+    unlocked(&app)?;
+    let start = Gen::now(&app.state::<AppState>().lock_gen);
     log::info!("automation token regenerated");
     let h = app.clone();
     let (t, warn) = tauri::async_runtime::spawn_blocking(move || {
@@ -882,6 +943,7 @@ pub async fn automation_token_regenerate(app: tauri::AppHandle) -> CmdResult<Str
     if let Some(key) = warn {
         notice(&app, key);
     }
+    start.check(&app.state::<AppState>().lock_gen)?;
     Ok(t)
 }
 
@@ -956,7 +1018,7 @@ pub(crate) async fn friend_sync(app: &tauri::AppHandle) -> Result<(), String> {
             None
         });
         if let Some(p) = patch {
-            match persist(&st, &p) {
+            match persist_blocking(app, p).await {
                 Ok(_) => state_changed(app, &["settings"]),
                 Err(e) => log::error!("clearing the friend address failed: {e}"),
             }
@@ -1004,14 +1066,21 @@ pub async fn friend_owner_password(app: tauri::AppHandle) -> CmdResult<String> {
 /// New friend password and token (signs the friend out at once); returns the password.
 #[tauri::command]
 pub async fn friend_new_password(app: tauri::AppHandle) -> CmdResult<String> {
+    unlocked(&app)?;
+    let start = Gen::now(&app.state::<AppState>().lock_gen);
     let h = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let (pw, warn) = tauri::async_runtime::spawn_blocking(move || {
         let st = h.state::<AppState>();
         st.friend
             .new_password(&st.paths.root, || st.os().map_err(|e| e.to_string()))
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if let Some(key) = warn {
+        notice(&app, key);
+    }
+    start.check(&app.state::<AppState>().lock_gen)?;
+    Ok(pw)
 }
 
 /// Latest automation notice not yet shown: the UI takes it on mount and on every
@@ -1042,19 +1111,23 @@ pub fn automation_snapshot(state: State<'_, AppState>) -> Vec<Value> {
         tokio::time::Instant::now(),
         chrono::Utc::now().timestamp_millis(),
     );
-    let eng = state
-        .automation
-        .relaunch
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    state
-        .automation
-        .ctx
-        .hub
-        .snapshot()
+    let accounts = state.automation.ctx.hub.snapshot();
+    // Hold the relaunch mutex only long enough to read statuses, never across JSON serialization.
+    let statuses: Vec<Value> = {
+        let eng = state
+            .automation
+            .relaunch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        accounts
+            .iter()
+            .map(|a| eng.status(&a.account, now, now_ms))
+            .collect()
+    };
+    accounts
         .into_iter()
-        .map(|a| {
-            let st = eng.status(&a.account, now, now_ms);
+        .zip(statuses)
+        .map(|(a, st)| {
             let mut v = serde_json::to_value(a).unwrap_or_default();
             v["relaunchStatus"] = st;
             v
@@ -1343,7 +1416,7 @@ pub(crate) fn require_password(slot: &Slot, pw: Option<&str>) -> CmdResult<()> {
 }
 
 /// Absolute path whose folder exists and is outside the app data dir.
-fn export_dest(root: &Path, path: &str) -> CmdResult<PathBuf> {
+pub(crate) fn export_dest(root: &Path, path: &str) -> CmdResult<PathBuf> {
     let p = Path::new(path);
     let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else {
         return Err("Choose a full file path.".into());
@@ -1379,30 +1452,31 @@ pub struct VaultStatus {
     damaged: bool,
 }
 
-/// No OS store / keyring access here: header read + cache prefix only.
+/// No OS store / keyring access here: header prefix read + cache prefix only (off async workers).
 #[tauri::command]
-pub async fn vault_status(state: State<'_, AppState>) -> CmdResult<VaultStatus> {
-    let path = state.paths.vault();
-    let open_mode = guard(&state.vault).as_ref().map(|v| v.mode());
-    let exists = Vault::exists(&path);
-    // Only a header that reads but won't decode is damage; a read error may be transient.
-    let (header_mode, unreadable) = match open_mode {
-        Some(_) => (None, false),
-        None => match std::fs::read(&path) {
-            Ok(b) => match vault::format::decode(&b) {
-                Ok((h, _, _)) => (Some(h.mode), false),
-                Err(_) => (None, true),
+pub async fn vault_status(app: tauri::AppHandle) -> CmdResult<VaultStatus> {
+    blocking(&app, |state| {
+        let path = state.paths.vault();
+        let open_mode = guard(&state.vault).as_ref().map(|v| v.mode());
+        let exists = Vault::exists(&path);
+        // Only a header that reads but won't decode is damage; a read error may be transient.
+        let (header_mode, unreadable) = match open_mode {
+            Some(_) => (None, false),
+            None => match vault::format::decode_header_from_file(&path) {
+                Ok(Ok(h)) => (Some(h.mode), false),
+                Ok(Err(_)) => (None, true),
+                Err(_) => (None, false),
             },
-            Err(_) => (None, false),
-        },
-    };
-    Ok(VaultStatus {
-        exists,
-        unlocked: open_mode.is_some(),
-        mode: open_mode.or(header_mode),
-        remember_active: vault::cache_active(&state.paths.dk_cache(), vault::now_unix()),
-        damaged: exists && unreadable,
+        };
+        Ok(VaultStatus {
+            exists,
+            unlocked: open_mode.is_some(),
+            mode: open_mode.or(header_mode),
+            remember_active: vault::cache_active(&state.paths.dk_cache(), vault::now_unix()),
+            damaged: exists && unreadable,
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -1647,6 +1721,7 @@ pub async fn vault_change_password(
     })
     .await?;
     log::info!("vault key re-wrapped");
+    state_changed(&app, &["vault"]);
     Ok(())
 }
 
@@ -1660,27 +1735,30 @@ pub struct BackupInfo {
 }
 
 #[tauri::command]
-pub async fn vault_backups(state: State<'_, AppState>) -> CmdResult<Vec<BackupInfo>> {
-    let dir = match std::fs::read_dir(&state.paths.backups) {
-        Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(verr(e.into())),
-    };
-    let mut out: Vec<(store::BackupKey, BackupInfo)> = dir
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            let k = store::parse_backup_name(&name)?;
-            let info = BackupInfo {
-                created_at: k.0.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-                size: e.metadata().ok()?.len(),
-                name,
-            };
-            Some((k, info))
-        })
-        .collect();
-    out.sort_by_key(|(k, _)| std::cmp::Reverse(*k));
-    Ok(out.into_iter().map(|(_, i)| i).collect())
+pub async fn vault_backups(app: tauri::AppHandle) -> CmdResult<Vec<BackupInfo>> {
+    blocking(&app, |state| {
+        let dir = match std::fs::read_dir(&state.paths.backups) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(verr(e.into())),
+        };
+        let mut out: Vec<(store::BackupKey, BackupInfo)> = dir
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let k = store::parse_backup_name(&name)?;
+                let info = BackupInfo {
+                    created_at: k.0.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                    size: e.metadata().ok()?.len(),
+                    name,
+                };
+                Some((k, info))
+            })
+            .collect();
+        out.sort_by_key(|(k, _)| std::cmp::Reverse(*k));
+        Ok(out.into_iter().map(|(_, i)| i).collect())
+    })
+    .await
 }
 
 /// Unlocked: swap the backup's payload into the open vault (current header kept; the
@@ -1786,6 +1864,7 @@ pub async fn vault_restore(
     })
     .await?;
     log::info!("vault restored from backup");
+    state_changed(&app, &["vault"]);
     crate::accounts::cmds::emit_changed(&app);
     Ok(())
 }
@@ -1972,8 +2051,8 @@ mod tests {
             crate::roblox::RobloxClient::new(crate::roblox::BaseUrls::all("http://127.0.0.1:9"));
         let st = crate::test_state(d.path(), rc);
         let before = st.settings.lock().unwrap().clone();
-        // a directory where the temp file goes: the save fails
-        std::fs::create_dir(st.paths.root.join("settings.json.tmp")).unwrap();
+        // a directory at the target path: the rename fails on every OS
+        std::fs::create_dir(st.paths.root.join("settings.json")).unwrap();
         assert!(persist(&st, &json!({ "fps": { "value": 30 } })).is_err());
         assert_eq!(*st.settings.lock().unwrap(), before);
     }
@@ -2664,13 +2743,24 @@ fn defender_cmd_for(dir: &str) -> String {
 #[cfg_attr(not(windows), allow(dead_code))]
 const UAC_DECLINED: i32 = 2;
 
-/// Outer script: run the command elevated and pass its exit code back.
+/// Absolute path to Windows PowerShell (avoids CWD/install-dir hijack under `runas`).
+#[cfg(windows)]
+fn powershell_exe() -> String {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe")
+}
+
+/// Outer script: run the command elevated via `-EncodedCommand` (UTF-16LE base64, so quoting
+/// and consecutive spaces in paths cannot be mangled) and pass its exit code back.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn defender_script(dir: &str) -> String {
-    // Inside the -ArgumentList string every single quote is doubled once more.
-    let inner = ps_quote(&defender_cmd_for(dir));
+fn defender_script(dir: &str, ps_path: &str) -> String {
+    use base64::Engine as _;
+    let cmd = defender_cmd_for(dir);
+    let utf16: Vec<u8> = cmd.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let enc = base64::engine::general_purpose::STANDARD.encode(utf16);
+    let ps = ps_quote(ps_path);
     format!(
-        "try {{ $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile -Command {inner}' }} catch {{ exit {UAC_DECLINED} }}; exit $p.ExitCode"
+        "try {{ $p = Start-Process -FilePath '{ps}' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{enc}' }} catch {{ exit {UAC_DECLINED} }}; exit $p.ExitCode"
     )
 }
 
@@ -2707,9 +2797,10 @@ pub async fn defender_exclude() -> CmdResult<String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let dir = install_dir()?;
-        let script = defender_script(&dir);
+        let ps = powershell_exe();
+        let script = defender_script(&dir, &ps);
         let status = tauri::async_runtime::spawn_blocking(move || {
-            std::process::Command::new("powershell.exe")
+            std::process::Command::new(&ps)
                 .args(["-NoProfile", "-NonInteractive", "-Command", &script])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status()
@@ -2731,12 +2822,33 @@ mod defender_tests {
 
     #[test]
     fn quotes_are_doubled() {
+        use base64::Engine as _;
         assert_eq!(
             defender_cmd_for("/a'b"),
             "Add-MpPreference -ExclusionPath '/a''b'"
         );
-        assert!(defender_script("/a'b")
-            .contains("-Command Add-MpPreference -ExclusionPath ''/a''''b'''"));
+        let ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        let script = defender_script(r"C:\My  Dir's\RMI", ps);
+        assert!(script.contains(&format!("-FilePath '{ps}'")));
+        assert!(!script.contains("Start-Process powershell "));
+        let enc = script
+            .split("'-EncodedCommand','")
+            .nth(1)
+            .and_then(|s| s.split('\'').next())
+            .expect("encoded command");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(enc)
+            .expect("valid base64");
+        let u16s: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
+        assert_eq!(
+            String::from_utf16(&u16s).unwrap(),
+            r"Add-MpPreference -ExclusionPath 'C:\My  Dir''s\RMI'"
+        );
         assert_eq!(
             defender_cmd_for("/a\u{2019}b"),
             "Add-MpPreference -ExclusionPath '/a\u{2019}\u{2019}b'"

@@ -2,7 +2,7 @@
 
 use super::protocol::Msg;
 use super::Ctx;
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::response::Response;
 use axum::routing::get;
@@ -65,7 +65,7 @@ pub struct AccountState {
 
 struct Conn {
     key: String,
-    tx: mpsc::Sender<Msg>,
+    tx: mpsc::Sender<Utf8Bytes>,
 }
 
 #[derive(Default)]
@@ -182,13 +182,13 @@ impl Inner {
             });
         }
     }
-    /// Queue a frame; a full queue drops that client (it then closes with 1013).
+    /// Queue a pre-serialized frame; a full queue drops that client (it then closes with 1013).
     /// Returns the account key whose status changed, if any.
-    fn deliver(&mut self, id: u64, m: &Msg) -> Result<(), Option<String>> {
+    fn deliver_raw(&mut self, id: u64, frame: Utf8Bytes) -> Result<(), Option<String>> {
         let Some(c) = self.conns.get(&id) else {
             return Err(None);
         };
-        match c.tx.try_send(m.clone()) {
+        match c.tx.try_send(frame) {
             Ok(()) => Ok(()),
             Err(mpsc::error::TrySendError::Closed(_)) => Err(None),
             Err(mpsc::error::TrySendError::Full(_)) => {
@@ -200,11 +200,19 @@ impl Inner {
             }
         }
     }
-    /// Deliver to `ids`; returns (any delivered, keys whose status changed).
+    fn deliver(&mut self, id: u64, m: &Msg) -> Result<(), Option<String>> {
+        let frame = Utf8Bytes::from(serde_json::to_string(m).unwrap_or_default());
+        self.deliver_raw(id, frame)
+    }
+    /// Deliver to `ids` (serializing `m` once); returns (any delivered, keys whose status changed).
     fn deliver_all(&mut self, ids: Vec<u64>, m: &Msg) -> (bool, Vec<String>) {
+        if ids.is_empty() {
+            return (false, vec![]);
+        }
+        let frame = Utf8Bytes::from(serde_json::to_string(m).unwrap_or_default());
         let (mut any, mut changed) = (false, vec![]);
         for id in ids {
-            match self.deliver(id, m) {
+            match self.deliver_raw(id, frame.clone()) {
                 Ok(()) => any = true,
                 Err(Some(k)) => changed.push(k),
                 Err(None) => {}
@@ -235,11 +243,20 @@ impl Hub {
     }
 
     /// Accounts that changed, coalesced: waits for a change, then `COALESCE`, then drains.
+    /// Loops until non-empty so a second `notify_one()` stored during the sleep does not
+    /// trigger an empty spurious snapshot emission.
     pub async fn next_changes(&self) -> Vec<String> {
-        self.wake.notified().await;
-        tokio::time::sleep(COALESCE).await;
-        let mut d = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *d).into_iter().collect()
+        loop {
+            self.wake.notified().await;
+            tokio::time::sleep(COALESCE).await;
+            let drained: Vec<String> = {
+                let mut d = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
+                std::mem::take(&mut *d).into_iter().collect()
+            };
+            if !drained.is_empty() {
+                return drained;
+            }
+        }
     }
 
     /// Secret-read notices (account names). Separate, unbounded, so nothing can crowd them
@@ -262,7 +279,7 @@ impl Hub {
         account: &str,
         job: Option<&String>,
         authorized: impl FnOnce() -> bool,
-    ) -> Result<(u64, mpsc::Receiver<Msg>), u16> {
+    ) -> Result<(u64, mpsc::Receiver<Utf8Bytes>), u16> {
         let mut g = self.lock();
         if !authorized() {
             return Err(UNAUTHORIZED);
@@ -441,20 +458,23 @@ impl Hub {
         }
     }
 
-    /// Panel button click / field change: remember the value, send `ui.event`.
+    /// Panel button click / field change: send `ui.event`, then remember the value only if
+    /// delivered, and mark the account changed so snapshots reflect the new value.
     pub fn fire_ui_event(&self, account: &str, name: &str, value: Value) -> Result<(), String> {
         let k = key(account);
         let mut g = self.lock();
-        if let Some(a) = g.accounts.get_mut(&k) {
-            if let Some(c) = a.controls.iter_mut().find(|c| c["name"] == name) {
-                c["value"] = value.clone();
-            }
-        }
         let m = Msg::new("ui.event", None, json!({ "name": name, "value": value }));
         let ids = g.ids_of(&k);
         let (any, changed) = g.deliver_all(ids, &m);
+        if any {
+            if let Some(a) = g.accounts.get_mut(&k) {
+                if let Some(c) = a.controls.iter_mut().find(|c| c["name"] == name) {
+                    c["value"] = value;
+                }
+            }
+        }
         drop(g);
-        if !changed.is_empty() {
+        if any || !changed.is_empty() {
             self.changed(&k);
         }
         if any {
@@ -639,15 +659,14 @@ async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {
 
 /// Refused clients whose close handshake is still running: past this, a refused socket is
 /// simply dropped (a flood of wrong tokens must not hold a task each for the close wait).
+/// Semaphore permit releases automatically on task cancel/abort/panic.
 const REJECTS_MAX: usize = 16;
-static REJECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static REJECTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(REJECTS_MAX);
 
 async fn refuse(socket: WebSocket, code: u16, reason: &'static str) {
-    use std::sync::atomic::Ordering::SeqCst;
-    if REJECTS.fetch_add(1, SeqCst) < REJECTS_MAX {
+    if let Ok(_permit) = REJECTS.try_acquire() {
         close(socket, code, reason).await;
     }
-    REJECTS.fetch_sub(1, SeqCst);
 }
 
 async fn control(
@@ -687,9 +706,8 @@ async fn serve(ctx: Ctx, mut socket: WebSocket, q: HashMap<String, String>) {
             // Closed = the hub dropped this client (too slow, stop, regenerate): close now
             // instead of flushing its queue while inbound frames are already ignored.
             out = rx.recv() => match out.filter(|_| !rx.is_closed()) {
-                Some(m) => {
-                    let text = serde_json::to_string(&m).unwrap_or_default();
-                    if !send(&mut socket, Message::Text(text.into())).await {
+                Some(text) => {
+                    if !send(&mut socket, Message::Text(text)).await {
                         break;
                     }
                 }
@@ -1196,18 +1214,21 @@ mod tests {
             Msg::new("ui.create", None, json!({ "kind": "number", "name": "n" })),
         );
         h.fire_ui_event("alice", "n", json!(5)).unwrap();
-        assert_eq!(rx.try_recv().unwrap().t, "ui.event");
+        let recv_msg = |rx: &mut mpsc::Receiver<Utf8Bytes>| -> Msg {
+            serde_json::from_str(rx.try_recv().unwrap().as_str()).unwrap()
+        };
+        assert_eq!(recv_msg(&mut rx).t, "ui.event");
         h.handle(
             id,
             Msg::new("ui.get", Some(json!("q1")), json!({ "name": "n" })),
         );
-        let r = rx.try_recv().unwrap();
+        let r = recv_msg(&mut rx);
         assert_eq!(r.t, "ui.value");
         assert_eq!(r.id, Some(json!("q1")));
         assert_eq!(r.data, json!({ "name": "n", "value": 5 }));
         h.handle(id, Msg::new("ui.get", None, json!({ "name": "missing" })));
         assert_eq!(
-            rx.try_recv().unwrap().data,
+            recv_msg(&mut rx).data,
             json!({ "name": "missing", "value": null })
         );
     }

@@ -96,8 +96,8 @@ struct St {
     quiet: bool,
     /// `unquiet`: the watcher gave up its reconnect; arm once if still down (not own).
     handback: bool,
-    /// Our relaunch is running; cleared by `finished`/`retry`.
-    inflight: bool,
+    /// Our relaunch is running: `(launch_id, history_ts)`; cleared by `finished`/`retry`/`reset`.
+    inflight: Option<(u64, Instant)>,
 }
 
 #[derive(Default)]
@@ -106,6 +106,8 @@ pub struct Engine {
     last_launch: Option<Instant>,
     /// Bumped by `reset`: a relaunch started before it never launches or re-arms after.
     epoch: u64,
+    /// Monotonic launch id so stale `finished`/`retry` calls cannot touch a newer launch.
+    next_id: u64,
 }
 
 fn k(account: &str) -> String {
@@ -161,7 +163,7 @@ impl Engine {
                 && s.pending.is_none()
                 && !s.stopped
                 && !s.quiet
-                && !s.inflight
+                && s.inflight.is_none()
             {
                 s.handback = false;
                 s.pending = Some((now + o.cfg.delay, false));
@@ -203,10 +205,12 @@ impl Engine {
                 note(&mut out, &o.account, &msg);
                 continue;
             }
+            self.next_id += 1;
+            let launch_id = self.next_id;
             s.history.push_back(now);
             s.last = Some(now);
             s.count += 1;
-            s.inflight = true;
+            s.inflight = Some((launch_id, now));
             self.last_launch = Some(now);
             out.push(Act::Launch {
                 account: o.account.clone(),
@@ -265,13 +269,35 @@ impl Engine {
         self.epoch
     }
 
+    /// Current in-flight launch id for `account`, if any.
+    pub fn inflight_id(&self, account: &str) -> Option<u64> {
+        self.st.get(&k(account))?.inflight.map(|(id, _)| id)
+    }
+
     /// Our relaunch batch ended. `rearm` = it failed: try again after that delay (counted).
     /// Ignored after a `reset` since it started.
     pub fn finished(&mut self, account: &str, now: Instant, rearm: Option<Duration>, epoch: u64) {
+        self.finished_id(account, now, rearm, epoch, None);
+    }
+
+    pub fn finished_id(
+        &mut self,
+        account: &str,
+        now: Instant,
+        rearm: Option<Duration>,
+        epoch: u64,
+        launch_id: Option<u64>,
+    ) {
         let cur = self.epoch == epoch;
         if let Some(s) = self.st.get_mut(&k(account)) {
-            s.inflight = false;
-            if let Some(d) = rearm.filter(|_| cur && s.prev_enabled && !s.stopped) {
+            let mine = match launch_id {
+                Some(id) => s.inflight.is_some_and(|(cur_id, _)| cur_id == id),
+                None => cur,
+            };
+            if mine {
+                s.inflight = None;
+            }
+            if let Some(d) = rearm.filter(|_| cur && mine && s.prev_enabled && !s.stopped) {
                 s.pending = Some((now + d, true));
             }
         }
@@ -287,13 +313,35 @@ impl Engine {
         delay: Option<Duration>,
         epoch: u64,
     ) -> bool {
+        self.retry_id(account, now, delay, epoch, None)
+    }
+
+    pub fn retry_id(
+        &mut self,
+        account: &str,
+        now: Instant,
+        delay: Option<Duration>,
+        epoch: u64,
+        launch_id: Option<u64>,
+    ) -> bool {
         let cur = self.epoch == epoch;
         let Some(s) = self.st.get_mut(&k(account)) else {
             return false;
         };
-        s.history.pop_back();
-        s.count = s.count.saturating_sub(1);
-        s.inflight = false;
+        let matched = match launch_id {
+            Some(id) => s.inflight.filter(|(cur_id, _)| *cur_id == id),
+            None if cur => s.inflight,
+            None => None,
+        };
+        if let Some((_, ts)) = matched {
+            s.inflight = None;
+            if let Some(pos) = s.history.iter().rposition(|t| *t == ts) {
+                s.history.remove(pos);
+            }
+            s.count = s.count.saturating_sub(1);
+        } else if launch_id.is_some() || !cur {
+            return false;
+        }
         let d = delay.filter(|_| cur && s.prev_enabled && !s.stopped);
         if let Some(d) = d {
             s.pending = Some((now + d, false));
@@ -309,6 +357,7 @@ impl Engine {
         for s in self.st.values_mut() {
             s.prev_up = None;
             s.pending = None;
+            s.inflight = None;
         }
     }
 
@@ -326,7 +375,7 @@ impl Engine {
             "lastRelaunch": s.last.map(ms),
             "count": s.count,
             "stopped": s.stopped,
-            "launching": s.inflight,
+            "launching": s.inflight.is_some(),
         })
     }
 }
@@ -368,6 +417,8 @@ struct Relaunch {
     check: bool,
     /// Engine epoch when it was decided (`Engine::reset` cancels it).
     epoch: u64,
+    /// Unique launch id inside `Engine` so stale tasks never clear a newer relaunch.
+    launch_id: u64,
 }
 
 #[derive(Default)]
@@ -418,17 +469,27 @@ struct Fin<'a> {
     account: &'a str,
     rearm: Option<Duration>,
     epoch: u64,
+    launch_id: u64,
+    done: bool,
 }
 
 impl Drop for Fin<'_> {
     fn drop(&mut self) {
-        let mut e = self
-            .auto
-            .relaunch
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        e.finished(self.account, Instant::now(), self.rearm, self.epoch);
-        drop(e);
+        if !self.done {
+            let mut e = self
+                .auto
+                .relaunch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            e.finished_id(
+                self.account,
+                Instant::now(),
+                self.rearm,
+                self.epoch,
+                Some(self.launch_id),
+            );
+            drop(e);
+        }
         // "Launching" ends now: refresh the snapshot (not only via an earlier note).
         self.auto.ctx.hub.touch(self.account);
     }
@@ -438,6 +499,7 @@ impl Drop for Fin<'_> {
 /// re-arms (counts toward the cooldown) and posts why. A reset since it was decided
 /// (server stop, token regenerate) cancels it before launch and drops its re-arm.
 async fn relaunch<H: Host>(h: H, r: Relaunch) {
+    use crate::launch::launcher::{FRIEND_PAUSED, HANDED_OVER};
     let auto = &h.st().automation;
     let eng = || auto.relaunch.lock().unwrap_or_else(PoisonError::into_inner);
     let hub = &auto.ctx.hub;
@@ -446,9 +508,19 @@ async fn relaunch<H: Host>(h: H, r: Relaunch) {
         account: &r.account,
         rearm: None,
         epoch: r.epoch,
+        launch_id: r.launch_id,
+        done: false,
     };
     if r.check && !online().await {
-        if eng().retry(&r.account, Instant::now(), Some(r.delay), r.epoch) {
+        let rearmed = eng().retry_id(
+            &r.account,
+            Instant::now(),
+            Some(r.delay),
+            r.epoch,
+            Some(r.launch_id),
+        );
+        fin.done = true;
+        if rearmed {
             let msg = format!("Offline; retrying in {} s", r.delay.as_secs());
             hub.note(&r.account, "warn", &msg);
         }
@@ -478,29 +550,29 @@ async fn relaunch<H: Host>(h: H, r: Relaunch) {
                 .any(|(i, _)| *i == u)
         })
     };
-    // Engine lock spans the epoch check and the start: a reset either precedes both or
-    // follows the start (then only the re-arm is dropped).
-    let started = {
+    // Verify epoch and backstops under the engine lock, then release it BEFORE running
+    // blocking OS/subprocess work in `start_batch`.
+    {
         let mut e = eng();
-        if e.epoch() != r.epoch {
-            // never launched: undo its count, like the offline path
-            e.retry(&r.account, Instant::now(), None, r.epoch);
-            return;
-        }
-        // Backstop: paused, handed to or running on another computer, or launched by another
-        // path (Launch, friend, watcher), after this relaunch was decided.
-        if elsewhere
+        if e.epoch() != r.epoch
+            || elsewhere
             || h.st().automation.own_running(&r.id)
             || h.st().automation.handed_over(&r.id)
             || guard(&h.st().vault)
                 .as_ref()
                 .is_some_and(|v| crate::accounts::friend_paused(v.payload(), &r.id))
         {
-            e.retry(&r.account, Instant::now(), None, r.epoch);
+            e.retry_id(&r.account, Instant::now(), None, r.epoch, Some(r.launch_id));
+            fin.done = true;
             return;
         }
-        start_batch(&h, vec![r.id.clone()], bar, given, false)
-    };
+    }
+    let (h2, id2) = (h.clone(), r.id.clone());
+    let started =
+        tokio::task::spawn_blocking(move || start_batch(&h2, vec![id2], bar, given, false))
+            .await
+            .map_err(|e| format!("internal error: {e}"))
+            .and_then(|res| res);
     // Locked: the account id in the log, never the username (locked state logs no usernames).
     let who = || {
         if guard(&h.st().vault).is_some() {
@@ -510,10 +582,20 @@ async fn relaunch<H: Host>(h: H, r: Relaunch) {
         }
     };
     let why = match started {
-        Err(e) if e == LOCKED || e == WAS_LOCKED => "the vault is locked".into(),
+        Err(e) if e == LOCKED || e == WAS_LOCKED => {
+            eng().retry_id(&r.account, Instant::now(), None, r.epoch, Some(r.launch_id));
+            fin.done = true;
+            hub.note(&r.account, "relaunch", "Vault locked; relaunch skipped");
+            return;
+        }
+        Err(e) if e == FRIEND_PAUSED || e == HANDED_OVER => {
+            eng().retry_id(&r.account, Instant::now(), None, r.epoch, Some(r.launch_id));
+            fin.done = true;
+            return;
+        }
         Err(e) => e,
         Ok(b) => {
-            log::info!("relaunch {:?}: launch {b}", r.account);
+            log::info!("relaunch {:?}: launch {b}", who());
             hub.note(&r.account, "relaunch", "Relaunching");
             let end = Instant::now() + FOLLOW_MAX;
             let done = loop {
@@ -527,6 +609,15 @@ async fn relaunch<H: Host>(h: H, r: Relaunch) {
             match done {
                 Some(v) if v["launched"].as_u64().unwrap_or(0) > 0 => {
                     hub.note(&r.account, "relaunch", "Relaunched");
+                    return;
+                }
+                Some(v) if v["cancelled"].as_u64().unwrap_or(0) > 0 => {
+                    // Vault lock, friend pause, or hand-over cancelled the batch: never burn cooldown.
+                    eng().retry_id(&r.account, Instant::now(), None, r.epoch, Some(r.launch_id));
+                    fin.done = true;
+                    if guard(&h.st().vault).is_none() {
+                        hub.note(&r.account, "relaunch", "Vault locked; relaunch skipped");
+                    }
                     return;
                 }
                 Some(v) => v["message"]
@@ -554,25 +645,38 @@ async fn relaunch<H: Host>(h: H, r: Relaunch) {
     hub.note(&r.account, "error", &msg);
 }
 
+fn any_client_helper_enabled(s: &Value) -> bool {
+    num(s, "/clients/minimizeEverySec", 0) > 0
+        || num(s, "/clients/closeAfterMin", 0) > 0
+        || num(s, "/clients/maxInstances", 0) > 0
+}
+
+fn parse_place_id(v: &Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        .filter(|&p| p > 0)
+}
+
 impl Loop {
     /// One 1 s tick. Returns the relaunches to start.
     async fn step<H: Host>(&mut self, h: &H, helpers: bool, serving: bool) -> Vec<Relaunch> {
         let st = h.st();
         let auto = &st.automation;
         let eng = || auto.relaunch.lock().unwrap_or_else(PoisonError::into_inner);
-        let s = st
-            .settings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if s.pointer("/automation/enabled") != Some(&Value::Bool(true)) {
-            if self.active {
-                *self = Loop::default();
-                eng().reset();
-                auto.ctx.hub.touch_all();
+        // Fast check without cloning the full settings JSON tree every second when disabled.
+        let s = {
+            let g = st.settings.lock().unwrap_or_else(PoisonError::into_inner);
+            if g.pointer("/automation/enabled") != Some(&Value::Bool(true)) {
+                drop(g);
+                if self.active {
+                    *self = Loop::default();
+                    eng().reset();
+                    auto.ctx.hub.touch_all();
+                }
+                return vec![];
             }
-            return vec![];
-        }
+            g.clone()
+        };
         self.active = true;
         // Toggles turned off → on since the last tick (any path, even while it slept).
         for a in auto.ctx.hub.take_reenabled() {
@@ -614,8 +718,13 @@ impl Loop {
                 }
             }
         };
+        let need_poll = serving || (helpers && any_client_helper_enabled(&s));
         let mut exited = HashSet::new();
-        if self.n.is_multiple_of(POLL_EVERY) {
+        if !need_poll {
+            self.had.clear();
+            self.seen.clear();
+            self.global_since = None;
+        } else if self.n.is_multiple_of(POLL_EVERY) {
             let trackers: Vec<String> = accts.iter().map(|a| a.2.clone()).collect();
             let h2 = h.clone();
             let live =
@@ -642,14 +751,24 @@ impl Loop {
         // every account would look disconnected.
         let use_presence = s.pointer("/relaunch/usePresence") == Some(&Value::Bool(true))
             && s.pointer("/presence/enabled") != Some(&Value::Bool(false));
-        let presence = st
-            .accounts
-            .presence
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let presence = if use_presence {
+            Some(
+                st.accounts
+                    .presence
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+            )
+        } else {
+            None
+        };
         let default_delay = num(&s, "/relaunch/defaultDelaySec", 60);
-        let find = |name: &str| accts.iter().find(|a| a.0.eq_ignore_ascii_case(name));
+        let by_name: HashMap<String, usize> = accts
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.0.to_ascii_lowercase(), i))
+            .collect();
+        let find = |name: &str| by_name.get(&name.to_ascii_lowercase()).map(|&i| &accts[i]);
         let spacing = Duration::from_secs(num(&s, "/relaunch/spacingSec", 9));
         // Engine lock spans the hub read: a stop/regenerate either precedes it or resets.
         let mut e = eng();
@@ -664,8 +783,7 @@ impl Loop {
                 let mut cfg = Cfg::from_value(&r, default_delay);
                 if cfg.place_id.is_none() {
                     // Fall back to the place the script last reported (no job: it may be gone).
-                    cfg.place_id = hub_place
-                        .and_then(|p| Cfg::from_value(&json!({ "placeId": p }), 0).place_id);
+                    cfg.place_id = hub_place.as_ref().and_then(parse_place_id);
                 }
                 let acct = find(&account);
                 // A friend disconnected it, or another computer runs it: never relaunch (cfg
@@ -673,7 +791,7 @@ impl Loop {
                 if acct.is_some_and(|a| a.3 || auto.handed_over(&a.1)) {
                     cfg.enabled = false;
                 }
-                let up = if use_presence {
+                let up = if let Some(ref presence) = presence {
                     acct.and_then(|a| presence.get(&a.1))
                         .is_some_and(|p| p.state == PresenceState::InGame)
                 } else {
@@ -699,26 +817,30 @@ impl Loop {
                     account,
                     place_id,
                     job_id,
-                } => match find(&account) {
-                    None => {
-                        let ep = e.epoch();
-                        e.retry(&account, now, None, ep); // not a relaunch: uncounted
-                        let t = "No saved account with this name; not relaunched";
-                        notes.push((account, "warn", t.into()));
+                } => {
+                    let launch_id = e.inflight_id(&account).unwrap_or(0);
+                    match find(&account) {
+                        None => {
+                            let ep = e.epoch();
+                            e.retry_id(&account, now, None, ep, Some(launch_id)); // not a relaunch: uncounted
+                            let t = "No saved account with this name; not relaunched";
+                            notes.push((account, "warn", t.into()));
+                        }
+                        Some(a) => out.push(Relaunch {
+                            id: a.1.clone(),
+                            delay: obs
+                                .iter()
+                                .find(|o| o.account == account)
+                                .map_or(Duration::from_secs(default_delay), |o| o.cfg.delay),
+                            account,
+                            place_id,
+                            job_id,
+                            check,
+                            epoch: e.epoch(),
+                            launch_id,
+                        }),
                     }
-                    Some(a) => out.push(Relaunch {
-                        id: a.1.clone(),
-                        delay: obs
-                            .iter()
-                            .find(|o| o.account == account)
-                            .map_or(Duration::from_secs(default_delay), |o| o.cfg.delay),
-                        account,
-                        place_id,
-                        job_id,
-                        check,
-                        epoch: e.epoch(),
-                    }),
-                },
+                }
             }
         }
         drop(e);
@@ -773,10 +895,11 @@ impl Loop {
                 .get(&c.0)
                 .is_none_or(|t| now >= *t + RETRY_FAILED_CLOSE)
         });
-        if r.global && r.close_after.is_some_and(|d| global_since + d <= now) {
-            self.global_since = Some(now);
-        }
+        let global_due = r.global && r.close_after.is_some_and(|d| global_since + d <= now);
         if close.is_empty() {
+            if global_due && self.failed.is_empty() {
+                self.global_since = Some(now);
+            }
             return;
         }
         // Forget them now so the next poll does not close them twice while they exit.
@@ -837,6 +960,9 @@ impl Loop {
             }
             self.failed.insert(pid, now);
             self.seen.insert(pid, x);
+        }
+        if global_due && failed.is_empty() && self.failed.is_empty() {
+            self.global_since = Some(now);
         }
     }
 }
@@ -1583,10 +1709,11 @@ mod tests {
     /// I4: a relaunch whose batch fails re-arms (counted) and says why.
     #[tokio::test]
     async fn relaunch_follows_batch_and_rearms_on_failure() {
+        let _lb = crate::launch::launcher::LIVE_BATCHES.lock().await;
         let d = tempfile::tempdir().unwrap();
         let (h, _) = fixture(d.path());
         arm(&h, "Alice", 0);
-        {
+        let launch_id = {
             let mut e = h.0.automation.relaunch.lock().unwrap();
             let o = Obs {
                 account: "Alice".into(),
@@ -1594,7 +1721,8 @@ mod tests {
                 ..Default::default()
             };
             e.tick(Instant::now(), &[Obs { exited: true, ..o }], SP);
-        }
+            e.inflight_id("Alice").unwrap()
+        };
         let r = Relaunch {
             account: "Alice".into(),
             id: "A".into(),
@@ -1603,6 +1731,7 @@ mod tests {
             delay: Duration::from_secs(60),
             check: false,
             epoch: 0,
+            launch_id,
         };
         relaunch(h.clone(), r).await;
         assert!(console(&h, "Alice").contains("Relaunch failed"));
@@ -1618,7 +1747,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (h, _) = fixture(d.path());
         arm(&h, "Alice", 0);
-        {
+        let launch_id = {
             let mut e = h.0.automation.relaunch.lock().unwrap();
             let o = Obs {
                 account: "Alice".into(),
@@ -1626,7 +1755,8 @@ mod tests {
                 ..Default::default()
             };
             e.tick(Instant::now(), &[Obs { exited: true, ..o }], SP);
-        }
+            e.inflight_id("Alice").unwrap()
+        };
         h.0.automation.own_begin(&["A".into()]);
         let r = Relaunch {
             account: "Alice".into(),
@@ -1636,6 +1766,7 @@ mod tests {
             delay: Duration::from_secs(60),
             check: false,
             epoch: 0,
+            launch_id,
         };
         relaunch(h.clone(), r).await;
         assert!(!console(&h, "Alice").contains("Relaunch"), "never launched");
@@ -1651,6 +1782,7 @@ mod tests {
     /// not cancel that re-arm, so a second launch happens.
     #[tokio::test]
     async fn loop_failed_relaunch_launches_again() {
+        let _lb = crate::launch::launcher::LIVE_BATCHES.lock().await;
         let d = tempfile::tempdir().unwrap();
         let (h, p) = fixture(d.path());
         set(&h, "/relaunch/checkInternet", json!(false));

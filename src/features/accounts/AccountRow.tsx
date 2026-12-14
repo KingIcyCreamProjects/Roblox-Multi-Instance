@@ -250,8 +250,8 @@ type RowProps = {
   selected: boolean;
   /** keyboard cursor: aria-activedescendant target, and the row whose "…" is tabbable */
   active: boolean;
-  /** current selection when this row is part of it (menus act on it); else any stable array */
-  selIds: string[];
+  /** paired computer running this account, lifted out of per-row query subscriptions */
+  whereDevice?: string;
   /** short saved-destination label: its own, else its group's */
   dest: LaunchTarget | null | undefined;
   /** its group header is the selection: the header carries the highlight, not the rows */
@@ -266,7 +266,7 @@ const Row = memo(function Row({
   index,
   selected,
   active,
-  selIds,
+  whereDevice,
   dest,
   calm,
   dragDisabled,
@@ -278,17 +278,14 @@ const Row = memo(function Row({
   gripRef: (el: HTMLElement | null) => void;
   grip: DraggableSyntheticListeners;
 }) {
-  const menuIds = selected ? selIds : [a.id];
   // a row menu is open: no "Last played" tooltip on top of it
   const [menu, setMenu] = useState(false);
   // always controlled: switching `open` between undefined and false makes Radix warn
   const [tip, setTip] = useState(false);
-  // running on a paired computer: presence still says "In game", so say where too
-  const where = useElsewhere().get(a.userId ?? NaN);
   const moving = useMoving((m) => m.ids.includes(a.id));
   return (
     <Tooltip.Root delayDuration={700} open={!menu && tip} onOpenChange={setTip}>
-      <RowMenu a={a} ids={menuIds} onOpenChange={setMenu}>
+      <RowMenu a={a} selected={selected} onOpenChange={setMenu}>
         <Tooltip.Trigger asChild>
           <div
             id={`row-${a.id}`}
@@ -309,9 +306,9 @@ const Row = memo(function Row({
               active && "row-active",
             )}
           >
-            <RowCells a={a} dest={dest} device={where?.device} />
+            <RowCells a={a} dest={dest} device={whereDevice} />
             <span role="gridcell" className="flex shrink-0 items-center">
-              {where && (
+              {whereDevice && (
                 <Button
                   sm
                   variant="primary"
@@ -339,7 +336,7 @@ const Row = memo(function Row({
               >
                 <GripVertical size={14} strokeWidth={1.75} />
               </button>
-              <MoreMenu a={a} ids={menuIds} tabbable={active} onOpenChange={setMenu} />
+              <MoreMenu a={a} selected={selected} tabbable={active} onOpenChange={setMenu} />
             </span>
           </div>
         </Tooltip.Trigger>
@@ -362,8 +359,9 @@ const Row = memo(function Row({
 
 /** Group header row: click selects the whole group (its destination lives in the side panel);
  * the folder toggles collapse. */
-export function GroupHeader({
+export const GroupHeader = memo(function GroupHeader({
   name,
+  ids,
   index,
   count,
   total,
@@ -379,6 +377,7 @@ export function GroupHeader({
   onRename,
 }: {
   name: string;
+  ids: string[];
   index: number;
   count: number;
   total: number;
@@ -386,12 +385,17 @@ export function GroupHeader({
   start: number;
   selected: boolean;
   dragDisabled: boolean;
-  onToggle: () => void;
-  onSelect: (e: { ctrlKey: boolean; metaKey: boolean }) => void;
-  onMove: (delta: number) => void;
+  onToggle: (name: string, collapsed: boolean, ids: string[]) => void;
+  onSelect: (
+    name: string,
+    ids: string[],
+    collapsed: boolean,
+    e: { ctrlKey: boolean; metaKey: boolean },
+  ) => void;
+  onMove: (name: string, delta: number) => void;
   onNewGroup: () => void;
-  onPlay: () => void;
-  onRename: (to: string) => void;
+  onPlay: (ids: string[]) => void;
+  onRename: (name: string, to: string) => void;
 }) {
   const s = useSortable({ id: `group:${name}`, disabled: dragDisabled, transition: SORT });
   const Icon = collapsed ? Folder : FolderOpen;
@@ -403,7 +407,7 @@ export function GroupHeader({
     settled.current = true;
     setRenaming(false);
     const to = v?.trim();
-    if (to && to !== name) onRename(to);
+    if (to && to !== name) onRename(name, to);
   };
   return (
     <div
@@ -430,11 +434,11 @@ export function GroupHeader({
           type="button"
           aria-expanded={!collapsed}
           aria-label={t(collapsed ? "accounts.expandGroup" : "accounts.collapseGroup", { name })}
-          onClick={onToggle}
+          onClick={() => onToggle(name, collapsed, ids)}
           onKeyDown={(e) => {
             if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
               e.preventDefault();
-              onMove(e.key === "ArrowUp" ? -1 : 1);
+              onMove(name, e.key === "ArrowUp" ? -1 : 1);
             }
           }}
           className="inline-grid size-8 shrink-0 place-items-center rounded-control text-text-2 hover:bg-surface-3 hover:text-text-1"
@@ -463,7 +467,7 @@ export function GroupHeader({
           <button
             type="button"
             aria-pressed={selected}
-            onClick={onSelect}
+            onClick={(e) => onSelect(name, ids, collapsed, e)}
             className="flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-control px-1 text-left"
           >
             <span data-pii className="truncate text-14 font-semibold text-text-1">
@@ -493,15 +497,15 @@ export function GroupHeader({
             settled.current = false;
             setRenaming(true);
           }}
-          onSelect={() => onSelect({ ctrlKey: false, metaKey: false })}
-          onPlay={onPlay}
-          onToggle={onToggle}
+          onSelect={() => onSelect(name, ids, collapsed, { ctrlKey: false, metaKey: false })}
+          onPlay={() => onPlay(ids)}
+          onToggle={() => onToggle(name, collapsed, ids)}
           onNewGroup={onNewGroup}
         />
       </div>
     </div>
   );
-}
+});
 
 export function SkeletonRows({ n = 8 }: { n?: number }) {
   return (

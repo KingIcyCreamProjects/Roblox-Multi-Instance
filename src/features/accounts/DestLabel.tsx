@@ -9,7 +9,7 @@ export function useDestName(d: LaunchTarget | null | undefined) {
     queryKey: ["dest", input],
     queryFn: () => call("destination_resolve", { input }),
     enabled: !!input,
-    staleTime: 60_000,
+    staleTime: 30 * 60_000,
     meta: { silent: true },
   });
   return data?.name ?? undefined;

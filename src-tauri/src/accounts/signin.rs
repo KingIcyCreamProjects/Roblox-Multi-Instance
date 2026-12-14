@@ -262,13 +262,14 @@ async fn poll(
         emit_changed(&app);
         super::sync::kick_headshots(&app);
     }
+    // Release single-flight before notifying the UI so an immediate retry cannot hit SIGNIN_BUSY.
+    drop(flight);
     if let Err(e) = app.emit(
         "signin://result",
         json!({"ok": ok, "username": username, "error": error}),
     ) {
         log::warn!("could not emit signin://result: {e}");
     }
-    drop(flight);
     remove_dir_retry(&dir).await;
 }
 
@@ -305,10 +306,15 @@ async fn finish(
     };
     // A password typed for the hinted name is not stored for a different user who signed in.
     let password = password.filter(|_| hint_matches(hint, &who.username));
-    mutate(&st, start_gen, |p| {
-        signin_upsert(p, account_id, &who, cookie, password)
-    })?;
-    Ok(Some(who.username))
+    let username = who.username.clone();
+    let account_id = account_id.map(str::to_owned);
+    crate::commands::blocking(app, move |st| {
+        mutate(st, start_gen, |p| {
+            signin_upsert(p, account_id.as_deref(), &who, cookie, password)
+        })
+    })
+    .await?;
+    Ok(Some(username))
 }
 
 fn transient(e: &RobloxError) -> bool {
@@ -323,7 +329,11 @@ fn transient(e: &RobloxError) -> bool {
 /// WebView2 can hold files for a moment after the window closes.
 pub(crate) async fn remove_dir_retry(dir: &Path) {
     for _ in 0..20 {
-        match std::fs::remove_dir_all(dir) {
+        let p = dir.to_path_buf();
+        let res = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(p))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+        match res {
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
@@ -333,7 +343,7 @@ pub(crate) async fn remove_dir_retry(dir: &Path) {
 }
 
 /// Delete leftover `rmi-login-*` / `rmi-site-*` dirs (best effort; busy ones go next time).
-/// A site dir whose window is still open is kept (its Destroyed handler removes it).
+/// Any dir whose window is still open is kept (its close handler removes it).
 pub fn clean_temp_dirs(app: &AppHandle) {
     use crate::tools::site;
     let Ok(rd) = std::fs::read_dir(base_dir(app)) else {
@@ -342,18 +352,25 @@ pub fn clean_temp_dirs(app: &AppHandle) {
     for e in rd.flatten() {
         let n = e.file_name();
         let n = n.to_string_lossy();
+        let open_login = n.strip_prefix(DIR_PREFIX).is_some_and(|id| {
+            app.get_webview_window(&format!("{LABEL_PREFIX}{id}"))
+                .is_some()
+        });
         let open_site = n.strip_prefix(site::DIR_PREFIX).is_some_and(|id| {
             app.get_webview_window(&format!("{}{id}", site::LABEL_PREFIX))
                 .is_some()
         });
-        if !open_site && (n.starts_with(DIR_PREFIX) || n.starts_with(site::DIR_PREFIX)) {
+        if !open_login
+            && !open_site
+            && (n.starts_with(DIR_PREFIX) || n.starts_with(site::DIR_PREFIX))
+        {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
 }
 
 /// Close every `login-*` window and delete stray dirs. Returns windows closed.
-pub fn kill_stray(app: &AppHandle) -> usize {
+pub async fn kill_stray(app: &AppHandle) -> usize {
     let mut n = 0;
     for (label, w) in app.webview_windows() {
         if label.starts_with(LABEL_PREFIX) {
@@ -363,7 +380,8 @@ pub fn kill_stray(app: &AppHandle) -> usize {
             n += 1;
         }
     }
-    clean_temp_dirs(app);
+    let h = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || clean_temp_dirs(&h)).await;
     n
 }
 

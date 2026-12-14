@@ -1,22 +1,53 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { MonitorUp } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
-import { call, errMessage } from "@/lib/ipc";
+import { call, errMessage, onEvent } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 
 /** The always-on-top bar Rust shows while another computer is connected (window
  *  `remote-indicator`): who, viewing or controlling, and Stop. Closing the window stops the
  *  session too. */
 export function RemoteIndicator() {
+  const qc = useQueryClient();
+  const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
   const { data } = useQuery({
     queryKey: ["remoteStatus"],
     queryFn: () => call("remote_status"),
-    refetchInterval: 2000,
+    // Only poll as fallback while visible; hidden indicator window stays idle.
+    refetchInterval: visible ? 2000 : false,
   });
   const [busy, setBusy] = useState(false);
   // no banner or toasts in this window: a failed Stop says so in the bar, Stop stays to retry
   const [err, setErr] = useState<string | null>(null);
+  const s = data?.session;
+  const sessionKey = s ? `${s.peer}:${s.control ? 1 : 0}` : "";
+
+  useEffect(() => {
+    const onVis = () => {
+      const shown = document.visibilityState !== "hidden";
+      setVisible(shown);
+      if (shown) {
+        setErr(null);
+        void qc.invalidateQueries({ queryKey: ["remoteStatus"] });
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    // React immediately to remote session changes instead of waiting for the 2 s poll.
+    const off = onEvent<string[]>("state://changed", (keys) => {
+      if (keys.includes("remoteStatus")) void qc.invalidateQueries({ queryKey: ["remoteStatus"] });
+    });
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      off();
+    };
+  }, [qc]);
+
+  // Clear a previous session's Stop error when the session changes or ends.
+  useEffect(() => {
+    setErr(null);
+  }, [sessionKey]);
+
   const stop = () => {
     setBusy(true);
     setErr(null);
@@ -24,7 +55,6 @@ export function RemoteIndicator() {
       .catch((e: unknown) => setErr(errMessage(e)))
       .finally(() => setBusy(false));
   };
-  const s = data?.session;
   return (
     <div
       data-tauri-drag-region

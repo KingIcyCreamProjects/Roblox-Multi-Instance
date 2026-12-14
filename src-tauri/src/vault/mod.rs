@@ -171,30 +171,52 @@ pub fn take_for_lock(slot: &Mutex<Option<Vault>>, gen: &AtomicU64) -> Option<Vau
 pub fn lock(app: &tauri::AppHandle) {
     use tauri::{Emitter, Manager};
     let st = app.state::<crate::AppState>();
-    // Record the lock first: anything polling a session window sees VAULT_WAS_LOCKED, not a
-    // window that vanished ("cancelled").
-    let v = take_for_lock(&st.vault, &st.lock_gen);
+    // Record the lock and run all non-blocking leaf teardown under `st.vault` so a fast
+    // concurrent unlock cannot have its new streams, batches, or runtime state wiped by an
+    // older lock finishing late.
+    let taken = {
+        let mut g = st.vault.lock().unwrap_or_else(PoisonError::into_inner);
+        let gen_after = st.lock_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let v = g.take();
+        st.friend.on_lock();
+        st.remote.on_lock();
+        if let Some(v) = v {
+            // running streams hold a copied cookie; stop them with the vault
+            crate::discover::cancel_streams(|_| true);
+            // and launch batches, so no account past the lock gets launched
+            crate::launch::launcher::cancel_all();
+            st.roblox.clear_csrf();
+            let clip_seq = st.accounts.on_lock_mem();
+            Some((v, clip_seq, gen_after))
+        } else {
+            None
+        }
+    };
     // signed-in roblox.com webviews must not outlive the lock
     let closed = crate::accounts::signin::close_session_windows(app);
     if closed > 0 {
         log::info!("closed {closed} Roblox session windows on lock");
     }
-    let Some(v) = v else {
+    let Some((v, clip_seq, locked_gen)) = taken else {
         return;
     };
     v.lock();
-    // running streams hold a copied cookie; stop them with the vault
-    crate::discover::cancel_streams(|_| true);
-    // and launch batches, so no account past the lock gets launched
-    crate::launch::launcher::cancel_all();
-    st.accounts.on_lock();
+    crate::accounts::cmds::clear_secret_clip_at(&st.accounts, clip_seq);
     let c = st.paths.dk_cache();
     if c.exists() && !cache_active(&c, now_unix()) {
         cache_remove(&c);
     }
     log::info!("vault locked");
-    if let Err(e) = app.emit("vault://locked", ()) {
-        log::warn!("could not emit vault://locked: {e}");
+    if st.lock_gen.load(Ordering::SeqCst) == locked_gen
+        && st
+            .vault
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    {
+        if let Err(e) = app.emit("vault://locked", ()) {
+            log::warn!("could not emit vault://locked: {e}");
+        }
     }
     crate::accounts::cmds::emit_changed(app);
     // relaunch batches just got cancelled: the automation page's relaunch status is stale
@@ -294,7 +316,10 @@ pub fn spawn_autolock(app: tauri::AppHandle) {
                     )
                 };
                 let mut activity = st.last_activity.fetch_sub(missed, Ordering::Relaxed) - missed;
-                if mins > 0 && away && clients_running(&st) {
+                // Only snapshot running clients once idle for at least 60 s (or the timeout if shorter),
+                // avoiding OS process/PEB scans every 5 s while the user is actively using RMI.
+                let probe_after = (mins * 60).min(60);
+                if mins > 0 && away && now - activity >= probe_after && clients_running(&st) {
                     // Away features at work: the idle timer starts over once they stop.
                     st.last_activity.store(now, Ordering::Relaxed);
                     activity = now;

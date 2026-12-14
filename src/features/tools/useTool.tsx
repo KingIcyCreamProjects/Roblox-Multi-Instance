@@ -121,6 +121,7 @@ export function useBatchAction() {
         // one account: a PIN row means the same as a thrown PIN_REQUIRED (prompt, then retry)
         if (r.length === 1 && hasCode(r[0].message, "PIN_REQUIRED")) {
           setRows([]);
+          setProg(null);
           throw r[0].message;
         }
         return r;

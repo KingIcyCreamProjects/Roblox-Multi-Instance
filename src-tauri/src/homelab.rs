@@ -6,7 +6,8 @@
 
 use crate::AppState;
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Listener, Manager};
 
@@ -15,6 +16,8 @@ const ALIVE: Duration = Duration::from_secs(60);
 
 /// Last written `accounts` JSON and when. Held for a whole sync: one writer at a time.
 static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// True once `homelab.json` is known absent while export is off (avoids 15 s disk stats).
+static REMOVED: AtomicBool = AtomicBool::new(false);
 
 /// `(userId, username, displayName, tracker id)` per account, plus tracked
 /// `(pid, tracker id)` clients, as the exported `accounts` array.
@@ -52,14 +55,18 @@ pub fn sync(app: &AppHandle) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .pointer("/homelab/export")
-        != Some(&Value::Bool(false));
+        == Some(&Value::Bool(true));
     if !on {
-        if last.take().is_some() || path.exists() {
-            if let Err(e) = std::fs::remove_file(&path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("could not delete {FILE}: {e}");
+        if last.take().is_some() || (!REMOVED.load(Ordering::Relaxed) && path.exists()) {
+            match std::fs::remove_file(&path) {
+                Ok(()) => REMOVED.store(true, Ordering::Relaxed),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    REMOVED.store(true, Ordering::Relaxed);
                 }
+                Err(e) => log::warn!("could not delete {FILE}: {e}"),
             }
+        } else {
+            REMOVED.store(true, Ordering::Relaxed);
         }
         return;
     }
@@ -106,24 +113,41 @@ pub fn sync(app: &AppHandle) {
         body.as_bytes(),
         crate::vault::store::Backup::Skip,
     ) {
-        Ok(()) => *last = Some((key, now)),
+        Ok(()) => {
+            REMOVED.store(false, Ordering::Relaxed);
+            *last = Some((key, now));
+        }
         Err(e) => log::warn!("could not write {FILE}: {e}"),
     }
 }
 
-/// Every 15 s, and on account list changes (unlock emits that too).
+/// Every 15 s, and coalesced on account list changes (unlock emits that too).
 pub fn spawn(app: AppHandle) {
-    let h = app.clone();
+    let wake = Arc::new((Mutex::new(false), Condvar::new()));
+    let w2 = wake.clone();
     app.listen_any("accounts://changed", move |_| {
-        let h = h.clone();
-        // off the emitter's thread: emitters may hold the vault lock
-        tauri::async_runtime::spawn_blocking(move || sync(&h));
+        let mut dirty =
+            w2.0.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *dirty = true;
+        w2.1.notify_one();
     });
     std::thread::spawn(move || loop {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync(&app))).is_err() {
             log::error!("homelab export panicked; continuing");
         }
-        std::thread::sleep(Duration::from_secs(15));
+        let mut dirty = wake
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !*dirty {
+            let (g, _) = wake
+                .1
+                .wait_timeout(dirty, Duration::from_secs(15))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            dirty = g;
+        }
+        *dirty = false;
     });
 }
 

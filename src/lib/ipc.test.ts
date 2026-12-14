@@ -67,3 +67,10 @@ test("errMessage strips only the lowercase cmd prefix", () => {
   expect(errMessage(new Error("servers_stream: Sign in first."))).toBe("Sign in first.");
   expect(errMessage(new Error("Warning: Roblox is running"))).toBe("Warning: Roblox is running");
 });
+
+test("errMessage reads structured error objects (TsError) instead of [object Object]", () => {
+  expect(errMessage({ code: "OFFLINE", url: null, message: "Tailscale is off." })).toBe(
+    "Tailscale is off.",
+  );
+  expect(errMessage({ code: "VAULT_LOCKED" })).toBe(t("err.vaultLocked"));
+});

@@ -2,6 +2,7 @@
 // Run with `corepack pnpm e2e` (builds `tauri build --debug --no-bundle` first).
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +26,9 @@ async function edgeDriver() {
   const key =
     "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
   const out = execFileSync("reg", ["query", key, "/v", "pv"], { encoding: "utf8" });
-  const version = out.match(/pv\s+REG_SZ\s+(\S+)/)[1];
+  const match = out.match(/pv\s+REG_SZ\s+(\S+)/);
+  if (!match) throw new Error(`WebView2 runtime version not found in registry output: ${out}`);
+  const version = match[1];
   const dir = path.join(drivers, version);
   const exe = path.join(dir, "msedgedriver.exe");
   if (existsSync(exe)) return exe;
@@ -61,12 +64,28 @@ export const config = {
     process.env.RMI_EDGEDRIVER = await edgeDriver(); // read by the worker below
   },
 
-  beforeSession: () => {
+  beforeSession: async () => {
     driver = spawn(
       tauriDriver,
       ["--port", "4445", "--native-port", "4446", "--native-driver", process.env.RMI_EDGEDRIVER],
       { stdio: [null, process.stdout, process.stderr] },
     );
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      if (driver.exitCode !== null)
+        throw new Error(`tauri-driver exited early (${driver.exitCode})`);
+      const ok = await new Promise((resolve) => {
+        const sock = net.connect(4445, "127.0.0.1");
+        sock.once("connect", () => {
+          sock.destroy();
+          resolve(true);
+        });
+        sock.once("error", () => resolve(false));
+      });
+      if (ok) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("tauri-driver did not listen on 127.0.0.1:4445 within 10s");
   },
 
   // kill() ends only tauri-driver on Windows; /T also ends the msedgedriver and app it started

@@ -12,7 +12,7 @@ use image::RgbaImage;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
-use std::sync::OnceLock;
+use std::sync::{Condvar, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, GUID, PWSTR};
 use windows::Win32::Foundation::VARIANT_TRUE;
@@ -175,6 +175,8 @@ pub struct Enc {
     /// The MFT allocates its output samples (else `out_size` bytes each).
     provides: bool,
     out_size: u32,
+    /// Reused output sample/buffer when `!provides` (avoids 3-12 MB COM churn every call).
+    out_sample: Option<(IMFSample, IMFMediaBuffer)>,
     label: String,
     w: u32,
     h: u32,
@@ -213,14 +215,7 @@ impl Enc {
         // SAFETY: Media Foundation calls on objects created here, on this thread
         unsafe {
             let t: IMFTransform = c.act.ActivateObject()?;
-            let attrs = t.GetAttributes().ok();
-            let is_async = attrs
-                .as_ref()
-                .and_then(|a| a.GetUINT32(&MF_TRANSFORM_ASYNC).ok())
-                == Some(1);
-            if let Some(a) = attrs.as_ref().filter(|_| is_async) {
-                a.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
-            }
+            // Construct `Enc` right after ActivateObject so any `?` below runs Drop::ShutdownObject.
             let mut e = Enc {
                 codec: t.cast().ok(),
                 t,
@@ -231,12 +226,21 @@ impl Enc {
                 id: c.id.clone(),
                 provides: false,
                 out_size: 0,
+                out_sample: None,
                 label: c.label.clone(),
                 w,
                 h,
                 fps,
                 t0: Instant::now(),
             };
+            let attrs = e.t.GetAttributes().ok();
+            let is_async = attrs
+                .as_ref()
+                .and_then(|a| a.GetUINT32(&MF_TRANSFORM_ASYNC).ok())
+                == Some(1);
+            if let Some(a) = attrs.as_ref().filter(|_| is_async) {
+                a.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
+            }
             e.settings(kbps);
             let size = (u64::from(w) << 32) | u64::from(h);
             let rate = (u64::from(fps) << 32) | 1;
@@ -333,7 +337,8 @@ impl Enc {
         let Some(ev) = &self.events else {
             return Ok(None);
         };
-        let until = Instant::now() + wait;
+        let start = Instant::now();
+        let until = start + wait;
         loop {
             // SAFETY: a live event generator
             match unsafe { ev.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
@@ -346,10 +351,17 @@ impl Enc {
                     return Ok(Some(t));
                 }
                 Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                    if Instant::now() >= until {
+                    let now = Instant::now();
+                    if now >= until {
                         return Ok(None);
                     }
-                    std::thread::sleep(Duration::from_micros(500));
+                    // Hardware MFTs often deliver output in <0.5 ms; brief yield before sleeping
+                    // avoids even a 1 ms sleep when the GPU finishes right away.
+                    if now.saturating_duration_since(start) < Duration::from_micros(500) {
+                        std::thread::yield_now();
+                    } else {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                 }
                 Err(e) => return Err(e),
             }
@@ -365,9 +377,15 @@ impl Enc {
                 let sample = if self.provides {
                     None
                 } else {
-                    let s = MFCreateSample()?;
-                    s.AddBuffer(&MFCreateMemoryBuffer(self.out_size)?)?;
-                    Some(s)
+                    if self.out_sample.is_none() {
+                        let buf = MFCreateMemoryBuffer(self.out_size)?;
+                        let s = MFCreateSample()?;
+                        s.AddBuffer(&buf)?;
+                        self.out_sample = Some((s, buf));
+                    }
+                    let (s, buf) = self.out_sample.as_ref().expect("set above");
+                    buf.SetCurrentLength(0)?;
+                    Some(s.clone())
                 };
                 let mut b = [MFT_OUTPUT_DATA_BUFFER {
                     dwStreamID: 0,
@@ -398,6 +416,11 @@ impl Enc {
                     Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                         let ty = self.t.GetOutputAvailableType(0, 0)?;
                         self.t.SetOutputType(0, &ty, 0)?;
+                        let info = self.t.GetOutputStreamInfo(0)?;
+                        self.provides =
+                            info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
+                        self.out_size = info.cbSize.max(self.w * self.h * 3 / 2);
+                        self.out_sample = None;
                     }
                     Err(e) => return Err(e),
                 }
@@ -496,10 +519,19 @@ impl Enc {
         // while still holding one gets a short grace; the rest comes with the next call.
         let mut until = Instant::now() + Duration::from_millis(200);
         while self.held > 0 {
+            // A 1-frame-pipelined hardware MFT already emitted output and is asking for the
+            // next input: return now instead of stalling 30 ms waiting for a frame that cannot
+            // arrive until the next input is fed.
+            if !outs.is_empty() && self.need > 0 {
+                break;
+            }
             match self.event(until.saturating_duration_since(Instant::now()))? {
                 Some(t) if t == METransformHaveOutput.0 as u32 => take(self, &mut outs)?,
                 Some(t) if t == METransformNeedInput.0 as u32 => {
                     self.need += 1;
+                    if !outs.is_empty() {
+                        break;
+                    }
                     until = until.min(Instant::now() + Duration::from_millis(30));
                 }
                 Some(_) => {}
@@ -510,54 +542,182 @@ impl Enc {
     }
 }
 
-/// RGBA to NV12, BT.709 limited range (what decoders assume for HD without colour info), in
-/// horizontal bands on several threads. `img` has even width and height.
-fn nv12(img: &RgbaImage, y: &mut [u8], uv: &mut [u8]) {
-    let w = img.width() as usize;
-    let px = img.as_raw();
-    let bands = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-    let pairs = (img.height() as usize / 2).div_ceil(bands).max(1); // row pairs per band
-    std::thread::scope(|sc| {
-        for (b, (ys, uvs)) in y
-            .chunks_mut(2 * pairs * w)
-            .zip(uv.chunks_mut(pairs * w))
-            .enumerate()
+/// One band of RGBA -> NV12 (BT.709 limited range). `pair_start..pair_end` are row pairs.
+fn nv12_band(px: &[u8], y: &mut [u8], uv: &mut [u8], w: usize, pair_start: usize, pair_end: usize) {
+    let row_bytes = w * 4;
+    for pair in pair_start..pair_end {
+        let row = pair * 2;
+        let top = &px[row * row_bytes..][..row_bytes];
+        let bot = &px[(row + 1) * row_bytes..][..row_bytes];
+        let (yt, yb) = y[row * w..(row + 2) * w].split_at_mut(w);
+        let uvr = &mut uv[pair * w..][..w];
+        for ((t2, b2), ((yt2, yb2), uv2)) in top
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(bot.as_chunks::<8>().0.iter())
+            .zip(
+                yt.as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(yb.as_chunks_mut::<2>().0.iter_mut())
+                    .zip(uvr.as_chunks_mut::<2>().0.iter_mut()),
+            )
         {
-            sc.spawn(move || {
-                for (r, (y2, uvr)) in ys.chunks_mut(2 * w).zip(uvs.chunks_mut(w)).enumerate() {
-                    let row = (b * pairs + r) * 2;
-                    let (top, bot) = (
-                        &px[row * w * 4..][..w * 4],
-                        &px[(row + 1) * w * 4..][..w * 4],
-                    );
-                    let (yt, yb) = y2.split_at_mut(w);
-                    let luma = |p: &[u8]| {
-                        let (r, g, b) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
-                        (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8
+            let (r0, g0, b0) = (i32::from(t2[0]), i32::from(t2[1]), i32::from(t2[2]));
+            let (r1, g1, b1) = (i32::from(t2[4]), i32::from(t2[5]), i32::from(t2[6]));
+            let (r2, g2, b2p) = (i32::from(b2[0]), i32::from(b2[1]), i32::from(b2[2]));
+            let (r3, g3, b3) = (i32::from(b2[4]), i32::from(b2[5]), i32::from(b2[6]));
+            yt2[0] = (((47 * r0 + 157 * g0 + 16 * b0 + 128) >> 8) + 16) as u8;
+            yt2[1] = (((47 * r1 + 157 * g1 + 16 * b1 + 128) >> 8) + 16) as u8;
+            yb2[0] = (((47 * r2 + 157 * g2 + 16 * b2p + 128) >> 8) + 16) as u8;
+            yb2[1] = (((47 * r3 + 157 * g3 + 16 * b3 + 128) >> 8) + 16) as u8;
+            let (r, g, b) = (r0 + r1 + r2 + r3, g0 + g1 + g2 + g3, b0 + b1 + b2p + b3);
+            uv2[0] = (((-26 * r - 87 * g + 112 * b + 512) >> 10) + 128).clamp(0, 255) as u8;
+            uv2[1] = (((112 * r - 102 * g - 10 * b + 512) >> 10) + 128).clamp(0, 255) as u8;
+        }
+    }
+}
+
+struct Nv12Job {
+    gen: u64,
+    remaining: usize,
+    px: usize,
+    px_len: usize,
+    y: usize,
+    y_len: usize,
+    uv: usize,
+    uv_len: usize,
+    w: usize,
+    total_pairs: usize,
+    pairs_per_band: usize,
+}
+
+struct Nv12Pool {
+    call_lock: Mutex<()>,
+    bands: usize,
+    state: &'static (Mutex<Nv12Job>, Condvar, Condvar),
+}
+
+static NV12_POOL: LazyLock<Nv12Pool> = LazyLock::new(|| {
+    let bands = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+    let state: &'static (Mutex<Nv12Job>, Condvar, Condvar) = Box::leak(Box::new((
+        Mutex::new(Nv12Job {
+            gen: 0,
+            remaining: 0,
+            px: 0,
+            px_len: 0,
+            y: 0,
+            y_len: 0,
+            uv: 0,
+            uv_len: 0,
+            w: 0,
+            total_pairs: 0,
+            pairs_per_band: 0,
+        }),
+        Condvar::new(),
+        Condvar::new(),
+    )));
+    for band in 1..bands {
+        let _ = std::thread::Builder::new()
+            .name(format!("remote-nv12-{band}"))
+            .spawn(move || {
+                let mut seen = 0u64;
+                loop {
+                    let (px, px_len, y, y_len, uv, uv_len, w, start, end) = {
+                        let mut g = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+                        while g.gen == seen {
+                            g = state.1.wait(g).unwrap_or_else(PoisonError::into_inner);
+                        }
+                        seen = g.gen;
+                        let start = (band * g.pairs_per_band).min(g.total_pairs);
+                        let end = ((band + 1) * g.pairs_per_band).min(g.total_pairs);
+                        (
+                            g.px, g.px_len, g.y, g.y_len, g.uv, g.uv_len, g.w, start, end,
+                        )
                     };
-                    for x in (0..w).step_by(2) {
-                        let q = |s: &[u8], i: usize| {
-                            i32::from(s[x * 4 + i]) + i32::from(s[x * 4 + 4 + i])
+                    if start < end {
+                        // SAFETY: caller holds `call_lock` and blocks until `remaining == 0`,
+                        // so backing slices outlive this work; bands touch disjoint row ranges.
+                        let (px_s, y_s, uv_s) = unsafe {
+                            (
+                                std::slice::from_raw_parts(px as *const u8, px_len),
+                                std::slice::from_raw_parts_mut(
+                                    (y as *mut u8).add(start * 2 * w),
+                                    (end - start) * 2 * w,
+                                ),
+                                std::slice::from_raw_parts_mut(
+                                    (uv as *mut u8).add(start * w),
+                                    (end - start) * w,
+                                ),
+                            )
                         };
-                        yt[x] = luma(&top[x * 4..]);
-                        yt[x + 1] = luma(&top[x * 4 + 4..]);
-                        yb[x] = luma(&bot[x * 4..]);
-                        yb[x + 1] = luma(&bot[x * 4 + 4..]);
-                        // sums of 4 pixels
-                        let (r, g, b) = (
-                            q(top, 0) + q(bot, 0),
-                            q(top, 1) + q(bot, 1),
-                            q(top, 2) + q(bot, 2),
-                        );
-                        uvr[x] =
-                            (((-26 * r - 87 * g + 112 * b + 512) >> 10) + 128).clamp(0, 255) as u8;
-                        uvr[x + 1] =
-                            (((112 * r - 102 * g - 10 * b + 512) >> 10) + 128).clamp(0, 255) as u8;
+                        let _ = (y_len, uv_len);
+                        let px_band = &px_s[start * 2 * w * 4..end * 2 * w * 4];
+                        nv12_band(px_band, y_s, uv_s, w, 0, end - start);
+                    }
+                    let mut g = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    g.remaining -= 1;
+                    if g.remaining == 0 {
+                        state.2.notify_one();
                     }
                 }
             });
-        }
-    });
+    }
+    Nv12Pool {
+        call_lock: Mutex::new(()),
+        bands,
+        state,
+    }
+});
+
+/// RGBA to NV12, BT.709 limited range (what decoders assume for HD without colour info), in
+/// horizontal bands on a persistent worker pool (zero per-frame thread creation).
+/// `img` has even width and height.
+fn nv12(img: &RgbaImage, y: &mut [u8], uv: &mut [u8]) {
+    let w = img.width() as usize;
+    let total_pairs = img.height() as usize / 2;
+    let px = img.as_raw();
+    let pool = &*NV12_POOL;
+    if pool.bands <= 1 || total_pairs < 64 {
+        nv12_band(px, y, uv, w, 0, total_pairs);
+        return;
+    }
+    let _call = pool
+        .call_lock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let pairs_per_band = total_pairs.div_ceil(pool.bands).max(1);
+    let workers = pool.bands - 1;
+    {
+        let mut g = pool.state.0.lock().unwrap_or_else(PoisonError::into_inner);
+        g.px = px.as_ptr() as usize;
+        g.px_len = px.len();
+        g.y = y.as_mut_ptr() as usize;
+        g.y_len = y.len();
+        g.uv = uv.as_mut_ptr() as usize;
+        g.uv_len = uv.len();
+        g.w = w;
+        g.total_pairs = total_pairs;
+        g.pairs_per_band = pairs_per_band;
+        g.remaining = workers;
+        g.gen += 1;
+    }
+    pool.state.1.notify_all();
+    // Band 0 runs on the calling encoder thread while bands 1..N run on the persistent pool.
+    let end0 = pairs_per_band.min(total_pairs);
+    nv12_band(
+        &px[..end0 * 2 * w * 4],
+        &mut y[..end0 * 2 * w],
+        &mut uv[..end0 * w],
+        w,
+        0,
+        end0,
+    );
+    let mut g = pool.state.0.lock().unwrap_or_else(PoisonError::into_inner);
+    while g.remaining > 0 {
+        g = pool.state.2.wait(g).unwrap_or_else(PoisonError::into_inner);
+    }
 }
 
 #[cfg(test)]

@@ -60,7 +60,7 @@ impl AudioQ {
         !lock(&self.q).is_empty()
     }
 
-    fn clear(&self) {
+    pub(super) fn clear(&self) {
         lock(&self.q).clear();
     }
 }
@@ -115,17 +115,24 @@ pub fn run(
 }
 
 /// Starts the sound thread; storing false in the returned flag stops it.
+/// Serialized per session behind `gate` so a rapid off -> on never runs two captures at once.
 pub fn start(
     desk: Arc<dyn Desk>,
     alive: Arc<AtomicBool>,
     out: mpsc::Sender<Message>,
     q: Arc<AudioQ>,
+    gate: Arc<Mutex<()>>,
 ) -> Arc<AtomicBool> {
     let on = Arc::new(AtomicBool::new(true));
     let flag = on.clone();
     if let Err(e) = std::thread::Builder::new()
         .name("remote-audio".into())
-        .spawn(move || run(&*desk, &flag, &alive, &out, &q))
+        .spawn(move || {
+            let _hold = lock(&gate);
+            if flag.load(SeqCst) && alive.load(SeqCst) {
+                run(&*desk, &flag, &alive, &out, &q);
+            }
+        })
     {
         log::error!("remote: sound thread failed to start: {e}");
         on.store(false, SeqCst); // not running: a later "audio on" tries again

@@ -142,7 +142,7 @@ test("sameLayout: type + own fields, ignores key order and stale merged keys", (
     false,
   );
   expect(
-    sameLayout({ type: "rows", counts: [2] }, { type: "rows", counts: [2], align: "left" }),
+    sameLayout({ type: "rows", counts: [2] }, { type: "rows", counts: [2], align: "center" }),
   ).toBe(true);
   expect(
     sameLayout(
@@ -190,9 +190,9 @@ test("tiles: focus minimize/behind/one window show only the main", () => {
 
 test("tiles: focus side and strip geometry", () => {
   expect(tiles({ type: "focus", main: "", others: "side" }, 3)).toEqual([
-    { i: 0, x: 0, y: 0, w: 0.55, h: 1 },
-    { i: 1, x: 0.55, y: 0, w: 0.45, h: 0.5 },
-    { i: 2, x: 0.55, y: 0.5, w: 0.45, h: 0.5 },
+    { i: 0, x: 0, y: 0, w: 0.72, h: 1 },
+    { i: 1, x: 0.72, y: 0, w: 0.28, h: 0.5 },
+    { i: 2, x: 0.72, y: 0.5, w: 0.28, h: 0.5 },
   ]);
   const strip = tiles({ type: "focus", main: "", others: "strip" }, 4);
   expect(strip[0]).toMatchObject({ x: 0, y: 0, w: 1, h: 0.68 });
@@ -232,16 +232,21 @@ test("the remembered layout is preselected even after a deep merge left stale ke
   );
 });
 
-test("tiles: focus side with 4+ others stacks them two wide", () => {
-  const tile = tiles({ type: "focus", main: "", others: "side" }, 6);
-  expect(tile.map((k) => k.i)).toEqual([0, 1, 2, 3, 4, 5]);
-  const xs = [0.55, 0.775, 0.55, 0.775, 0.6625];
-  tile.slice(1).forEach((k, j) => expect(k.x).toBeCloseTo(xs[j]));
+test("tiles: wide stacks 4+ others two wide, focus side keeps 1 column at 72/28", () => {
+  const wide = tiles({ type: "wide" }, 6);
+  expect(wide.map((k) => k.i)).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(wide[0]!.w).toBeCloseTo(0.6);
+  const side = tiles({ type: "focus", main: "", others: "side" }, 6);
+  expect(side[0]!.w).toBeCloseTo(0.72);
+  side.slice(1).forEach((k) => expect(k.x).toBeCloseTo(0.72));
 });
 
-test("sameLayout: rows align must match (missing means left); pyramid by type", () => {
+test("sameLayout: rows align defaults to center (matching Rust grid.rs); pyramid by type", () => {
   expect(
     sameLayout({ type: "rows", counts: [2], align: "center" }, { type: "rows", counts: [2] }),
+  ).toBe(true);
+  expect(
+    sameLayout({ type: "rows", counts: [2], align: "left" }, { type: "rows", counts: [2] }),
   ).toBe(false);
   expect(sameLayout({ type: "pyramid" }, { type: "pyramid" })).toBe(true);
 });

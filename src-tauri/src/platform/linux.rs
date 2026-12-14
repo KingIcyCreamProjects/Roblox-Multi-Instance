@@ -75,21 +75,65 @@ fn players() -> Vec<(u32, String)> {
     snapshot().unwrap_or_default()
 }
 
-/// `players`, `None` when `/proc` could not be read.
+/// The `browsertrackerid` field of raw `/proc/<pid>/cmdline` bytes (no unzeroized String copy).
+fn tracker_of_bytes(raw: &[u8]) -> Option<String> {
+    const NEEDLE: &[u8] = b"browsertrackerid:";
+    let pos = raw.windows(NEEDLE.len()).position(|w| w == NEEDLE)?;
+    let rest = &raw[pos + NEEDLE.len()..];
+    let end = rest
+        .iter()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(rest.len());
+    (end > 0).then(|| String::from_utf8_lossy(&rest[..end]).into_owned())
+}
+
+/// True only for Sober launch-chain processes carrying a `roblox-player:` URI, never RMI
+/// itself or an unrelated tool (`grep`, editor, shell) mentioning the URI.
+fn is_sober_proc(comm: &str, cmd: &[u8], pid: u32, self_pid: u32) -> bool {
+    if pid == self_pid {
+        return false;
+    }
+    let comm = comm.trim();
+    let sober_bin = matches!(
+        comm,
+        "pasta" | "unshare" | "flatpak" | "bwrap" | "sober" | "Main"
+    ) || comm.starts_with("ld-linux");
+    sober_bin
+        && cmd
+            .windows(b"roblox-player:".len())
+            .any(|w| w == b"roblox-player:")
+}
+
+/// `players`, `None` when `/proc` could not be read or does not list this process.
 fn snapshot() -> Option<Vec<(u32, String)>> {
     let me = std::fs::metadata("/proc/self").map(|m| m.uid()).ok()?;
+    let self_pid = std::process::id();
     let dir = std::fs::read_dir("/proc").ok()?;
-    let all = dir.flatten().filter_map(|e| {
-        let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-        if e.metadata().ok().map(|m| m.uid()) != Some(me) {
-            return None;
+    let mut saw_self = false;
+    let mut out = Vec::new();
+    for e in dir.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == self_pid {
+            saw_self = true;
+            continue;
         }
-        let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
-        let cmd = String::from_utf8_lossy(&cmd);
-        cmd.contains("roblox-player:")
-            .then(|| (pid, tracker_of(&cmd).unwrap_or("").to_owned()))
-    });
-    Some(all.collect())
+        if e.metadata().ok().map(|m| m.uid()) != Some(me) {
+            continue;
+        }
+        let Ok(comm) = std::fs::read_to_string(e.path().join("comm")) else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read(e.path().join("cmdline")) else {
+            continue;
+        };
+        let raw = zeroize::Zeroizing::new(raw);
+        if is_sober_proc(&comm, &raw, pid, self_pid) {
+            out.push((pid, tracker_of_bytes(&raw).unwrap_or_default()));
+        }
+    }
+    saw_self.then_some(out)
 }
 
 /// One pid per client: the lowest of its processes.
@@ -100,7 +144,7 @@ fn clients(all: &[(u32, String)], tracker: Option<&str>) -> Vec<(u32, String)> {
         .cloned()
         .collect();
     v.sort_by(|a, b| (&a.1, a.0).cmp(&(&b.1, b.0)));
-    v.dedup_by(|b, a| a.1 == b.1);
+    v.dedup_by(|b, a| !a.1.is_empty() && a.1 == b.1);
     v
 }
 
@@ -132,6 +176,13 @@ pub(crate) fn stop(tracker: &str) -> usize {
     let left = of();
     if !left.is_empty() {
         signal("-KILL", &left);
+        for _ in 0..20 {
+            if of().is_empty() {
+                return 1;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        return usize::from(of().is_empty());
     }
     1
 }
@@ -307,7 +358,8 @@ impl Platform for Linux {
     }
 
     fn close_pid(&self, pid: u32, tracker_id: &str) -> Result<bool> {
-        let mine = players().iter().any(|(p, t)| *p == pid && t == tracker_id);
+        let all = snapshot().ok_or_else(|| std::io::Error::other(super::UNREADABLE))?;
+        let mine = all.iter().any(|(p, t)| *p == pid && t == tracker_id);
         Ok(mine && stop(tracker_id) > 0)
     }
 

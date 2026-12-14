@@ -110,17 +110,28 @@ impl RobloxClient {
         }
     }
 
-    /// Sleeps out the host's shared 429 cooldown, if any.
+    /// Sleeps out the host's shared 429 cooldown, looping if another caller extends it.
     async fn wait_cooldown(&self, host: &str) {
-        let until = self
-            .cooldown
+        loop {
+            let until = self
+                .cooldown
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(host)
+                .copied();
+            match until.filter(|t| *t > tokio::time::Instant::now()) {
+                Some(t) => tokio::time::sleep_until(t).await,
+                None => return,
+            }
+        }
+    }
+
+    /// Clear cached CSRF tokens (called on vault lock so session-derived tokens leave RAM).
+    pub fn clear_csrf(&self) {
+        self.csrf
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(host)
-            .copied();
-        if let Some(t) = until.filter(|t| *t > tokio::time::Instant::now()) {
-            tokio::time::sleep_until(t).await;
-        }
+            .clear();
     }
 
     /// Pushes the host's cooldown out to `now + ms` (never pulls it in).
@@ -264,7 +275,7 @@ impl RobloxClient {
     /// Image bytes from the Roblox CDN (https `*.rbxcdn.com` only, no cookie, ≤ 4 MB).
     pub async fn get_cdn(&self, url: &str) -> Result<Vec<u8>> {
         let u = cdn_url(url).ok_or_else(|| RobloxError::Decode("unexpected image host".into()))?;
-        self.limiter.acquire("cdn", 120).await;
+        self.limiter.acquire("cdn", 600).await;
         let r = self
             .cdn
             .get(u)
@@ -326,8 +337,8 @@ impl RobloxClient {
             self.wait_cooldown(host).await;
             let mut rb = http.request(method.clone(), &url);
             if let Some(c) = cookie {
-                let mut v = HeaderValue::from_str(&format!(".ROBLOSECURITY={}", c.expose()))
-                    .map_err(|_| RobloxError::Unauthorized)?;
+                let raw = zeroize::Zeroizing::new(format!(".ROBLOSECURITY={}", c.expose()));
+                let mut v = HeaderValue::from_str(&raw).map_err(|_| RobloxError::Unauthorized)?;
                 v.set_sensitive(true);
                 rb = rb.header(reqwest::header::COOKIE, v);
             }
@@ -359,10 +370,11 @@ impl RobloxClient {
                     .get("x-csrf-token")
                     .and_then(|v| v.to_str().ok())
                 {
-                    self.csrf
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(key, t.to_string());
+                    let mut g = self.csrf.lock().unwrap_or_else(PoisonError::into_inner);
+                    if g.len() >= 256 && !g.contains_key(&key) {
+                        g.clear();
+                    }
+                    g.insert(key, t.to_string());
                     csrf_retried = true;
                     continue;
                 }
@@ -415,7 +427,10 @@ impl RobloxClient {
                 let (mut resp, mut b) = (resp, Vec::new());
                 while b.len() < 4096 {
                     match resp.chunk().await {
-                        Ok(Some(c)) => b.extend_from_slice(&c),
+                        Ok(Some(c)) => {
+                            let take = c.len().min(4096 - b.len());
+                            b.extend_from_slice(&c[..take]);
+                        }
                         _ => break,
                     }
                 }
@@ -434,7 +449,10 @@ impl RobloxClient {
 pub fn cdn_url(s: &str) -> Option<reqwest::Url> {
     let u = reqwest::Url::parse(s).ok()?;
     // subdomains only: the CSP allows `https://*.rbxcdn.com` images, not the bare host
-    let host = u.host_str().is_some_and(|h| h.ends_with(".rbxcdn.com"));
+    let host = u.host_str().is_some_and(|h| {
+        h.strip_suffix(".rbxcdn.com")
+            .is_some_and(|s| !s.is_empty() && !s.starts_with('.') && !s.ends_with('.'))
+    });
     let plain = u.username().is_empty() && u.password().is_none() && u.port().is_none();
     (u.scheme() == "https" && host && plain).then_some(u)
 }

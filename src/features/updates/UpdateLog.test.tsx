@@ -116,3 +116,18 @@ test("a version without notes is recorded but does not open the log", async () =
   await waitFor(async () => expect(await seenNow()).toBe("0.1.0-dev"));
   expect(useUpdateLog.getState().open).toBe(false);
 });
+
+test("useWhatsNew waits while remote session is open; UpdateLog is mutually exclusive with modals", async () => {
+  await seed({ tourDone: true, tourSeen: ALL_STEPS }, "0.2.1");
+  useUi.setState({ remoteOpen: true });
+  mountAt("1.0.0");
+  await new Promise((r) => setTimeout(r, 30));
+  expect(useUpdateLog.getState().open).toBe(false);
+  act(() => useUi.setState({ remoteOpen: false }));
+  await waitFor(() => expect(useUpdateLog.getState()).toMatchObject({ open: true, pick: "1.0.0" }));
+  act(() => useUi.getState().openAdd());
+  expect(useUpdateLog.getState().open).toBe(false);
+  expect(useUi.getState().add.open).toBe(true);
+  act(() => useUpdateLog.setState({ open: true }));
+  expect(useUi.getState().add.open).toBe(false);
+});

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   call,
   errMessage,
+  inTauri,
   onEvent,
   type FindProgress,
   type Region,
@@ -34,6 +35,7 @@ export type Regions = Record<string, Region | undefined>;
 /** A region filter only keeps rows whose region is loaded and matches. */
 export function filterRows(rows: ServerRow[], f: Filters, regions: Regions): ServerRow[] {
   const q = f.region.trim().toLowerCase();
+  if (!f.hideFull && !f.hideEmpty && f.min === null && f.max === null && !q) return rows;
   return rows.filter(
     (r) =>
       !(f.hideFull && r.playing >= r.maxPlayers) &&
@@ -87,16 +89,21 @@ function useStream<E extends StreamEvent>(event: string, onData: (e: E) => void)
   const run = useRef(0);
   const cb = useRef(onData);
   cb.current = onData;
+  const ready = useRef<Promise<unknown>>(Promise.resolve());
+  const isReady = useRef(!inTauri);
 
   const deliver = useCallback((e: E) => {
     if (e.streamId !== id.current) return;
     if (e.done || e.error) id.current = null;
     cb.current(e);
   }, []);
-  useEffect(
-    () => onEvent<E>(event, (e) => (early.current ? void early.current.push(e) : deliver(e))),
-    [event, deliver],
-  );
+  useEffect(() => {
+    isReady.current = !inTauri;
+    const off = onEvent<E>(event, (e) => (early.current ? void early.current.push(e) : deliver(e)));
+    ready.current = off.ready;
+    if (inTauri) void off.ready.finally(() => (isReady.current = true));
+    return off;
+  }, [event, deliver]);
 
   const stop = useCallback(() => {
     run.current += 1;
@@ -112,6 +119,12 @@ function useStream<E extends StreamEvent>(event: string, onData: (e: E) => void)
       const my = run.current;
       early.current = [];
       try {
+        // Wait for Tauri's async listen() registration before opening the stream so a fast
+        // done:true event can never slip past unattached listeners and hang streaming:true.
+        if (!isReady.current) {
+          await ready.current;
+          if (my !== run.current) return;
+        }
         const { streamId } = await open();
         if (my !== run.current) {
           void call("servers_stop", { streamId }).catch((e) => logError(String(e)));

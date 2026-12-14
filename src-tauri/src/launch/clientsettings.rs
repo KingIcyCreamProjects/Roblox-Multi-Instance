@@ -85,12 +85,11 @@ pub fn write_fps(version_dir: &Path, fps: Option<u32>, custom: Option<&Value>) -
     }
     std::fs::create_dir_all(&dir)?;
     // The restore record goes first, holding the old entries too: a failure from here on
-    // still knows the user's values.
-    let mut pre = merged.clone();
-    pre.extend(prev.clone());
-    let pre_w = wrote.clone().map(|w| {
-        let mut m = now.clone();
-        m.extend(w);
+    // still knows the user's values. Newer values win for keys present in both maps.
+    let mut pre = prev.clone();
+    pre.extend(merged.clone());
+    let pre_w = wrote.clone().map(|mut m| {
+        m.extend(now.clone());
         m
     });
     if (&pre, &pre_w) != (&prev, &wrote) {

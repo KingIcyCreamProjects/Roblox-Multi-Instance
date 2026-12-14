@@ -76,15 +76,31 @@ export function UpdateBanner() {
     queryFn: () => call("update_check", { force: false }),
     meta: { silent: true },
   });
+  const { data: phase, refetch: refetchPhase } = useUpdatePhase();
   const [busy, setBusy] = useState(false);
+  const [waitingOther, setWaitingOther] = useState(false);
+  // If an install rejected with UPDATE_BUSY (another install already running) and that install
+  // later settles back to "done" without restarting, clear busy so Restart re-enables.
+  useEffect(() => {
+    if (waitingOther && phase?.phase === "done") {
+      setWaitingOther(false);
+      setBusy(false);
+    }
+  }, [waitingOther, phase]);
   if (!version) return null;
   const restart = () => {
+    if (busy) return;
     setBusy(true);
     // the update screen takes over; a failure brings the app (and this bar) back with the reason
     call("update_install").catch((e) => {
       const already = hasCode(e, "UPDATE_BUSY");
-      setBusy(already);
-      if (!already) useUi.getState().setError(errMessage(e));
+      if (already) {
+        setWaitingOther(true);
+        void refetchPhase();
+      } else {
+        setBusy(false);
+        useUi.getState().setError(errMessage(e));
+      }
     });
   };
   return (

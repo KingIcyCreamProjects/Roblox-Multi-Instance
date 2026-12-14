@@ -4,7 +4,7 @@
 //! (The FPS FFlag is off Roblox's FFlag allowlist since 2025-09-29; this file is the route.)
 
 use regex::Regex;
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, sync::LazyLock};
 
 /// Tests never touch the real Roblox file.
 #[cfg(test)]
@@ -20,7 +20,7 @@ fn dirs_to_try() -> Vec<PathBuf> {
             .map(|d| d.join("Roblox"))
             .into_iter()
             .collect()
-    } else {
+    } else if cfg!(target_os = "macos") {
         let Some(h) = dirs::home_dir() else {
             return vec![];
         };
@@ -32,12 +32,41 @@ fn dirs_to_try() -> Vec<PathBuf> {
         .iter()
         .map(|p| h.join(p))
         .collect()
+    } else {
+        vec![]
+    }
+}
+
+static FILE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^GlobalBasicSettings_(\d+)\.xml$").unwrap());
+static QUALITY_GET_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"<token name="SavedQualityLevel">([^<]*)</token>"#).unwrap());
+static FPS_GET_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"<int name="FramerateCap">([^<]*)</int>"#).unwrap());
+static QUALITY_RM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\s*<token name="SavedQualityLevel">[^<]*</token>"#).unwrap());
+static FPS_RM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\s*<int name="FramerateCap">[^<]*</int>"#).unwrap());
+
+fn key_re((tag, key): (&str, &str)) -> &'static Regex {
+    match (tag, key) {
+        ("token", "SavedQualityLevel") => &QUALITY_GET_RE,
+        ("int", "FramerateCap") => &FPS_GET_RE,
+        _ => unreachable!("unknown GlobalBasicSettings key {tag}:{key}"),
+    }
+}
+
+fn key_rm_re((tag, key): (&str, &str)) -> &'static Regex {
+    match (tag, key) {
+        ("token", "SavedQualityLevel") => &QUALITY_RM_RE,
+        ("int", "FramerateCap") => &FPS_RM_RE,
+        _ => unreachable!("unknown GlobalBasicSettings key {tag}:{key}"),
     }
 }
 
 /// The newest `GlobalBasicSettings_<n>.xml`. `None` until Roblox has run once.
 fn find() -> Option<PathBuf> {
-    let re = Regex::new(r"^GlobalBasicSettings_(\d+)\.xml$").unwrap();
+    let re = &*FILE_RE;
     dirs_to_try()
         .into_iter()
         .filter_map(|d| std::fs::read_dir(d).ok())
@@ -86,14 +115,13 @@ const ORIG_FILE: &str = "basic-settings-orig.json";
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Raw text of `<tag name="key">…</tag>`.
-fn get(xml: &str, (tag, key): (&str, &str)) -> Option<String> {
-    let re = Regex::new(&format!(r#"<{tag} name="{key}">([^<]*)</{tag}>"#)).unwrap();
-    re.captures(xml).map(|c| c[1].to_owned())
+fn get(xml: &str, k: (&str, &str)) -> Option<String> {
+    key_re(k).captures(xml).map(|c| c[1].to_owned())
 }
 
 /// Set `<tag name="key">value</tag>`, adding it to the first `<Properties>` when missing.
 fn set(xml: &str, tag: &str, key: &str, value: impl std::fmt::Display) -> String {
-    let re = Regex::new(&format!(r#"<{tag} name="{key}">[^<]*</{tag}>"#)).unwrap();
+    let re = key_re((tag, key));
     let el = format!(r#"<{tag} name="{key}">{value}</{tag}>"#);
     if re.is_match(xml) {
         re.replace(xml, regex::NoExpand(&el)).into_owned()
@@ -147,11 +175,7 @@ fn apply_restoring(xml: &str, orig: &mut Orig, quality: Option<u8>, fps: Option<
                 .filter(|s| !s.1.is_empty());
             x = match user {
                 Some(v) => set(&x, k.0, k.1, v.as_str()),
-                None => {
-                    let re = Regex::new(&format!(r#"\s*<{0} name="{1}">[^<]*</{0}>"#, k.0, k.1))
-                        .unwrap();
-                    re.replace(&x, "").into_owned()
-                }
+                None => key_rm_re(k).replace(&x, "").into_owned(),
             };
         }
     }
@@ -207,10 +231,29 @@ fn write_to(
         );
     }
     if out != xml {
-        // tmp + rename: a client starting right now never reads a half-written file
-        let tmp = path.with_extension("xml.rmi-tmp");
-        std::fs::write(&tmp, out)?;
-        if let Err(e) = std::fs::rename(&tmp, &path) {
+        // tmp + rename: a client starting right now never reads a half-written file.
+        // Retry brief Windows sharing violations from Roblox or AV scanning the temp file.
+        let tmp = path.with_extension(format!("xml.{}.rmi-tmp", crate::accounts::new_id()));
+        if let Err(e) = std::fs::write(&tmp, out) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        let mut last = None;
+        for attempt in 0..3 {
+            match std::fs::rename(&tmp, &path) {
+                Ok(()) => {
+                    last = None;
+                    break;
+                }
+                Err(e) => {
+                    last = Some(e);
+                    if attempt < 2 {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                }
+            }
+        }
+        if let Some(e) = last {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }

@@ -2,7 +2,7 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { CircleAlert, CircleCheck, LogIn } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useUi, type AddTab } from "@/app/store";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
@@ -204,6 +204,13 @@ function Bulk({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [results, setResults] = useState<AddResult[] | null>(null);
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
   // a new open/drop resets the form, but never mid-submit (submit merges it when done)
   const [seen, setSeen] = useState(nonce);
   if (nonce !== seen && !busy) {
@@ -213,6 +220,7 @@ function Bulk({
     setResults(null);
   }
   const submit = async () => {
+    if (busy || !text.trim()) return;
     setBusy(true);
     setErr(null);
     let rest = text;
@@ -222,22 +230,29 @@ function Bulk({
       });
       const a = afterAdd(text, r);
       rest = a.text;
-      setResults(a.results);
+      if (mounted.current) setResults(a.results);
       const n = r.filter((x) => x.status === "added").length;
       if (n) toast(n === 1 ? t("add.toast1") : t("add.toast", { n }));
       void qc.invalidateQueries({ queryKey: KEY });
     } catch (e) {
-      setErr(errText(e));
-      setResults(null);
+      if (mounted.current) {
+        setErr(errText(e));
+        setResults(null);
+      }
     } finally {
-      // text dropped while busy is kept, after what is left of this batch
+      // Only touch local state and consume prefill if this sheet instance is still mounted;
+      // an unmounted close mid-paste must never wipe newer prefill dropped on a reopened sheet.
       const add = useUi.getState().add;
-      const dropped = add.nonce !== nonce && add.prefillFor === kind ? add.prefill : "";
-      setText([rest, dropped].filter(Boolean).join("\n"));
-      setSeen(add.nonce);
-      if (add.prefillFor === kind)
+      if (mounted.current) {
+        const dropped = add.nonce !== nonce && add.prefillFor === kind ? add.prefill : "";
+        setText([rest, dropped].filter(Boolean).join("\n"));
+        setSeen(add.nonce);
+        if (add.prefillFor === kind)
+          useUi.setState((u) => ({ add: { ...u.add, prefill: "", prefillFor: null } }));
+        setBusy(false);
+      } else if (add.nonce === nonce && add.prefillFor === kind) {
         useUi.setState((u) => ({ add: { ...u.add, prefill: "", prefillFor: null } }));
-      setBusy(false);
+      }
     }
   };
   return (

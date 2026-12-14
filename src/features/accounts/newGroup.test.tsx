@@ -7,7 +7,8 @@ import { Toaster, useToasts } from "@/components/Toasts";
 import * as ipc from "@/lib/ipc";
 import { resetAccountsMock } from "@/lib/mock";
 import { t } from "@/lib/i18n";
-import { AccountSheets, AccountsScreen } from "./AccountsScreen";
+import { AccountsScreen } from "./AccountsScreen";
+import { AccountSheets } from "./AccountSheets";
 import { emptySel } from "./model";
 
 beforeAll(() => {

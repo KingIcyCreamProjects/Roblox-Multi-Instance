@@ -278,12 +278,22 @@ export function discoverCall(cmd: string, a: Record<string, unknown>, emit: Emit
     case "favorites_remove":
       favorites = favorites.filter((x) => x.id !== a.id);
       return null;
-    case "favorites_reorder":
-      (a.ids as string[]).forEach((id, i) => {
+    case "favorites_reorder": {
+      const ids = a.ids as string[];
+      const seen = new Set<string>();
+      let next = 0;
+      for (const id of ids) {
         const f = favorites.find((x) => x.id === id);
-        if (f) f.order = i;
-      });
+        if (f && !seen.has(id)) {
+          seen.add(id);
+          f.order = next++;
+        }
+      }
+      for (const f of favorites) {
+        if (!seen.has(f.id)) f.order = next++;
+      }
       return null;
+    }
     case "recents_list":
       return structuredClone(recents);
     case "recents_clear":

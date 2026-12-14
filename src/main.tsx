@@ -1,13 +1,17 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import ReactDOM from "react-dom/client";
-import { App } from "./app/App";
 import { ErrorBoundary } from "./app/ErrorBoundary";
-import { RemoteIndicator } from "./features/devices/RemoteIndicator";
 import { call, inTauri } from "./lib/ipc";
 import { queryClient } from "./lib/queryClient";
 import { logError } from "./lib/report";
 import "./styles/index.css";
+
+// Split entrypoints so the small #remote-indicator window never loads or parses the main app.
+const App = lazy(() => import("./app/App").then((m) => ({ default: m.App })));
+const RemoteIndicator = lazy(() =>
+  import("./features/devices/RemoteIndicator").then((m) => ({ default: m.RemoteIndicator })),
+);
 
 // The "being controlled" bar (its own small window, see src-tauri/src/remote) renders alone.
 const indicator = location.hash === "#remote-indicator";
@@ -20,7 +24,9 @@ if (inTauri && !indicator) {
   // Only Windows 11 rounds our frameless window; Linux corners stay square, macOS clips its own.
   if (navigator.userAgent.includes("Windows")) document.documentElement.dataset.os = "windows";
   // Transparency effects off: keep the opaque fallback instead of a see-through window.
-  void call("app_info")
+  // Seed React Query ["info"] so Shell/SettingsPage reuse this startup call instead of duplicating it.
+  void queryClient
+    .fetchQuery({ queryKey: ["info"], queryFn: () => call("app_info") })
     .then((i) => i.acrylic && (document.documentElement.dataset.acrylic = ""))
     .catch(() => {});
 }
@@ -42,7 +48,9 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
-        {indicator ? <RemoteIndicator /> : <App />}
+        <Suspense fallback={indicator ? null : <div className="app-win" />}>
+          {indicator ? <RemoteIndicator /> : <App />}
+        </Suspense>
       </QueryClientProvider>
     </ErrorBoundary>
   </React.StrictMode>,

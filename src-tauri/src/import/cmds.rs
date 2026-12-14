@@ -2,13 +2,11 @@
 //! (`Runtime::import`, 5 min, zeroized on drop); the UI only gets non-secret rows.
 
 use super::{
-    decrypt, detect, parse_games_json, parse_ini, read_capped, Encoding, ImportedAccount,
+    decrypt, detect, parse_games_json_checked, parse_ini, read_capped, Encoding, ImportedAccount,
     LegacyGame, LegacyPrefs,
 };
 use crate::accounts::{
-    self,
-    cmds::{emit_changed, thumb_file},
-    set_session, AddStatus, Identity, Rect, SessionState, DEFAULT_GROUP,
+    self, cmds::emit_changed, AddStatus, Identity, Rect, SessionState, DEFAULT_GROUP,
 };
 use crate::commands::{guard, persist, verr, with_vault, CmdResult, Gen, LOCKED};
 use crate::discover::favorites::{self, Favorite};
@@ -17,7 +15,7 @@ use crate::vault::{model::VaultPayload, store::Vault};
 use crate::AppState;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
@@ -25,8 +23,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use zeroize::Zeroizing;
 
 const TTL: Duration = Duration::from_secs(300);
-/// Favorite games taken from an old install at most.
+/// Favorite and recent games taken from an old install at most.
 const FAVORITES_MAX: usize = 500;
+const RECENTS_MAX: usize = 500;
 /// Error code (UI: `hasCode(e, "PREVIEW_EXPIRED")`, text in src/lib/ipc.ts CODE_TEXT).
 const EXPIRED: &str = "PREVIEW_EXPIRED";
 
@@ -89,7 +88,9 @@ pub struct DetectOut {
 
 #[tauri::command]
 pub async fn import_detect(path: String) -> CmdResult<DetectOut> {
-    let d = detect(&folder(&path)?);
+    let d = tauri::async_runtime::spawn_blocking(move || Ok::<_, String>(detect(&folder(&path)?)))
+        .await
+        .map_err(|_| "Could not check the folder.")??;
     Ok(DetectOut {
         account_data: d.account_data.map(|(_, r)| match r {
             Ok(e) => AccountFile {
@@ -148,6 +149,7 @@ pub(crate) fn rows(
     list: &[ImportedAccount],
     head: impl Fn(u64) -> Option<String>,
 ) -> Vec<Row> {
+    let existing: HashSet<u64> = p.accounts.iter().filter_map(|x| x.user_id).collect();
     list.iter()
         .enumerate()
         .map(|(i, a)| Row {
@@ -156,9 +158,7 @@ pub(crate) fn rows(
             username: a.username.clone(),
             alias: a.alias.clone(),
             group: a.group.clone(),
-            will_update: a
-                .user_id
-                .is_some_and(|u| p.accounts.iter().any(|x| x.user_id == Some(u))),
+            will_update: a.user_id.is_some_and(|u| existing.contains(&u)),
             has_cookie: a.cookie.is_some(),
             has_password: a.password.is_some(),
             headshot: a.user_id.and_then(&head),
@@ -178,7 +178,9 @@ pub async fn import_preview(
     let start = Gen::now(&state.lock_gen);
     // locked vault: refuse before the slow Argon2 run
     with_vault(&state.vault, |_| Ok(()))?;
-    let d = detect(&folder(&path)?);
+    let d = tauri::async_runtime::spawn_blocking(move || Ok::<_, String>(detect(&folder(&path)?)))
+        .await
+        .map_err(|_| "Could not check the folder.")??;
     let (accounts, skipped) = match d.account_data {
         // accounts not wanted: never decrypt, no cookies held
         _ if !accounts => (Vec::new(), 0),
@@ -230,16 +232,23 @@ pub async fn import_preview(
     let favorites_t = text(read.next().flatten());
     let mut games = |t: Option<String>, name: &str| {
         let t = t?;
-        let g = parse_games_json(&t);
-        let arr = serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}'))
-            .is_ok_and(|v| v.is_array());
-        if g.is_empty() && !arr {
-            notes.push(format!("{name}: {}", super::ImportError::Unrecognised));
+        match parse_games_json_checked(&t) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                notes.push(format!("{name}: {e}"));
+                None
+            }
         }
-        Some(g)
     };
-    let recents = games(recents_t, "RecentGames.json").unwrap_or_default();
+    let mut recents = games(recents_t, "RecentGames.json").unwrap_or_default();
     let mut favorites = games(favorites_t, "FavoriteGames.json").unwrap_or_default();
+    drop(games);
+    if recents.len() > RECENTS_MAX {
+        notes.push(format!(
+            "Only the first {RECENTS_MAX} recent games were kept."
+        ));
+        recents.truncate(RECENTS_MAX);
+    }
     // a list this long is no real favorites list: the rest would only slow Discover down
     if favorites.len() > FAVORITES_MAX {
         notes.push(format!(
@@ -247,6 +256,18 @@ pub async fn import_preview(
         ));
         favorites.truncate(FAVORITES_MAX);
     }
+    // Single directory scan off async workers and outside the vault lock.
+    let thumbs_dir = state.paths.cache.join("thumbs");
+    let td = thumbs_dir.clone();
+    let have_thumbs: HashSet<std::ffi::OsString> =
+        tauri::async_runtime::spawn_blocking(move || {
+            std::fs::read_dir(&td)
+                .ok()
+                .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
     let id = accounts::new_id();
     // slot written under the vault guard (lock order: vault, then import), and only if no
     // lock happened since we started; on_lock clears it afterwards otherwise
@@ -255,9 +276,10 @@ pub async fn import_preview(
         let out = PreviewOut {
             preview_id: id.clone(),
             rows: rows(v.payload(), &accounts, |u| {
-                Some(thumb_file(&state, u, 48))
-                    .filter(|f| f.is_file())
-                    .map(|f| f.display().to_string())
+                let name = format!("{u}-48.png");
+                have_thumbs
+                    .contains(std::ffi::OsStr::new(&name))
+                    .then(|| thumbs_dir.join(name).display().to_string())
             }),
             prefs: prefs.clone(),
             games: Games {
@@ -342,15 +364,51 @@ fn fill(dst: &mut Option<String>, src: &Option<String>) {
 
 pub(crate) const KEPT: &str = "Kept the current sign-in.";
 
+struct ImportIndex {
+    by_uid: HashMap<u64, usize>,
+    trackers: HashSet<String>,
+    next_order: HashMap<String, i64>,
+}
+
+impl ImportIndex {
+    fn new(p: &VaultPayload) -> Self {
+        let mut by_uid = HashMap::with_capacity(p.accounts.len());
+        let mut trackers = HashSet::with_capacity(p.accounts.len());
+        let mut next_order: HashMap<String, i64> = HashMap::new();
+        for (idx, a) in p.accounts.iter().enumerate() {
+            if let Some(u) = a.user_id {
+                by_uid.entry(u).or_insert(idx);
+            }
+            trackers.insert(a.tracker_id.clone());
+            let e = next_order.entry(a.group.clone()).or_insert(0);
+            *e = (*e).max(a.order + 1);
+        }
+        Self {
+            by_uid,
+            trackers,
+            next_order,
+        }
+    }
+
+    fn take_order(&mut self, group: &str) -> i64 {
+        let e = self.next_order.entry(group.to_owned()).or_insert(0);
+        let cur = *e;
+        *e = cur + 1;
+        cur
+    }
+}
+
 /// Upsert one legacy account. New: every mapped field. Existing (same userId): RMI metadata
 /// kept, only empty fields filled; a signed-in (session ok) account keeps its cookie and
 /// password (password only filled when empty), otherwise the old cookie replaces it (§6.2).
 fn merge(
     p: &mut VaultPayload,
+    idx: &mut ImportIndex,
     uid: u64,
     i: &ImportedAccount,
 ) -> (AddStatus, String, Option<&'static str>) {
-    let old = p.accounts.iter().find(|a| a.user_id == Some(uid));
+    let old_pos = idx.by_uid.get(&uid).copied();
+    let old = old_pos.map(|pos| &p.accounts[pos]);
     let who = match old {
         Some(a) => Identity {
             user_id: uid,
@@ -380,35 +438,66 @@ fn merge(
     };
     let msg = keep.map(|_| KEPT);
     let group = accounts::clean_group(&i.group).unwrap_or_else(|_| DEFAULT_GROUP.into());
-    let order = accounts::next_order(p, &group);
     let replaced = cookie.is_some();
-    let (st, id) = accounts::upsert(p, &who, cookie, password);
+    let (st, pos, id) = match old_pos {
+        Some(pos) => {
+            let id = p.accounts[pos].id.clone();
+            let a = &mut p.accounts[pos];
+            a.username.clone_from(&who.username);
+            a.display_name.clone_from(&who.display_name);
+            let s = p.secrets.entry(id.clone()).or_default();
+            if let Some(c) = cookie {
+                s.cookie = c;
+            }
+            if password.is_some() {
+                s.password = password;
+            }
+            (AddStatus::Updated, pos, id)
+        }
+        None => {
+            let mut a: accounts::Account = serde_json::from_value(json!({})).expect("defaults");
+            a.user_id = Some(uid);
+            a.username.clone_from(&who.username);
+            a.display_name.clone_from(&who.display_name);
+            a.group.clone_from(&group);
+            a.order = idx.take_order(&group);
+            a.session = SessionState::Pending;
+            let id = a.id.clone();
+            let s = p.secrets.entry(id.clone()).or_default();
+            if let Some(c) = cookie {
+                s.cookie = c;
+            }
+            if password.is_some() {
+                s.password = password;
+            }
+            let pos = p.accounts.len();
+            idx.trackers.insert(a.tracker_id.clone());
+            p.accounts.push(a);
+            idx.by_uid.insert(uid, pos);
+            (AddStatus::Added, pos, id)
+        }
+    };
     // A tracker id another account (vault or this batch) holds would close its clients too.
+    let current_tracker = &p.accounts[pos].tracker_id;
     let tracker = i.tracker_id.as_ref().filter(|t| {
         (1..=20).contains(&t.len())
             && t.bytes().all(|b| b.is_ascii_digit())
-            && !p.accounts.iter().any(|o| o.id != id && o.tracker_id == **t)
+            && (*t == current_tracker || !idx.trackers.contains(*t))
     });
+    let a = &mut p.accounts[pos];
     if replaced {
         // not checked yet: the validation pass after commit decides ok/expired
-        set_session(p, &id, SessionState::Unknown, None);
-    }
-    let a = p
-        .accounts
-        .iter_mut()
-        .find(|a| a.id == id)
-        .expect("upserted");
-    if replaced {
+        a.session = SessionState::Unknown;
         a.last_validated_at = None;
-    }
-    if st == AddStatus::Added {
-        a.group = group;
-        a.order = order;
     }
     // keep the old id so Roblox sees continuity, unless RMI already launched with its own
     if never_launched {
         if let Some(t) = tracker {
-            a.tracker_id.clone_from(t);
+            if a.tracker_id != *t {
+                idx.trackers.remove(&a.tracker_id);
+                a.tracker_id.clone_from(t);
+                idx.trackers.insert(t.clone());
+            }
         }
     }
     fill(&mut a.alias, &i.alias);
@@ -443,6 +532,7 @@ fn merge(
 
 pub(crate) fn apply(p: &mut VaultPayload, picks: &[(String, &ImportedAccount)]) -> Vec<CommitRow> {
     let mut seen = HashSet::new();
+    let mut idx = ImportIndex::new(p);
     picks
         .iter()
         .map(|(key, i)| {
@@ -463,7 +553,7 @@ pub(crate) fn apply(p: &mut VaultPayload, picks: &[(String, &ImportedAccount)]) 
             if !seen.insert(uid) {
                 return row(None, Status::Skipped, Some("Listed twice in the old file."));
             }
-            let (st, id, msg) = merge(p, uid, i);
+            let (st, id, msg) = merge(p, &mut idx, uid, i);
             let st = if st == AddStatus::Added {
                 Status::Added
             } else {
@@ -643,10 +733,17 @@ pub async fn import_commit(
             .unwrap_or(20) as usize;
         let path = st.paths.root.join("library.json");
         let (nr, nf) = tauri::async_runtime::spawn_blocking(move || {
-            (
-                recents::import(&path, recents, max),
-                favorites::add_all(&path, favs),
-            )
+            let r = if recents.is_empty() {
+                Ok(0)
+            } else {
+                recents::import(&path, recents, max)
+            };
+            let f = if favs.is_empty() {
+                Ok(0)
+            } else {
+                favorites::add_all(&path, favs)
+            };
+            (r, f)
         })
         .await
         .map_err(|e| e.to_string())?;

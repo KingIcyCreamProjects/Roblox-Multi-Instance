@@ -16,13 +16,17 @@ use crate::roblox::{
 };
 use crate::AppState;
 use favorites::Favorite;
+use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     net::IpAddr,
     path::Path,
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, LazyLock, Mutex, PoisonError,
+    },
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -32,6 +36,8 @@ const PAGE: &str = "servers://page";
 const FIND: &str = "servers://find";
 /// Stream key only (nothing is emitted): a newer region load of a window cancels its older one.
 const REGIONS: &str = "servers://regions";
+/// Stream key only: cancels in-flight server reservation on vault lock.
+const RESERVE: &str = "servers://reserve";
 /// 100 pages = 10k rows, the table's cap.
 const MAX_PAGES: u32 = 100;
 const HEAD: &str = "150x150";
@@ -140,8 +146,16 @@ pub fn format_region(format: &str, v: &Value) -> Option<Region> {
         country_code: v
             .get("countryCode")
             .and_then(Value::as_str)
-            .filter(|c| !c.is_empty())
-            .map(str::to_owned),
+            .map(|c| {
+                c.chars()
+                    .filter(|ch| !ch.is_control() && !crate::remote::invisible(*ch))
+                    .collect::<String>()
+                    .trim()
+                    .chars()
+                    .take(8)
+                    .collect::<String>()
+            })
+            .filter(|c| !c.is_empty()),
     })
 }
 
@@ -167,8 +181,14 @@ fn to_row(s: servers::Server, kind: Kind) -> Option<Row> {
         job_id: s.id?,
         playing: s.playing,
         max_players: s.max_players,
-        ping: s.ping.map(|p| p.round() as u32),
-        fps: s.fps.map(|f| (f * 10.0).round() / 10.0),
+        ping: s
+            .ping
+            .filter(|p| p.is_finite() && *p >= 0.0)
+            .map(|p| p.min(f64::from(u32::MAX)).round() as u32),
+        fps: s
+            .fps
+            .filter(|f| f.is_finite() && *f >= 0.0)
+            .map(|f| (f * 10.0).round() / 10.0),
         kind,
         name: s.name,
     })
@@ -208,6 +228,33 @@ pub fn cancel_streams(window: impl Fn(&str) -> bool) {
         .unwrap_or_else(PoisonError::into_inner)
         .retain(|_, (w, _, t)| {
             let hit = window(w);
+            if hit {
+                t.cancel();
+            }
+            !hit
+        });
+}
+
+/// Cancels all active region lookups (e.g. when `/geo/enabled` is turned off).
+pub fn cancel_regions() {
+    STREAMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|_, (_, e, t)| {
+            let hit = *e == REGIONS;
+            if hit {
+                t.cancel();
+            }
+            !hit
+        });
+}
+
+fn cancel_window_event(window: &str, event: &'static str) {
+    STREAMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|_, (w, e, t)| {
+            let hit = w == window && *e == event;
             if hit {
                 t.cancel();
             }
@@ -256,24 +303,25 @@ pub async fn run_pages(
         let Some(r) = cancel.run_until_cancelled(fetch).await else {
             return stop(n);
         };
-        let page = |rows, done, error| Page {
+        let page = |rows, done, error, stopped| Page {
             stream_id: stream_id.into(),
             rows,
             page: n,
             done,
             error,
-            stopped: false,
+            stopped,
         };
         match r {
             Err(e) => {
                 let dead = matches!(e, RobloxError::Unauthorized);
-                emit(page(vec![], true, Some(err_text(e))));
+                emit(page(vec![], true, Some(err_text(e)), false));
                 return dead;
             }
             Ok((list, next)) => {
+                let capped = n == MAX_PAGES && next.is_some();
                 let done = next.is_none() || n == MAX_PAGES;
                 let rows = list.into_iter().filter_map(|s| to_row(s, kind)).collect();
-                emit(page(rows, done, None));
+                emit(page(rows, done, None, capped));
                 if done {
                     return false;
                 }
@@ -308,12 +356,14 @@ pub async fn run_find(
     emit: &(dyn Fn(FindProgress) + Send + Sync),
 ) -> bool {
     let mut cursor: Option<String> = None;
+    let mut seen_tokens: HashSet<String> = HashSet::new();
     for n in 1..=MAX_PAGES {
         if cancel.is_cancelled() {
             emit(find_stopped(stream_id, n - 1));
             return false;
         }
         let cur = cursor.clone();
+        let seen_ref = &mut seen_tokens;
         let step = async move {
             let (list, next) =
                 servers::page(c, place_id, Kind::Public, cur.as_deref(), Some(cookie)).await?;
@@ -322,37 +372,55 @@ pub async fn run_find(
                 .filter_map(|s| Some((s.id?, s.player_tokens)))
                 .flat_map(|(id, ts)| ts.into_iter().map(move |t| (id.clone(), t)))
                 .collect();
-            let mut tokens: Vec<String> = pairs.iter().map(|p| p.1.clone()).collect();
-            tokens.sort_unstable();
-            tokens.dedup();
-            let urls = thumbnails::headshots_by_token(c, &tokens, HEAD).await?;
-            Ok::<_, RobloxError>((found_job(&pairs, &urls, target), next))
+            // Keep server/page order and skip tokens already checked on an earlier page.
+            let mut tokens: Vec<String> = Vec::with_capacity(pairs.len());
+            for (_, t) in &pairs {
+                if seen_ref.insert(t.clone()) {
+                    tokens.push(t.clone());
+                }
+            }
+            // Fetch 100-token chunks concurrently in page order and exit on the first matching chunk.
+            let chunks: Vec<Vec<String>> = tokens.chunks(100).map(|ch| ch.to_vec()).collect();
+            let mut found = None;
+            let mut s = stream::iter(chunks)
+                .map(|chunk| async move { thumbnails::headshots_by_token(c, &chunk, HEAD).await })
+                .buffered(4);
+            while let Some(res) = s.next().await {
+                let urls = res?;
+                if let Some(job) = found_job(&pairs, &urls, target) {
+                    found = Some(job);
+                    break;
+                }
+            }
+            Ok::<_, RobloxError>((found, next))
         };
         let Some(r) = cancel.run_until_cancelled(step).await else {
             emit(find_stopped(stream_id, n - 1));
             return false;
         };
-        let progress = |pages_scanned, found, done, error| FindProgress {
+        let progress = |pages_scanned, found, done, error, stopped| FindProgress {
             stream_id: stream_id.into(),
             pages_scanned,
             found,
             done,
             error,
-            stopped: false,
+            stopped,
         };
         match r {
             Err(e) => {
                 let dead = matches!(e, RobloxError::Unauthorized);
-                emit(progress(n - 1, None, true, Some(err_text(e))));
+                emit(progress(n - 1, None, true, Some(err_text(e)), false));
                 return dead;
             }
             Ok((found, next)) => {
+                let capped = found.is_none() && n == MAX_PAGES && next.is_some();
                 let done = found.is_some() || next.is_none() || n == MAX_PAGES;
                 emit(progress(
                     n,
                     found.map(|job_id| Found { job_id }),
                     done,
                     None,
+                    capped,
                 ));
                 if done {
                     return false;
@@ -366,9 +434,10 @@ pub async fn run_find(
 
 // ---- helpers ----
 
-/// Roblox rejected `account_id`'s cookie (401): mark the session expired, refresh the list.
-fn session_dead(app: &AppHandle, account_id: &str, cookie: &Secret) {
-    match expire_session(&app.state::<AppState>(), account_id, cookie) {
+/// Roblox rejected `account_id`'s cookie (401): mark the session expired off async workers.
+async fn session_dead(app: &AppHandle, account_id: &str, cookie: &Secret) {
+    let (id, ck) = (account_id.to_owned(), Secret::new(cookie.expose()));
+    match crate::commands::blocking(app, move |st| expire_session(st, &id, &ck)).await {
         Ok(true) => emit_changed(app),
         Ok(false) => {}
         Err(e) => log::debug!("session state not saved: {e}"),
@@ -441,6 +510,7 @@ pub async fn servers_stream(
         (Kind::Private, None) => return Err("Private servers need a selected account.".into()),
     };
     let label = window.label().to_string();
+    cancel_window_event(&label, REGIONS);
     let (id, token) = cookie_stream(&st, acct.is_some().then_some(gen), &label, PAGE)?;
     let (c, sid) = (st.roblox.clone(), id.clone());
     tauri::async_runtime::spawn(async move {
@@ -448,7 +518,7 @@ pub async fn servers_stream(
         let cookie = acct.as_ref().map(|a| &a.0);
         if run_pages(&c, place_id, kind, cookie, &token, &sid, &emit).await {
             if let Some((ck, acc)) = &acct {
-                session_dead(&app, acc, ck);
+                session_dead(&app, acc, ck).await;
             }
         }
         close_stream(&sid);
@@ -522,7 +592,7 @@ pub async fn servers_find_player(
                 ..find_stopped(&sid, 0)
             }),
             Some(Ok(t)) if run_find(&c, place_id, &t, &cookie, &token, &sid, &emit).await => {
-                session_dead(&app, &account_id, &cookie);
+                session_dead(&app, &account_id, &cookie).await;
             }
             Some(Ok(_)) => {}
         }
@@ -590,6 +660,7 @@ async fn lookup_region(
 /// Region per job. Invalid ids and real misses map to None so the UI doesn't ask again.
 /// Unauthorized is an error; RateLimited, a lock (`live` false) or other errors leave ids
 /// out (asked again later).
+#[allow(clippy::too_many_arguments)]
 async fn regions_for(
     c: &RobloxClient,
     place_id: u64,
@@ -597,33 +668,63 @@ async fn regions_for(
     cookie: &Secret,
     tpl: &str,
     fmt: &str,
-    live: impl Fn() -> bool,
+    cancel: &CancellationToken,
+    live: impl Fn() -> bool + Sync,
 ) -> CmdResult<HashMap<String, Option<Region>>> {
     let mut out = HashMap::new();
-    let mut asked = 0;
+    let mut seen = HashSet::new();
+    let mut to_fetch = Vec::new();
     for job in job_ids {
-        if out.contains_key(&job) {
+        if !seen.insert(job.clone()) {
             continue;
         }
         if !matches!(parse_server(&job), Some(ServerTarget::JobId(_))) {
             out.insert(job, None);
             continue;
         }
-        // Locked meanwhile: no more calls with the copied cookie.
-        if asked == MAX_REGION_JOBS || !live() {
+        if to_fetch.len() == MAX_REGION_JOBS || cancel.is_cancelled() || !live() {
             break;
         }
-        asked += 1;
-        let r = match region_of(c, place_id, &job, cookie, tpl, fmt).await {
-            Ok(r) => r,
-            Err(RobloxError::Unauthorized) => return Err(RobloxError::Unauthorized.to_string()),
-            Err(RobloxError::RateLimited) => break,
-            Err(e) => {
-                log::debug!("region of {job}: {e}");
-                continue; // transient: not cached
+        to_fetch.push(job);
+    }
+    let stop = AtomicBool::new(false);
+    let mut s = stream::iter(to_fetch)
+        .map(|job| {
+            let stop = &stop;
+            let live = &live;
+            async move {
+                if stop.load(Relaxed) || cancel.is_cancelled() || !live() {
+                    return Ok(None);
+                }
+                let Some(res) = cancel
+                    .run_until_cancelled(region_of(c, place_id, &job, cookie, tpl, fmt))
+                    .await
+                else {
+                    stop.store(true, Relaxed);
+                    return Ok(None);
+                };
+                match res {
+                    Ok(r) => Ok(Some((job, r))),
+                    Err(RobloxError::Unauthorized) => {
+                        stop.store(true, Relaxed);
+                        Err(RobloxError::Unauthorized.to_string())
+                    }
+                    Err(RobloxError::RateLimited) => {
+                        stop.store(true, Relaxed);
+                        Ok(None)
+                    }
+                    Err(e) => {
+                        log::debug!("region of {job}: {e}");
+                        Ok(None) // transient: not cached
+                    }
+                }
             }
-        };
-        out.insert(job, r);
+        })
+        .buffer_unordered(4);
+    while let Some(res) = s.next().await {
+        if let Some((job, r)) = res? {
+            out.insert(job, r);
+        }
     }
     Ok(out)
 }
@@ -637,7 +738,7 @@ pub async fn servers_regions(
     job_ids: Vec<String>,
     account_id: String,
 ) -> CmdResult<HashMap<String, Option<Region>>> {
-    if setting(&state, "/geo/enabled") == Value::Bool(false) {
+    if setting(&state, "/geo/enabled") != Value::Bool(true) {
         return Ok(HashMap::new());
     }
     let tpl = setting(&state, "/geo/urlTemplate");
@@ -647,12 +748,26 @@ pub async fn servers_regions(
     let gen = Gen::now(&state.lock_gen);
     let cookie = cookie_of(&state, &account_id)?;
     let (sid, token) = cookie_stream(&state, Some(gen), window.label(), REGIONS)?;
-    let live =
-        || !token.is_cancelled() && gen.current(&state.lock_gen) && guard(&state.vault).is_some();
-    let r = regions_for(&state.roblox, place_id, job_ids, &cookie, tpl, fmt, live).await;
+    let live = || {
+        !token.is_cancelled()
+            && gen.current(&state.lock_gen)
+            && guard(&state.vault).is_some()
+            && setting(&state, "/geo/enabled") == Value::Bool(true)
+    };
+    let r = regions_for(
+        &state.roblox,
+        place_id,
+        job_ids,
+        &cookie,
+        tpl,
+        fmt,
+        &token,
+        live,
+    )
+    .await;
     close_stream(&sid);
     if r.is_err() {
-        session_dead(&app, &account_id, &cookie); // regions_for fails only on a 401
+        session_dead(&app, &account_id, &cookie).await; // regions_for fails only on a 401
     }
     r
 }
@@ -690,23 +805,75 @@ pub async fn servers_reserve_join(
         return Err(RESERVE_BUSY.into());
     }
     let _turn = Turn;
-    let st = app.state::<AppState>();
+    let st_guard = app.state::<AppState>();
+    let st: &AppState = &st_guard;
+    let gen = Gen::now(&st.lock_gen);
+    let (sid, token) = cookie_stream(st, Some(gen), "reserve", RESERVE)?;
+    struct StreamGuard(String);
+    impl Drop for StreamGuard {
+        fn drop(&mut self) {
+            close_stream(&self.0);
+        }
+    }
+    let _stream_guard = StreamGuard(sid);
+    let cookies: Vec<(String, Secret)> = {
+        let g = guard(&st.vault);
+        gen.check(&st.lock_gen)?;
+        let p = g.as_ref().ok_or(LOCKED)?.payload();
+        account_ids
+            .iter()
+            .filter_map(|id| {
+                let s = p.secrets.get(id).filter(|s| !s.cookie.is_empty())?;
+                Some((id.clone(), Secret::new(s.cookie.as_str())))
+            })
+            .collect()
+    };
     // ponytail: all reservations first, then the staggered batch; per-launch reserve if
     // Roblox drops them before late accounts start.
     let mut statuses = vec![];
-    for id in &account_ids {
-        let Ok(ck) = cookie_of(&st, id) else { continue }; // the launcher reports it
-        match gamejoin::join_instance(&st.roblox, place_id, &job_id, &ck).await {
-            Ok(v) => {
-                log::info!("reserve: gamejoin status {}", v["status"]);
-                statuses.push(v["status"].as_i64());
+    let mut dead: Vec<(String, Secret)> = vec![];
+    {
+        let job_ref = &job_id;
+        let tok_ref = &token;
+        let mut s = stream::iter(cookies)
+            .map(|(id, ck)| async move {
+                if tok_ref.is_cancelled() || !gen.current(&st.lock_gen) {
+                    return Err(WAS_LOCKED.to_string());
+                }
+                let Some(res) = tok_ref
+                    .run_until_cancelled(gamejoin::join_instance(
+                        &st.roblox, place_id, job_ref, &ck,
+                    ))
+                    .await
+                else {
+                    return Err(WAS_LOCKED.to_string());
+                };
+                Ok((id, ck, res))
+            })
+            .buffer_unordered(4);
+        while let Some(item) = s.next().await {
+            let (id, ck, res) = item?;
+            match res {
+                Ok(v) => {
+                    log::info!("reserve: gamejoin status {}", v["status"]);
+                    statuses.push(v["status"].as_i64());
+                }
+                Err(RobloxError::Unauthorized) => {
+                    log::warn!("reserve failed (session expired)");
+                    dead.push((id, ck));
+                }
+                Err(e) => log::warn!("reserve failed, launching anyway: {e}"),
             }
-            Err(e) => log::warn!("reserve failed, launching anyway: {e}"),
         }
     }
+    for (id, ck) in dead {
+        session_dead(&app, &id, &ck).await;
+    }
+    gen.check(&st.lock_gen)?;
     if closed_server(&statuses) {
         return Err("That server is full or has closed. Pick another one.".into());
     }
+    drop(_stream_guard);
     let bar = Bar {
         destination: place_id.to_string(),
         server: job_id,
@@ -747,12 +914,16 @@ async fn decorate(c: &RobloxClient, tiles: &mut [Tile]) -> bool {
     let mut ids: Vec<u64> = tiles.iter().map(|t| t.universe_id).collect();
     ids.sort_unstable();
     ids.dedup();
-    let thumbs = thumbnails::game_thumbs(c, &ids).await.unwrap_or_else(|e| {
+    let (thumbs_res, icons_res) = tokio::join!(
+        thumbnails::game_thumbs(c, &ids),
+        thumbnails::game_icons(c, &ids)
+    );
+    let thumbs = thumbs_res.unwrap_or_else(|e| {
         log::debug!("game thumbnails: {e}");
         ok = false;
         HashMap::new()
     });
-    let icons = thumbnails::game_icons(c, &ids).await.unwrap_or_else(|e| {
+    let icons = icons_res.unwrap_or_else(|e| {
         log::debug!("game icons: {e}");
         ok = false;
         HashMap::new()
@@ -830,26 +1001,62 @@ pub async fn games_search(
 
 /// Tiles for places (input order; places that fail to resolve are skipped). 10 min cache.
 async fn details(c: &RobloxClient, place_ids: &[u64]) -> CmdResult<Vec<Tile>> {
-    let mut missing: Vec<(u64, u64)> = vec![]; // (place, universe)
+    let mut to_lookup: Vec<u64> = vec![];
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut have_cached = false;
     for &p in place_ids {
-        if cached(&TILES, &p.to_string()).is_some() || missing.iter().any(|m| m.0 == p) {
+        if cached(&TILES, &p.to_string()).is_some() {
+            have_cached = true;
             continue;
         }
-        match games::universe_of(c, p).await {
-            Ok(u) => missing.push((p, u)),
-            Err(RobloxError::RateLimited) => return Err(RobloxError::RateLimited.to_string()),
-            Err(e) => log::debug!("universe of {p}: {e}"),
+        if seen.insert(p) {
+            to_lookup.push(p);
         }
+    }
+    let rate_limited = AtomicBool::new(false);
+    let mut missing: Vec<(u64, u64)> = vec![]; // (place, universe)
+    let mut s = stream::iter(to_lookup)
+        .map(|p| {
+            let rl = &rate_limited;
+            async move {
+                if rl.load(Relaxed) {
+                    return (p, None);
+                }
+                match games::universe_of(c, p).await {
+                    Ok(u) => (p, Some(u)),
+                    Err(RobloxError::RateLimited) => {
+                        rl.store(true, Relaxed);
+                        (p, None)
+                    }
+                    Err(e) => {
+                        log::debug!("universe of {p}: {e}");
+                        (p, None)
+                    }
+                }
+            }
+        })
+        .buffered(4);
+    while let Some((p, u)) = s.next().await {
+        if let Some(u) = u {
+            missing.push((p, u));
+        }
+        if rate_limited.load(Relaxed) {
+            break;
+        }
+    }
+    if rate_limited.load(Relaxed) && missing.is_empty() && !have_cached {
+        return Err(RobloxError::RateLimited.to_string());
     }
     if !missing.is_empty() {
         let unis: Vec<u64> = missing.iter().map(|m| m.1).collect();
-        let info: HashMap<u64, games::Game> = games::by_universe(c, &unis)
-            .await
+        let (info_res, votes_res) =
+            tokio::join!(games::by_universe(c, &unis), games::votes(c, &unis));
+        let info: HashMap<u64, games::Game> = info_res
             .map_err(err_text)?
             .into_iter()
             .map(|g| (g.id, g))
             .collect();
-        let votes = games::votes(c, &unis).await.unwrap_or_else(|e| {
+        let votes = votes_res.unwrap_or_else(|e| {
             log::debug!("votes: {e}");
             HashMap::new()
         });
@@ -931,14 +1138,15 @@ pub async fn universe_places(
     universe_id: u64,
 ) -> CmdResult<Vec<UniversePlace>> {
     let c = &state.roblox;
-    let root = games::by_universe(c, &[universe_id])
-        .await
+    let one = [universe_id];
+    let (info_res, places_res) =
+        tokio::join!(games::by_universe(c, &one), games::places(c, universe_id));
+    let root = info_res
         .map_err(err_text)?
         .into_iter()
         .next()
         .and_then(|g| g.root_place_id);
-    Ok(games::places(c, universe_id)
-        .await
+    Ok(places_res
         .map_err(err_text)?
         .into_iter()
         .map(|(place_id, name)| UniversePlace {
@@ -967,7 +1175,11 @@ async fn on_library<T: Send + 'static>(
 }
 
 fn clean_name(n: &str) -> CmdResult<String> {
-    let n = n.trim();
+    let clean: String = n
+        .chars()
+        .filter(|c| !c.is_control() && !crate::remote::invisible(*c))
+        .collect();
+    let n = clean.trim();
     if n.is_empty() || n.chars().count() > 100 {
         return Err("Use a name of 1 to 100 characters.".into());
     }
@@ -1004,6 +1216,9 @@ fn due(
     now: std::time::Instant,
 ) -> Vec<u64> {
     tried.retain(|_, t| now < *t + BROKEN_TTL);
+    if tried.len() > 2048 {
+        tried.clear();
+    }
     places
         .into_iter()
         .filter(|p| {
@@ -1017,7 +1232,7 @@ fn due(
 }
 
 /// Favorites are saved without an image (adding must not wait on Roblox). Fetch missing ones
-/// in the background, save them, and tell the UI.
+/// in chunks in the background, save them, and tell the UI.
 fn fill_thumbnails(app: &AppHandle, list: &[Favorite]) {
     let mut places: Vec<u64> = list
         .iter()
@@ -1038,26 +1253,28 @@ fn fill_thumbnails(app: &AppHandle, list: &[Favorite]) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let c: Arc<RobloxClient> = app.state::<AppState>().roblox.clone();
-        if let Err(e) = details(&c, &places).await {
-            log::debug!("favorite thumbnails: {e}");
-            return;
-        }
-        let found: HashMap<u64, String> = places
-            .iter()
-            .filter_map(|p| {
-                let t = cached(&TILES, &p.to_string())?;
-                Some((*p, t.thumbnail.or(t.icon)?))
-            })
-            .collect();
-        if found.is_empty() {
-            return;
-        }
-        match on_library(&app, move |p| favorites::fill_thumbnails(p, &found)).await {
-            Ok(n) if n > 0 => {
-                let _ = app.emit("favorites://changed", Value::Null);
+        for chunk in places.chunks(50) {
+            if let Err(e) = details(&c, chunk).await {
+                log::debug!("favorite thumbnails: {e}");
+                break;
             }
-            Ok(_) => {}
-            Err(e) => log::warn!("favorite thumbnails: {e}"),
+            let found: HashMap<u64, String> = chunk
+                .iter()
+                .filter_map(|p| {
+                    let t = cached(&TILES, &p.to_string())?;
+                    Some((*p, t.thumbnail.or(t.icon)?))
+                })
+                .collect();
+            if found.is_empty() {
+                continue;
+            }
+            match on_library(&app, move |p| favorites::fill_thumbnails(p, &found)).await {
+                Ok(n) if n > 0 => {
+                    let _ = app.emit("favorites://changed", Value::Null);
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!("favorite thumbnails: {e}"),
+            }
         }
     });
 }
@@ -1472,7 +1689,8 @@ mod tests {
         let ck = Secret::new("c");
         let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
-        let r = regions_for(&c, 5, ids(&[A, "bad", A, B]), &ck, &tpl, fmt, || true)
+        let tok = CancellationToken::new();
+        let r = regions_for(&c, 5, ids(&[A, "bad", A, B]), &ck, &tpl, fmt, &tok, || true)
             .await
             .unwrap();
         assert_eq!(r.len(), 3);
@@ -1484,24 +1702,24 @@ mod tests {
             "duplicate and invalid ids never asked"
         );
 
-        regions_for(&c, 5, ids(&[A, B]), &ck, &tpl, fmt, || true)
+        regions_for(&c, 5, ids(&[A, B]), &ck, &tpl, fmt, &tok, || true)
             .await
             .unwrap();
         assert_eq!(hits.load(SeqCst), 2, "hit and miss both cached");
 
         assert_eq!(
-            regions_for(&c, 5, ids(&[C]), &ck, &tpl, fmt, || true).await,
+            regions_for(&c, 5, ids(&[C]), &ck, &tpl, fmt, &tok, || true).await,
             Err(RobloxError::Unauthorized.to_string())
         );
 
         // transient error (gamejoin 5xx): left out, asked again later
-        let r = regions_for(&c, 5, ids(&[D]), &ck, &tpl, fmt, || true)
+        let r = regions_for(&c, 5, ids(&[D]), &ck, &tpl, fmt, &tok, || true)
             .await
             .unwrap();
         assert!(r.is_empty());
         // locked: nothing asked with the copied cookie
         let before = hits.load(SeqCst);
-        let r = regions_for(&c, 5, ids(&["bad", E]), &ck, &tpl, fmt, || false)
+        let r = regions_for(&c, 5, ids(&["bad", E]), &ck, &tpl, fmt, &tok, || false)
             .await
             .unwrap();
         assert_eq!((r.len(), hits.load(SeqCst)), (1, before));
@@ -1553,6 +1771,25 @@ mod tests {
             (r.job_id.as_str(), r.ping, r.fps),
             ("j", Some(50), Some(59.9))
         );
+        let bad = servers::Server {
+            id: Some("j2".into()),
+            ping: Some(f64::NAN),
+            fps: Some(-10.0),
+            ..Default::default()
+        };
+        let rb = to_row(bad, Kind::Public).unwrap();
+        assert_eq!((rb.ping, rb.fps), (None, None));
+    }
+
+    #[test]
+    fn format_region_sanitizes_country_code() {
+        let v = json!({
+            "city": "Dallas",
+            "countryCode": " U\u{202E}S\u{0007}ABCDEFGHIJK "
+        });
+        let r = format_region("{city}", &v).unwrap();
+        assert_eq!(r.label, "Dallas");
+        assert_eq!(r.country_code.as_deref(), Some("USABCDEF"));
     }
 
     #[test]

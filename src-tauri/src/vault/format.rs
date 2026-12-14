@@ -44,6 +44,42 @@ pub fn encode(header_json: &[u8], ct: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Upper bound on a vault header JSON blob (real headers are < 1 KiB).
+const MAX_HEADER_LEN: usize = 64 * 1024;
+
+/// Read and decode only the header prefix of a vault file (at most `20 + MAX_HEADER_LEN` bytes).
+/// `Err(io)` = transient/missing I/O error; `Ok(Err(Corrupt))` = unreadable/truncated header.
+pub fn decode_header_from_file(path: &std::path::Path) -> std::io::Result<Result<Header>> {
+    use std::io::{ErrorKind, Read};
+    let mut f = std::fs::File::open(path)?;
+    let mut prefix = [0u8; 20];
+    match f.read_exact(&mut prefix) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(Err(VaultError::Corrupt)),
+        Err(e) => return Err(e),
+    }
+    if &prefix[..16] != MAGIC {
+        return Ok(Err(VaultError::Corrupt));
+    }
+    let len = u32::from_le_bytes(prefix[16..20].try_into().unwrap()) as usize;
+    if len == 0 || len > MAX_HEADER_LEN {
+        return Ok(Err(VaultError::Corrupt));
+    }
+    let mut hb = vec![0u8; len];
+    match f.read_exact(&mut hb) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(Err(VaultError::Corrupt)),
+        Err(e) => return Err(e),
+    }
+    let Ok(h) = serde_json::from_slice::<Header>(&hb) else {
+        return Ok(Err(VaultError::Corrupt));
+    };
+    if h.version != 1 {
+        return Ok(Err(VaultError::Corrupt));
+    }
+    Ok(Ok(h))
+}
+
 /// Returns the parsed header, its exact bytes (the AAD) and the ciphertext.
 pub fn decode(bytes: &[u8]) -> Result<(Header, &[u8], &[u8])> {
     if bytes.len() < 20 || &bytes[..16] != MAGIC {

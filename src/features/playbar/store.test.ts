@@ -1,4 +1,11 @@
-import { lastLaunchSet, placeIdOf, saveLaunchSet, targetFromBar, usePlayBar } from "./store";
+import {
+  lastLaunchSet,
+  namesServer,
+  placeIdOf,
+  saveLaunchSet,
+  targetFromBar,
+  usePlayBar,
+} from "./store";
 
 const uuid = "0b9a7c2e-1f3d-4c5b-8a6e-2d4f6a8c0e1b";
 
@@ -107,4 +114,17 @@ test("placeIdOf only trusts roblox.com links", () => {
   expect(placeIdOf("https://www.roblox.com/games/42/x")).toBe(42);
   expect(placeIdOf("roblox.com/games/42")).toBe(42);
   expect(placeIdOf("https://evil.example/roblox.com/games/42")).toBeNull();
+  expect(placeIdOf("0")).toBeNull();
+  expect(placeIdOf("99999999999999999999")).toBeNull();
+});
+
+test("namesServer matches real server picks including encoded ro.blox.com redirects", () => {
+  expect(
+    namesServer(
+      "https://ro.blox.com/Ebh5?af_web_dp=https%3A%2F%2Fwww.roblox.com%2Fshare%3Fcode%3Dx%26type%3DServer",
+    ),
+  ).toBe(true);
+  expect(namesServer("https://www.roblox.com/share?code=abc&type=ExperienceInvite")).toBe(false);
+  expect(namesServer("https://www.roblox.com/games/1818/x?privateServerLinkCode=")).toBe(false);
+  expect(namesServer(`https://www.roblox.com/games/1818/x?gameInstanceId=${uuid}`)).toBe(true);
 });

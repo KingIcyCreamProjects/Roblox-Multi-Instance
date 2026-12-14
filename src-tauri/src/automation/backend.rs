@@ -19,8 +19,9 @@ use zeroize::Zeroizing;
 /// The host is set once the Tauri app exists (`set_host` in setup).
 pub struct AppBackend<H: Host> {
     host: OnceLock<H>,
-    /// Launch batches started through the API (ids); finished ones are pruned on each launch.
-    launches: std::sync::Mutex<Vec<String>>,
+    /// Launch batches started through the API `(active_ids, reserved_in_flight)`; finished ones
+    /// are pruned on each launch.
+    launches: std::sync::Mutex<(Vec<String>, usize)>,
 }
 
 /// Most API launch batches queued or running at once; more get 429 (batches run one at a
@@ -169,22 +170,44 @@ impl<H: Host> Backend for AppBackend<H> {
         if !given && req.job_id.as_deref().is_some_and(|j| !j.trim().is_empty()) {
             return Err(ApiError::new(400, "bad_request", "jobId needs placeId"));
         }
-        // One lock across count and start: parallel requests cannot pass the cap together.
-        let mut q = self
-            .launches
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Unfinished batches stay in the launcher's status; done (or gone) ones are pruned.
-        q.retain(|b| batch_status(b).is_some_and(|v| v["done"] != true));
-        if q.len() >= LAUNCHES_MAX {
-            return Err(ApiError::new(
-                429,
-                "too_many_launches",
-                "Too many launches waiting. Try again when some have finished.",
-            ));
+        // Reserve a slot under the mutex, then release before blocking OS/subprocess `start_batch`.
+        struct Slot<'a>(&'a std::sync::Mutex<(Vec<String>, usize)>);
+        impl Drop for Slot<'_> {
+            fn drop(&mut self) {
+                let mut g = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                g.1 = g.1.saturating_sub(1);
+            }
         }
-        let b = start_batch(h, vec![id], bar, given, false).map_err(cmd_err)?;
-        q.push(b.clone());
+        {
+            let mut q = self
+                .launches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Unfinished batches stay in the launcher's status; done (or gone) ones are pruned.
+            q.0.retain(|b| batch_status(b).is_some_and(|v| v["done"] != true));
+            if q.0.len() + q.1 >= LAUNCHES_MAX {
+                return Err(ApiError::new(
+                    429,
+                    "too_many_launches",
+                    "Too many launches waiting. Try again when some have finished.",
+                ));
+            }
+            q.1 += 1;
+        }
+        let _slot = Slot(&self.launches);
+        let h2 = h.clone();
+        let b = tokio::task::spawn_blocking(move || start_batch(&h2, vec![id], bar, given, false))
+            .await
+            .map_err(|e| ApiError::new(500, "internal", e.to_string()))?
+            .map_err(cmd_err)?;
+        self.launches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+            .push(b.clone());
         Ok(b)
     }
 
@@ -276,7 +299,13 @@ impl<H: Host> Backend for AppBackend<H> {
                 Ok(r) => r,
                 Err(e) => return Err(session_err(h, aid, ck, e).await),
             };
+        if !g.current(&st.lock_gen) {
+            return Err(locked());
+        }
         let us = users::by_ids(&st.roblox, &ids).await.map_err(rbx_err)?;
+        if !g.current(&st.lock_gen) {
+            return Err(locked());
+        }
         let list: Vec<Value> = us
             .into_iter()
             .map(|u| json!({ "userId": u.id, "username": u.name, "displayName": u.display_name }))
@@ -407,6 +436,7 @@ impl<H: Host> Backend for AppBackend<H> {
     async fn friend_disconnect(&self, id: &str, owner: bool) -> ApiResult<()> {
         let h = self.h()?;
         let st = h.st();
+        let start = Gen::now(&st.lock_gen);
         let (tracker, username, display, was_paused) = friend_account(st, id, owner, |_, a| {
             (
                 a.tracker_id.clone(),
@@ -422,29 +452,62 @@ impl<H: Host> Backend for AppBackend<H> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
             .and_then(|p| p.place_id);
-        let (id, start) = (id.to_owned(), Gen::now(&st.lock_gen));
-        log::info!("friend: disconnect {username}");
+        let id_owned = id.to_owned();
+        let id_log = id_owned.clone();
         // Pause saved first: auto-relaunch must not bring back what the close ends.
-        // Already paused: no vault save, just close again.
+        // Always re-check lock generation and `owner || friend_allowed` under the vault lock
+        // before mutating or closing the client.
         let closed = blocking(h, move |st| {
+            const NOT_ALLOWED: &str = "FRIEND_NOT_ALLOWED";
             if !was_paused {
                 mutate(st, start, |p| {
-                    let i = accounts::find(p, &id)?;
+                    let i = accounts::find(p, &id_owned).map_err(|_| NOT_ALLOWED.to_owned())?;
                     let a = &mut p.accounts[i];
+                    if !owner && !a.friend_allowed {
+                        return Err(NOT_ALLOWED.to_owned());
+                    }
                     a.friend_paused = true;
                     a.friend_last_place = place.or(a.friend_last_place);
                     Ok(())
                 })?;
+            } else {
+                start.check(&st.lock_gen)?;
+                let g = guard(&st.vault);
+                let p = g.as_ref().ok_or(LOCKED)?.payload();
+                let i = accounts::find(p, &id_owned).map_err(|_| NOT_ALLOWED.to_owned())?;
+                if !owner && !p.accounts[i].friend_allowed {
+                    return Err(NOT_ALLOWED.to_owned());
+                }
+            }
+            if guard(&st.vault).is_some() {
+                log::info!("friend: disconnect {username}");
             }
             Ok(st.platform.close_tracked(&tracker))
         })
         .await
-        .map_err(friend::lock_err)?;
-        friend_done(h, "disconnect", &display);
-        closed.map(|_| ()).map_err(|e| {
-            log::warn!("friend: close failed for {username}: {e}");
-            ApiError::new(500, "close_failed", "Paused, but the game did not close")
-        })
+        .map_err(|e| {
+            if e.message == "FRIEND_NOT_ALLOWED" {
+                ApiError::not_found("Account not found")
+            } else {
+                friend::lock_err(e)
+            }
+        })?;
+        match closed {
+            Ok(_) => {
+                friend_done(h, "disconnect", &display);
+                Ok(())
+            }
+            Err(e) => {
+                if guard(&st.vault).is_some() {
+                    log::warn!("friend: close failed for {id_log}: {e}");
+                }
+                Err(ApiError::new(
+                    500,
+                    "close_failed",
+                    "Paused, but the game did not close",
+                ))
+            }
+        }
     }
 
     async fn friend_reconnect(
@@ -554,7 +617,6 @@ async fn friend_store<H: Host>(h: &H, start: Gen, ck: &Secret, ok: AddGate) -> A
         display_name: u.display_name,
     };
     let c = Zeroizing::new(ck.expose().to_owned());
-    log::info!("friend: add {}", who.username);
     blocking(h, move |st| {
         let mut refused = None;
         let r = mutate(st, start, |p| {
@@ -564,13 +626,17 @@ async fn friend_store<H: Host>(h: &H, start: Gen, ck: &Secret, ok: AddGate) -> A
                 refused = Some(friend::add_off());
                 return Err(String::new());
             }
-            accounts::friend_upsert(p, &who, c, friend::MAX_ADDED).map_err(|e| match e {
-                FriendUpsertError::Refused(m) => {
-                    refused = Some(ApiError::new(409, "add_refused", m));
-                    String::new()
-                }
-                FriendUpsertError::Internal(m) => m,
-            })
+            accounts::friend_upsert(p, &who, c, friend::MAX_ADDED)
+                .inspect(|_| {
+                    log::info!("friend: add {}", who.username);
+                })
+                .map_err(|e| match e {
+                    FriendUpsertError::Refused(m) => {
+                        refused = Some(ApiError::new(409, "add_refused", m));
+                        String::new()
+                    }
+                    FriendUpsertError::Internal(m) => m,
+                })
         });
         match refused {
             Some(e) => Ok(Err(e)),

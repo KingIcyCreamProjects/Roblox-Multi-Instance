@@ -117,6 +117,7 @@ export function FriendSetup({ onManual }: { onManual: () => void }) {
   const [err, setErr] = useState<TsError | null>(null);
 
   const enable = () => {
+    if (busy) return;
     setBusy(true);
     setErr(null);
     call("friend_ts_enable")

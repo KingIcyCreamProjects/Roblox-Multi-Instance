@@ -184,14 +184,16 @@ function PickLayout({
 }) {
   const setSettings = useSetSettings();
   const {
-    data: suggestions = [],
+    data: suggestPack,
     error: suggestErr,
     isPlaceholderData,
   } = useQuery({
     queryKey: ["grid_suggest", count],
-    queryFn: () => call("grid_suggest", { count }),
+    queryFn: async () => ({ count, items: await call("grid_suggest", { count }) }),
     placeholderData: keepPreviousData, // no blank flash when the window count settles
   });
+  const suggestions = suggestPack?.items ?? [];
+  const shownCount = suggestPack?.count ?? count;
   const {
     data: monitors = [],
     isSuccess: monitorsReady,
@@ -240,7 +242,10 @@ function PickLayout({
       <Toggle.Root
         type="single"
         value={String(idx)}
-        onValueChange={(v) => v && setPicked(suggestions[Number(v)].layout)}
+        onValueChange={(v) => {
+          const hit = v ? suggestions[Number(v)] : undefined;
+          if (hit) setPicked(hit.layout);
+        }}
         aria-label={t("grid.layoutTitle")}
         className="grid grid-cols-3 gap-3.5"
       >
@@ -255,9 +260,11 @@ function PickLayout({
                 : "bg-surface-2 hover:bg-surface-3",
             )}
           >
-            <Thumb layout={s.layout} n={count} />
+            <Thumb layout={s.layout} n={shownCount} />
             <span className="flex items-center justify-between px-0.5">
-              <span className="text-13 font-semibold text-text-1">{layoutLabel(s, count)}</span>
+              <span className="text-13 font-semibold text-text-1">
+                {layoutLabel(s, shownCount)}
+              </span>
               {i === 0 && (
                 <span className="rounded-full bg-accent px-2.5 py-0.5 text-12 font-semibold text-accent-ink">
                   {t("grid.best")}

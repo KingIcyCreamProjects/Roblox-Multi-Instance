@@ -8,7 +8,7 @@ import { IconButton } from "@/components/ui/IconButton";
 import { useAccountActions, useAccounts } from "@/features/accounts/useAccounts";
 import { label } from "@/features/accounts/model";
 import { openExternal } from "@/lib/events";
-import { call, errMessage } from "@/lib/ipc";
+import { call, errMessage, hasCode } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { listRowCls, SubHeading, Toggle } from "./controls";
 import { useDraft } from "./draft";
@@ -112,13 +112,14 @@ export function FriendExtras() {
     meta: { silent: true },
   });
   const { data: list } = useAccounts();
-  const { update } = useAccountActions();
+  const { update, updateMany } = useAccountActions();
   const allAllowed = !!list?.accounts.every((a) => a.friendAllowed);
   const [msg, setMsg] = useState<{ text: string; err: boolean } | null>(null);
   // bumped after a new password: remounts the line so the old one is not shown
   const [rev, setRev] = useState(0);
 
   const [asking, setAsking] = useState(false);
+  const [pwBusy, setPwBusy] = useState(false);
   const { data: s } = useSettings();
 
   const ok = (text: string) => () => setMsg({ text, err: false });
@@ -148,19 +149,23 @@ export function FriendExtras() {
   const tsOff = () => {
     if (offBusy) return;
     setOffBusy(true);
+    const dropFriendDraft = () =>
+      useDraft.setState(({ edits }) => {
+        const rest = { ...edits };
+        delete rest["friend.enabled"];
+        delete rest["friend.publicUrl"];
+        return { edits: rest };
+      });
     void call("friend_ts_disable")
       .then(
         () =>
           set.mutateAsync({ friend: { publicUrl: "", enabled: false } }).then(
             // drafted friend edits would turn it back on with the next Save
-            () =>
-              useDraft.setState(({ edits }) => {
-                const rest = { ...edits };
-                delete rest["friend.enabled"];
-                delete rest["friend.publicUrl"];
-                return { edits: rest };
-              }),
-            () => {}, // the shared mutation cache already shows it in the banner
+            dropFriendDraft,
+            (e: unknown) => {
+              // SETTINGS_PARTIAL wrote the cleared friend settings before server restart failed
+              if (hasCode(e, "SETTINGS_PARTIAL")) dropFriendDraft();
+            },
           ),
         fail,
       )
@@ -187,7 +192,7 @@ export function FriendExtras() {
         </code>
         <Button
           sm
-          disabled={!!linkWhy}
+          disabled={!!why}
           aria-label={t("friend.copy")}
           aria-describedby={why ? "friend-link-why" : undefined}
           onClick={() =>
@@ -236,17 +241,22 @@ export function FriendExtras() {
             <Button
               sm
               variant="danger"
+              disabled={pwBusy}
               onClick={() => {
+                if (pwBusy) return;
+                setPwBusy(true);
                 setAsking(false);
-                void call("friend_new_password").then(() => {
-                  setRev((r) => r + 1);
-                  setMsg({ text: t("friend.pwNew"), err: false });
-                }, fail);
+                void call("friend_new_password")
+                  .then(() => {
+                    setRev((r) => r + 1);
+                    setMsg({ text: t("friend.pwNew"), err: false });
+                  }, fail)
+                  .finally(() => setPwBusy(false));
               }}
             >
               {t("friend.newPw")}
             </Button>
-            <Button sm variant="ghost" onClick={() => setAsking(false)}>
+            <Button sm variant="ghost" disabled={pwBusy} onClick={() => setAsking(false)}>
               {t("set.cancel")}
             </Button>
           </>
@@ -255,7 +265,7 @@ export function FriendExtras() {
             <Button
               sm
               variant="primary"
-              disabled={!!linkWhy}
+              disabled={!!why}
               title={t("friend.inviteD")}
               onClick={() =>
                 void call("friend_link")
@@ -270,7 +280,7 @@ export function FriendExtras() {
               {t("friend.open")}
             </Button>
             {/* signs the friend out: asks first, like Regenerate token */}
-            <Button sm onClick={() => setAsking(true)}>
+            <Button sm disabled={pwBusy} onClick={() => setAsking(true)}>
               {t("friend.newPw")}
             </Button>
             {tsMade && (
@@ -314,12 +324,13 @@ export function FriendExtras() {
           <Button
             sm
             variant="ghost"
-            onClick={() =>
-              // flips only the switches that differ from the target
-              list.accounts
+            onClick={() => {
+              // flips only the switches that differ from the target in one atomic vault write
+              const ids = list.accounts
                 .filter((a) => a.friendAllowed === allAllowed)
-                .forEach((a) => void update(a.id, { friendAllowed: !allAllowed }))
-            }
+                .map((a) => a.id);
+              if (ids.length) void updateMany(ids, { friendAllowed: !allAllowed });
+            }}
           >
             {t(allAllowed ? "friend.none" : "friend.all")}
           </Button>

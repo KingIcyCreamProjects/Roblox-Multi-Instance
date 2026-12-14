@@ -1,6 +1,9 @@
 use crate::roblox::{Result, RobloxClient, Secret};
+use futures_util::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+const CHUNK_CONCURRENCY: usize = 4;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -26,17 +29,36 @@ pub async fn by_universe(c: &RobloxClient, ids: &[u64]) -> Result<Vec<Game>> {
     struct R {
         data: Vec<Game>,
     }
+    let chunks: Vec<String> = ids
+        .chunks(50)
+        .map(|chunk| {
+            chunk
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
     let mut out = Vec::with_capacity(ids.len());
-    for chunk in ids.chunks(50) {
-        let q = chunk
-            .iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        let r: R = c
-            .get_json("games", &format!("/v1/games?universeIds={q}"), None)
-            .await?;
-        out.extend(r.data);
+    if chunks.len() <= 1 {
+        if let Some(q) = chunks.into_iter().next() {
+            let r: R = c
+                .get_json("games", &format!("/v1/games?universeIds={q}"), None)
+                .await?;
+            out.extend(r.data);
+        }
+        return Ok(out);
+    }
+    let mut s = stream::iter(chunks)
+        .map(|q| async move {
+            let r: R = c
+                .get_json("games", &format!("/v1/games?universeIds={q}"), None)
+                .await?;
+            Ok::<_, crate::roblox::RobloxError>(r.data)
+        })
+        .buffered(CHUNK_CONCURRENCY);
+    while let Some(res) = s.next().await {
+        out.extend(res?);
     }
     Ok(out)
 }
@@ -78,13 +100,17 @@ pub async fn resolve_share(
 #[derive(Debug, Clone, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Hit {
+    #[serde(deserialize_with = "super::null_default")]
     pub universe_id: u64,
+    #[serde(deserialize_with = "super::null_default")]
     pub root_place_id: u64,
+    #[serde(deserialize_with = "super::null_default")]
     pub name: String,
     pub creator_name: Option<String>,
     pub player_count: Option<u64>,
     pub total_up_votes: Option<u64>,
     pub total_down_votes: Option<u64>,
+    #[serde(deserialize_with = "super::null_default")]
     pub is_sponsored: bool,
 }
 
@@ -136,16 +162,16 @@ pub async fn top_sort(c: &RobloxClient, session: &str) -> Result<Vec<Hit>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Sort {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "super::null_default")]
         content_type: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "super::null_default")]
         sort_id: String,
-        #[serde(default)]
-        games: Vec<Hit>,
+        #[serde(default, deserialize_with = "super::null_default")]
+        games: Vec<Value>,
     }
     #[derive(Deserialize)]
     struct R {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "super::null_default")]
         sorts: Vec<Sort>,
     }
     let s: String = url::form_urlencoded::byte_serialize(session.as_bytes()).collect();
@@ -171,6 +197,7 @@ pub async fn top_sort(c: &RobloxClient, session: &str) -> Result<Vec<Hit>> {
         sorts.swap_remove(i).games
     }
     .into_iter()
+    .filter_map(|v| serde_json::from_value::<Hit>(v).ok())
     .filter(|h| !h.is_sponsored)
     .collect())
 }
@@ -184,28 +211,49 @@ pub async fn votes(
     #[serde(rename_all = "camelCase")]
     struct V {
         id: u64,
+        #[serde(default, deserialize_with = "super::null_default")]
         up_votes: u64,
+        #[serde(default, deserialize_with = "super::null_default")]
         down_votes: u64,
     }
     #[derive(Deserialize)]
     struct R {
         data: Vec<V>,
     }
+    let chunks: Vec<String> = ids
+        .chunks(50)
+        .map(|chunk| {
+            chunk
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
     let mut out = std::collections::HashMap::new();
-    for chunk in ids.chunks(50) {
-        let q = chunk
-            .iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        let r: R = c
-            .get_json("games", &format!("/v1/games/votes?universeIds={q}"), None)
-            .await?;
-        out.extend(
-            r.data
-                .into_iter()
-                .map(|v| (v.id, (v.up_votes, v.down_votes))),
-        );
+    if chunks.len() <= 1 {
+        if let Some(q) = chunks.into_iter().next() {
+            let r: R = c
+                .get_json("games", &format!("/v1/games/votes?universeIds={q}"), None)
+                .await?;
+            out.extend(
+                r.data
+                    .into_iter()
+                    .map(|v| (v.id, (v.up_votes, v.down_votes))),
+            );
+        }
+        return Ok(out);
+    }
+    let mut s = stream::iter(chunks)
+        .map(|q| async move {
+            let r: R = c
+                .get_json("games", &format!("/v1/games/votes?universeIds={q}"), None)
+                .await?;
+            Ok::<_, crate::roblox::RobloxError>(r.data)
+        })
+        .buffer_unordered(CHUNK_CONCURRENCY);
+    while let Some(res) = s.next().await {
+        out.extend(res?.into_iter().map(|v| (v.id, (v.up_votes, v.down_votes))));
     }
     Ok(out)
 }

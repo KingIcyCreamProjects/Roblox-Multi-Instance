@@ -44,6 +44,8 @@ struct Fake {
     surround: AtomicBool,
     /// Sound: capture fails.
     no_sound: AtomicBool,
+    /// Only ignored hardware H.264 tests turn this on.
+    h264: AtomicBool,
 }
 
 impl Desk for Fake {
@@ -98,6 +100,9 @@ impl Desk for Fake {
     }
     fn has_audio(&self) -> bool {
         true
+    }
+    fn has_h264(&self) -> bool {
+        self.h264.load(SeqCst)
     }
     /// 48 kHz stereo, 10 ms of samples (value 1) every 10 ms. Surround: frames 1..=6.
     fn audio(&self, run: &dyn Fn() -> bool, sink: &mut dyn FnMut(audio::Sound)) {
@@ -519,10 +524,14 @@ fn peer_report(r: &Remote, name: &str, ids: Vec<u64>, can_hand_over: bool) {
 /// The viewer's next report as the `running` route takes it: it carries the queued asks.
 fn deliver(r: &Remote, ids: Vec<u64>) {
     let mut w = lock(&r.c.wants);
-    w.remove("viewer");
+    let wanted = w.remove("viewer").map(|(_, u)| u).unwrap_or_default();
     peer_report(r, "Mac", ids, true);
     let at = lock(&r.c.peers)["viewer"].at;
-    lock(&r.c.carried).insert("viewer".into(), at);
+    let mut carried = lock(&r.c.carried);
+    for u in wanted {
+        carried.insert(("viewer".into(), u), at);
+    }
+    drop(carried);
     drop(w);
     r.c.tick.notify_waiters();
 }
@@ -1601,7 +1610,7 @@ fn whole_desktop_is_every_screen_side_by_side() {
     );
     let t = target(&screens, ALL).unwrap();
     assert_eq!((t.id, t.x, t.y, t.w, t.h), (ALL, 0, 0, 200, 50));
-    let img = grab(&f, &screens, &t).unwrap();
+    let (img, _) = grab(&f, &screens, &t).unwrap();
     assert_eq!((img.width(), img.height()), (200, 50));
     // input over the whole desktop: the right edge is the second screen's
     assert_eq!(to_abs(&t, 1.0, 0.0), Some((199, 0)));
@@ -3154,12 +3163,9 @@ async fn file_actions_mark_the_session_controlled() {
 
 // ---- H.264 ----------------------------------------------------------------------------------
 
-/// The caps a host lists: the fixed ones, `h264` where this machine has an encoder, `more`.
+/// The caps a `Fake` host lists: fixed caps plus `more` (never probes real GPU encoders).
 fn with_h264(more: &[&str]) -> Value {
     let mut v = vec!["screens", "cursor", "stats", "takeover", "media", "all"];
-    if h264::available() {
-        v.push("h264");
-    }
     v.extend(more);
     json!(v)
 }
@@ -3243,7 +3249,7 @@ fn h264_frames_start_with_an_idr_carrying_sps_pps() {
 #[ignore = "opens the real video encoders"]
 fn failing_encoders_are_skipped_then_jpeg() {
     let img = image::RgbaImage::from_pixel(640, 360, image::Rgba([9, 9, 9, 255]));
-    let mut st = h264::State::failing();
+    let mut st = h264::State::failing_real();
     let mut calls = 0;
     let err = loop {
         calls += 1;
@@ -3418,12 +3424,14 @@ fn encoded_frames_are_never_dropped() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens the real video encoders"]
 async fn h264_negotiated_and_keyframes_on_request() {
     if !h264::available() {
         println!("skipped: no H.264 encoder on this machine");
         return; // nothing to negotiate on this machine
     }
     let (_d, r, fake) = setup(true);
+    fake.h264.store(true, SeqCst);
     let (addr, _stop) = serve_local(&r).await;
     let token = paired_token(&r, &addr).await;
     let mut ws = open(&addr, &auth(&token)).await;

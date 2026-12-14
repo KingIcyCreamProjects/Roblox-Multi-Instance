@@ -66,7 +66,8 @@ export function ToolsSheet() {
   /** Selection whose panes were shown: a session expiring mid-flow keeps the open pane (and its
    * result line) instead of unmounting it; tab switches stay blocked until ready again. */
   const shownFor = useRef("");
-  if (ready && accounts.length > 0) shownFor.current = selKey;
+  if (!open) shownFor.current = "";
+  else if (ready && accounts.length > 0) shownFor.current = selKey;
   /** No pane at all until every selected account can sign requests. */
   const cur =
     ready || shownFor.current === selKey
@@ -156,7 +157,7 @@ export function ToolsSheet() {
           <>
             <div className="mb-4 flex items-center gap-3 border-b border-hairline pb-4">
               <Header accounts={accounts} />
-              {single && <PinChip id={accounts[0].id} />}
+              {single && ready && <PinChip id={accounts[0].id} />}
             </div>
             {refused && (
               <p role="status" className="mb-4 text-13 text-text-2">

@@ -28,8 +28,8 @@ export function Unlock({
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [damaged, setDamaged] = useState(false);
-  // auto-unlock starts busy: no frame of an enabled form before the effect runs
-  const [pending, setPending] = useState(auto);
+  // auto-unlock starts busy: no frame of an enabled form before the effect runs (never on damaged)
+  const [pending, setPending] = useState(auto && !status.damaged);
   const input = useRef<HTMLInputElement>(null);
 
   // Password lives only in local state (not the mutation cache) and is cleared on success.
@@ -54,7 +54,7 @@ export function Unlock({
 
   const ran = useRef(false);
   useEffect(() => {
-    if (!auto || ran.current) return;
+    if (!auto || status.damaged || ran.current) return;
     ran.current = true;
     onAutoDone();
     // Remembered password vault: failure just means the form. OS vault: show why.

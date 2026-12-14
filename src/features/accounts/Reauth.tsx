@@ -55,9 +55,11 @@ export function ReauthSheet() {
     useReauth.setState({ resolve: null });
     setPw("");
     setErr(null);
+    setBusy(false);
   };
 
   const submit = async () => {
+    if (busy || (!os && !pw)) return;
     setBusy(true);
     setErr(null);
     try {
@@ -67,7 +69,7 @@ export function ReauthSheet() {
       // closed (or closed and reopened) meanwhile: the old error belongs to no open request
       if (useReauth.getState().resolve === resolve) setErr(vaultError(e));
     } finally {
-      setBusy(false);
+      if (useReauth.getState().resolve === resolve) setBusy(false);
     }
   };
 
@@ -91,6 +93,7 @@ export function ReauthSheet() {
           <PasswordField
             label={t("vault.password")}
             value={pw}
+            disabled={busy}
             onChange={(e) => setPw(e.target.value)}
             error={err}
             autoFocus

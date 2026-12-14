@@ -160,21 +160,28 @@ pub fn normalize(v: &Value) -> Value {
             };
         }
     }
+    let clean_str = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !c.is_control() && !crate::remote::invisible(*c))
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    };
     if let Some(x) = out.pointer_mut("/watcher/expectedTitle") {
-        *x = match x.as_str().map(str::trim) {
-            Some(s) if !s.is_empty() => json!(s),
+        *x = match x.as_str().map(clean_str) {
+            Some(s) if !s.is_empty() => json!(s.chars().take(128).collect::<String>()),
             _ => def.pointer("/watcher/expectedTitle").cloned().unwrap(),
         };
     }
     if let Some(x) = out.pointer_mut("/friend/username") {
-        *x = match x.as_str().map(str::trim) {
+        *x = match x.as_str().map(clean_str) {
             Some(s) if (1..=32).contains(&s.chars().count()) => json!(s),
             _ => def.pointer("/friend/username").cloned().unwrap(),
         };
     }
     if let Some(x) = out.pointer_mut("/friend/ownerUsername") {
         // empty = off, so only a bad value (too long, not text) falls back to it
-        *x = match x.as_str().map(str::trim) {
+        *x = match x.as_str().map(clean_str) {
             Some(s) if s.chars().count() <= 32 => json!(s),
             _ => json!(""),
         };
@@ -239,11 +246,15 @@ fn check_types(def: Option<&Value>, patch: &Value, path: &str) -> Result<(), Str
 
 /// Deep-merge `patch` into `cur`, then normalize.
 pub fn apply_patch(cur: &Value, patch: &Value) -> Result<Value, String> {
-    fn merge(a: &mut Value, b: &Value) {
+    fn merge(a: &mut Value, b: &Value, root: bool) {
         match (a, b) {
             (Value::Object(a), Value::Object(b)) => {
                 for (k, bv) in b {
-                    merge(a.entry(k.clone()).or_insert(Value::Null), bv);
+                    // Never let an external patch downgrade `version` and re-trigger migrations.
+                    if root && k == "version" {
+                        continue;
+                    }
+                    merge(a.entry(k.clone()).or_insert(Value::Null), bv, false);
                 }
             }
             (a, b) => *a = b.clone(),
@@ -257,7 +268,7 @@ pub fn apply_patch(cur: &Value, patch: &Value) -> Result<Value, String> {
     if let (Some(l), Some(_)) = (next.pointer_mut(LAYOUT), patch.pointer(LAYOUT)) {
         *l = Value::Null; // replaced whole by the merge below
     }
-    merge(&mut next, patch);
+    merge(&mut next, patch, true);
     let next = normalize(&next);
     // Only a clash this patch creates counts: one already stored (an upgrade added a
     // default port, or a hand-edited file) must not block unrelated saves.
@@ -351,7 +362,15 @@ pub fn load(path: &Path) -> LoadOutcome {
 
 pub fn save(path: &Path, v: &Value) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension("json.tmp");
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Relaxed);
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "settings.json".into());
+    name.push(format!(".{}.{seq}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
     let write = || -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(&serde_json::to_vec_pretty(v)?)?;
@@ -695,11 +714,34 @@ mod tests {
         let p = d.path().join("settings.json");
         save(&p, &defaults()).unwrap();
         let before = std::fs::read(&p).unwrap();
-        // a directory where the temp file goes: the write fails before any rename
-        std::fs::create_dir(d.path().join("settings.json.tmp")).unwrap();
         let v = apply_patch(&defaults(), &json!({"fps":{"value":30}})).unwrap();
-        assert!(save(&p, &v).is_err());
+        // Hold/protect the destination so save fails without touching the existing file.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _hold = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&p)
+                .unwrap();
+            assert!(save(&p, &v).is_err());
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            let res = save(&p, &v);
+            std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(res.is_err());
+        }
         assert_eq!(std::fs::read(&p).unwrap(), before);
+        // No leaked .tmp file after failure.
+        let left: Vec<_> = std::fs::read_dir(d.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty());
     }
 
     #[test]
@@ -808,5 +850,20 @@ mod tests {
     fn non_object_layout_falls_back_to_default() {
         let v = normalize(&json!({"gridArrange": {"layout": "cascade"}}));
         assert_eq!(at(&v, LAYOUT), &json!({"type": "columns", "count": 3}));
+    }
+
+    #[test]
+    fn patch_version_one_does_not_reset_fps_or_graphics() {
+        let cur = apply_patch(
+            &defaults(),
+            &json!({"fps": {"unlock": false, "value": 144}, "graphics": {"set": false, "level": 5}}),
+        )
+        .unwrap();
+        let next = apply_patch(&cur, &json!({"version": 1})).unwrap();
+        assert_eq!(at(&next, "/version"), at(&cur, "/version"));
+        assert_eq!(at(&next, "/fps/unlock"), false);
+        assert_eq!(at(&next, "/fps/value"), 144);
+        assert_eq!(at(&next, "/graphics/set"), false);
+        assert_eq!(at(&next, "/graphics/level"), 5);
     }
 }

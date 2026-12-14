@@ -115,6 +115,20 @@ export function clearPlaceholder(ids: string[]) {
   });
 }
 
+/** Attach the real `batchId` to a starting placeholder (play / reserve-join), keeping cancel
+ * handling and pruning consistent so there is never an idle gap between reserve and launch. */
+export function attachBatch(ids: string[], batchId: string) {
+  const b = useLaunch.getState().batch;
+  if (!b || b.id || b.ids !== ids) return false;
+  if (b.cancel) cancelId(batchId);
+  useLaunch.setState((s) => {
+    const next = { ...s, batch: { ...b, id: batchId, reserve: false } };
+    return { ...next, ...prune(next) };
+  });
+  settle();
+  return true;
+}
+
 type PlayOpts = {
   /** Use the Play bar for every account, ignoring saved launch targets (also implied by a
    * non-empty bar destination). */
@@ -185,17 +199,14 @@ export const play: Play = (ids, opts) => {
     useBarForAll: !!opts?.here || !!destination.trim(),
   }).then(
     ({ batchId }) => {
-      saveLaunchSet(ids); // Home's hero Play reads it
-      if (fresh) usePlayBar.getState().setDestination(destination);
-      if (opts?.mode) usePlayBar.setState({ mode, server });
       const b = useLaunch.getState().batch;
       if (!isMine(b)) return;
-      if (b!.cancel) cancelId(batchId);
-      useLaunch.setState((s) => {
-        const next = { ...s, batch: { ...b!, id: batchId } };
-        return { ...next, ...prune(next) };
-      });
-      settle();
+      if (!b!.cancel) {
+        saveLaunchSet(ids); // Home's hero Play reads it
+        if (fresh) usePlayBar.getState().setDestination(destination);
+        if (opts?.mode) usePlayBar.setState({ mode, server });
+      }
+      attachBatch(ids, batchId);
     },
     (e) => {
       clearPlaceholder(ids);
@@ -276,7 +287,15 @@ export function useLaunchEvents() {
               );
               states[b.launchId] = { ...got, ...states[b.launchId] }; // events seen win
             }
-            return { states, ...adopt({ ...s, states }) };
+            // If an early LAUNCH_PROGRESS already adopted s.batch with 1 account before
+            // launch_status returned, merge the remaining account IDs into s.batch.ids.
+            let batch = s.batch;
+            if (batch?.id && states[batch.id]) {
+              const have = new Set(batch.ids);
+              const missing = Object.keys(states[batch.id]!).filter((id) => !have.has(id));
+              if (missing.length) batch = { ...batch, ids: [...batch.ids, ...missing] };
+            }
+            return { states, batch, ...adopt({ ...s, states, batch }) };
           }),
         () => {}, // ponytail: no resync if this fails; events still arrive
       );

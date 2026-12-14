@@ -1,6 +1,9 @@
 use crate::roblox::{Result, RobloxClient, Secret};
+use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+const CHUNK_CONCURRENCY: usize = 4;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -27,17 +30,30 @@ pub async fn get(c: &RobloxClient, ids: &[u64], cookie: Option<&Secret>) -> Resu
     struct R {
         user_presences: Vec<Presence>,
     }
+    let bodies: Vec<serde_json::Value> = ids
+        .chunks(100)
+        .map(|chunk| json!({"userIds": chunk}))
+        .collect();
     let mut out = Vec::with_capacity(ids.len());
-    for chunk in ids.chunks(100) {
-        let r: R = c
-            .post_json(
-                "presence",
-                "/v1/presence/users",
-                &json!({"userIds": chunk}),
-                cookie,
-            )
-            .await?;
-        out.extend(r.user_presences);
+    if bodies.len() <= 1 {
+        if let Some(body) = bodies.into_iter().next() {
+            let r: R = c
+                .post_json("presence", "/v1/presence/users", &body, cookie)
+                .await?;
+            out.extend(r.user_presences);
+        }
+        return Ok(out);
+    }
+    let mut s = stream::iter(bodies)
+        .map(|body| async move {
+            let r: R = c
+                .post_json("presence", "/v1/presence/users", &body, cookie)
+                .await?;
+            Ok::<_, crate::roblox::RobloxError>(r.user_presences)
+        })
+        .buffered(CHUNK_CONCURRENCY);
+    while let Some(res) = s.next().await {
+        out.extend(res?);
     }
     Ok(out)
 }

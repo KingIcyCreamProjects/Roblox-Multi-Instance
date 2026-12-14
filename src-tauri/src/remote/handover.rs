@@ -178,9 +178,11 @@ pub(crate) fn launch_saved<H: Host>(h: &H, ids: &[u64], within: Duration) -> Opt
         return Some(Vec::new());
     }
     let t0 = Instant::now();
-    // the server each still plays in over there (it closes there only after this launch)
+    // the server each still plays in over there (it closes there only after this launch);
+    // only query valid saved accounts we are actually going to launch
+    let valid_ids: Vec<u64> = accs.iter().map(|a| a.0).collect();
     let each = tokio::runtime::Handle::try_current()
-        .map(|rt| rt.block_on(spots(st, ids)))
+        .map(|rt| rt.block_on(spots(st, &valid_ids)))
         .unwrap_or_default()
         .iter()
         .filter_map(|s| {
@@ -388,8 +390,9 @@ pub(crate) async fn spots(st: &AppState, ids: &[u64]) -> Vec<Spot> {
             .collect()
     };
     let c = &st.roblox;
+    let deadline = tokio::time::Instant::now() + SPOT_WAIT;
     let one = |(uid, ck): (u64, crate::roblox::Secret)| async move {
-        let got = tokio::time::timeout(SPOT_WAIT, presence::get(c, &[uid], Some(&ck))).await;
+        let got = tokio::time::timeout_at(deadline, presence::get(c, &[uid], Some(&ck))).await;
         let p = got.ok()?.ok()?.into_iter().find(|p| p.user_id == uid)?;
         // 2: in a game
         let place_id = p.place_id.filter(|_| p.user_presence_type == 2)?;
@@ -402,12 +405,19 @@ pub(crate) async fn spots(st: &AppState, ids: &[u64]) -> Vec<Spot> {
             job_id,
         })
     };
-    futures_util::stream::iter(cookies)
+    let mut out = Vec::new();
+    let mut stream = futures_util::stream::iter(cookies)
         .map(one)
-        .buffer_unordered(8)
-        .filter_map(std::future::ready)
-        .collect()
-        .await
+        .buffer_unordered(8);
+    let _ = tokio::time::timeout_at(deadline, async {
+        while let Some(item) = stream.next().await {
+            if let Some(spot) = item {
+                out.push(spot);
+            }
+        }
+    })
+    .await;
+    out
 }
 
 /// (user id, username, tracker id, account id).
@@ -474,20 +484,37 @@ pub(crate) fn release(st: &AppState, ids: &[u64]) -> Option<Vec<u64>> {
         // client back here (the other computer runs it now).
         relaunch().quiet(user);
     }
-    // All at once: a close can take 3 s, and the asking computer waits `HANDOVER_WAIT` in all.
-    std::thread::scope(|s| {
-        for (_, user, tracker, _) in &accs {
-            s.spawn(move || {
-                if let Err(e) = st.platform.close_tracked(tracker) {
-                    log::warn!("remote: could not close {user}: {e}");
-                }
-            });
-        }
-    });
+    // Only close accounts currently running here (falling back to all if snapshot is unreadable),
+    // with bounded concurrency so we never spawn 256 simultaneous process-snapshot threads.
+    let to_close: Vec<&Saved> = match live(st, &accs) {
+        Some(running) => accs.iter().filter(|a| running.contains(&a.0)).collect(),
+        None => accs.iter().collect(),
+    };
+    for chunk in to_close.chunks(8) {
+        std::thread::scope(|s| {
+            for (_, user, tracker, _) in chunk {
+                s.spawn(move || {
+                    if let Err(e) = st.platform.close_tracked(tracker) {
+                        if crate::commands::guard(&st.vault).is_some() {
+                            log::warn!("remote: could not close {user}: {e}");
+                        } else {
+                            log::warn!("remote: could not close a client: {e}");
+                        }
+                    }
+                });
+            }
+        });
+    }
     // Unreadable process list: every one counts as a survivor, never as handed over.
     let still = live(st, &accs).unwrap_or_else(|| accs.iter().map(|a| a.0).collect());
-    for (_, user, _, _) in accs.iter().filter(|a| !still.contains(&a.0)) {
-        log::info!("remote: handed {user} over");
+    let unlocked = crate::commands::guard(&st.vault).is_some();
+    let handed: Vec<&Saved> = accs.iter().filter(|a| !still.contains(&a.0)).collect();
+    if unlocked {
+        for (_, user, _, _) in &handed {
+            log::info!("remote: handed {user} over");
+        }
+    } else if !handed.is_empty() {
+        log::info!("remote: handed {} account(s) over", handed.len());
     }
     // Survivors still run here: watched by auto-relaunch again, like a failed helper close.
     for (_, user, _, id) in accs.iter().filter(|a| still.contains(&a.0)) {
@@ -574,5 +601,7 @@ pub async fn remote_send(
         gen.check(lock_gen)?;
         super::viewer::hand_over(a, ip, name, ids).await
     };
-    st.remote.clone().send(&user_ids, &ip, ask, pull).await
+    let out = st.remote.clone().send(&user_ids, &ip, ask, pull).await;
+    gen.check(&st.lock_gen)?;
+    out
 }
