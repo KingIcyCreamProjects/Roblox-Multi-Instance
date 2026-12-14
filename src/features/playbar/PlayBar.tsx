@@ -6,6 +6,8 @@ import { motion, useReducedMotionConfig } from "motion/react";
 import { createPortal } from "react-dom";
 import { toast } from "@/components/Toasts";
 import {
+  Suspense,
+  lazy,
   useEffect,
   useId,
   useLayoutEffect,
@@ -16,11 +18,14 @@ import {
 } from "react";
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
-import { Avatar } from "@/features/accounts/AccountRow";
+import { Avatar } from "@/features/accounts/Avatar";
 import { useDestName } from "@/features/accounts/DestLabel";
 import { useAccounts } from "@/features/accounts/useAccounts";
-import { GridPopover } from "@/features/grid/GridPopover";
 import { call, type AccountView, type LaunchMode, type LaunchTarget } from "@/lib/ipc";
+
+const GridPopover = lazy(() =>
+  import("@/features/grid/GridPopover").then((m) => ({ default: m.GridPopover })),
+);
 import { t } from "@/lib/i18n";
 import { Chip } from "./DestChip";
 import { ServerPick } from "./ServerPick";
@@ -481,7 +486,11 @@ export function PlayBar() {
           )}
         </div>
       </div>
-      <GridPopover open={gridOpen} onOpenChange={setGridOpen} />
+      {gridOpen && (
+        <Suspense fallback={null}>
+          <GridPopover open={gridOpen} onOpenChange={setGridOpen} />
+        </Suspense>
+      )}
     </>
   );
 }

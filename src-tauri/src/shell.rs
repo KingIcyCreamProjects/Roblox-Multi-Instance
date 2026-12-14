@@ -26,36 +26,27 @@ const HINT_NONE: u8 = 0;
 const HINT_DUE: u8 = 1;
 const HINT_SHOWN: u8 = 2;
 static PENDING: Mutex<Option<tauri_plugin_updater::Update>> = Mutex::new(None);
-/// The check RMI runs as it opens holds the update screen at most this long.
-const START_CHECK: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// What the update screen shows (`update_phase`), like a game launcher: the check as RMI
-/// opens, then any install. `Done`: the app itself. Starts as `Checking` so a page that asks
-/// before `init` gets the screen, not a flash of the app.
+/// What the update screen shows (`update_phase`): `Installing` while a user-initiated update
+/// installs; `Done` everywhere else (startup checks run quietly in the background and surface
+/// the in-app Restart banner instead of blocking cold boot).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "phase", rename_all = "camelCase")]
 pub enum Phase {
+    #[allow(dead_code)]
     Checking,
-    Installing { version: String },
+    Installing {
+        version: String,
+    },
     Done,
 }
-static PHASE: Mutex<Phase> = Mutex::new(Phase::Checking);
+static PHASE: Mutex<Phase> = Mutex::new(Phase::Done);
 /// Download progress for the update screen: `[bytes so far, total or null]`.
 pub const UPDATE_PROGRESS: &str = "update://progress";
 
 fn set_phase(app: &AppHandle, p: Phase) {
     *PHASE.lock().unwrap_or_else(|e| e.into_inner()) = p;
     crate::commands::state_changed(app, &["updatePhase"]);
-}
-
-/// Only clear `Checking` -> `Done` at startup so a manual `Installing` is never clobbered.
-fn finish_start_phase(app: &AppHandle) {
-    let mut g = PHASE.lock().unwrap_or_else(|e| e.into_inner());
-    if *g == Phase::Checking {
-        *g = Phase::Done;
-        drop(g);
-        crate::commands::state_changed(app, &["updatePhase"]);
-    }
 }
 
 #[tauri::command]
@@ -609,13 +600,10 @@ pub fn on_close(w: &Window, api: &tauri::CloseRequestApi) {
     }
 }
 
-/// Setup: tray, autostart, menu refresh listeners, start minimized, quiet update checks.
+/// Setup: tray, autostart, menu refresh listeners, start minimized, quiet background update checks.
 pub fn init(app: &AppHandle) {
     let isolated = crate::paths::override_dir().is_some(); // E2E: no login item, no updater
     let is_portable = app.state::<AppState>().portable;
-    if isolated || is_portable || !flag(app, "/updates/auto") {
-        set_phase(app, Phase::Done); // no check this start: the update screen steps aside
-    }
     for ev in ["accounts://changed", "recents://changed", "vault://locked"] {
         let h = app.clone();
         app.listen_any(ev, move |_| schedule_refresh(&h));
@@ -637,9 +625,11 @@ pub fn init(app: &AppHandle) {
     let login = autostart && (!updated || still_starting);
     let minimized = (!updated || still_starting) && autostart && flag(app, "/startup/minimized");
     if !minimized {
-        // Show the main window first so tray/autostart setup never delays first paint.
+        // Show the window now and defer tray icon PNG decode/registration past `.setup()` so
+        // the message loop and WebView2 first paint start immediately.
         show_main(app);
-        sync_tray(app);
+        let h_tray = app.clone();
+        let _ = app.run_on_main_thread(move || sync_tray(&h_tray));
     } else {
         sync_tray(app);
         if app.tray_by_id(TRAY).is_none() {
@@ -649,8 +639,8 @@ pub fn init(app: &AppHandle) {
             }
         }
     }
+    START_CHECKED.store(true, Ordering::SeqCst);
     if isolated {
-        START_CHECKED.store(true, Ordering::SeqCst);
         return;
     }
     let h_as = app.clone();
@@ -659,40 +649,16 @@ pub fn init(app: &AppHandle) {
         login_launch(app);
     }
     if is_portable {
-        START_CHECKED.store(true, Ordering::SeqCst);
         return;
     }
+    // Check in the background right away (and every 6 h): any found update surfaces the
+    // in-app "Restart to update" banner without blocking cold boot on GitHub.
     let h = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut at_start = true;
         loop {
             if flag(&h, "/updates/auto") {
-                if !at_start {
-                    quiet_check(&h).await;
-                } else if tokio::time::timeout(START_CHECK, quiet_check(&h))
-                    .await
-                    .is_err()
-                {
-                    // the update screen waits on it: a stalled connection must not hold RMI shut
-                    log::info!("update check at start took too long: skipped");
-                }
-                // Only when RMI opens, like a game launcher: a session in use is never
-                // restarted under the user. A later find waits for the next open (or Settings).
-                let found = PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-                // `!updated`: an install that left the version where it was must not loop.
-                if at_start && found && !updated && flag(&h, "/updates/install") {
-                    log::info!("update found at start: installing");
-                    // returns only when it failed: carry on with this version
-                    if let Err(e) = install(&h, true).await {
-                        log::info!("update not installed at start: {e}");
-                    }
-                }
+                quiet_check(&h).await;
             }
-            if at_start {
-                finish_start_phase(&h); // up to date, offline, or the install failed
-            }
-            at_start = false;
-            START_CHECKED.store(true, Ordering::SeqCst);
             tokio::time::sleep(UPDATE_EVERY).await;
         }
     });

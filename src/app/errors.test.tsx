@@ -16,7 +16,7 @@ afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
 });
 
-test("error boundary shows message and reload", () => {
+test("error boundary shows message and reload", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const Boom = () => {
     throw new Error("kaboom");
@@ -26,7 +26,7 @@ test("error boundary shows message and reload", () => {
       <Boom />
     </ErrorBoundary>,
   );
-  expect(screen.getByText(t("error.title"))).toBeInTheDocument();
+  expect(await screen.findByText(t("error.title"))).toBeInTheDocument();
   expect(screen.getByText("kaboom")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: t("error.reload") })).toBeInTheDocument();
 });

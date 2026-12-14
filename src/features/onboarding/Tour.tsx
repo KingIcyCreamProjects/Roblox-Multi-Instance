@@ -24,6 +24,8 @@ import { SCRIM } from "@/components/ui/Sheet";
 import { call, errMessage, type Capabilities, type Settings } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
 import { Toggle } from "@/features/settings/controls";
+import { allSteps, tourSteps, type Step } from "./steps";
+export { tourSteps };
 
 type Row = {
   label: MsgKey;
@@ -319,8 +321,6 @@ function Perf({ s, set }: { s: Settings; set: (patch: unknown) => void }) {
 const white =
   "!bg-text-1 !text-bg hover:!bg-text-1/90 disabled:!bg-surface-3 disabled:!text-text-1";
 
-type Step = "welcome" | "add" | "pick" | "perf" | "tabs" | "friend" | "remote" | "def" | "mac";
-
 const HEADS: Record<Step, [MsgKey, MsgKey]> = {
   welcome: ["tour.welcome.title", "tour.welcome.sub"],
   add: ["tour.add.title", "tour.add.sub"],
@@ -332,32 +332,6 @@ const HEADS: Record<Step, [MsgKey, MsgKey]> = {
   def: ["tour.def.title", "tour.def.sub"],
   mac: ["tour.mac.title", "tour.mac.sub"],
 };
-
-/** The v0.2.1 tour: someone who finished it (tourDone, no tourSeen yet) has seen these. */
-const LEGACY_SEEN: Step[] = ["welcome", "add", "pick", "def"];
-
-function allSteps(caps: Capabilities): Step[] {
-  return [
-    "welcome",
-    "add",
-    "pick",
-    // nothing writes FPS or graphics settings without client helpers (Linux)
-    ...(caps.clientHelpers ? (["perf"] as const) : []),
-    "tabs",
-    // the friend remote needs process tracking
-    ...(caps.watcher ? (["friend"] as const) : []),
-    "remote",
-    ...(caps.os === "windows" ? (["def"] as const) : []),
-    ...(caps.os === "macos" ? (["mac"] as const) : []),
-  ];
-}
-
-/** Steps this user hasn't seen: everything on first run, only new steps after an update. */
-export function tourSteps(s: Settings, caps: Capabilities): Step[] {
-  const o = s.onboarding;
-  const seen: string[] = o.tourSeen?.length ? o.tourSeen : o.tourDone ? LEGACY_SEEN : [];
-  return allSteps(caps).filter((x) => !seen.includes(x));
-}
 
 /** First-run tour (Radix Dialog: focus trap, Esc), and later just the steps an update added.
  * Every way out marks them all seen. */

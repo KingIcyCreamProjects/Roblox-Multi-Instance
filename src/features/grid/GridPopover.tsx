@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { SCRIM, useModalFocus } from "@/components/ui/Sheet";
 import { useSetSettings, useSettings } from "@/app/useSettings";
-import { Avatar } from "@/features/accounts/AccountRow";
+import { Avatar } from "@/features/accounts/Avatar";
 import { label } from "@/features/accounts/model";
 import { useAccounts } from "@/features/accounts/useAccounts";
 import {

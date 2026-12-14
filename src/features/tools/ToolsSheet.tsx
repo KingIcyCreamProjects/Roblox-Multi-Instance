@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
 import { Sheet } from "@/components/ui/Sheet";
-import { Avatar } from "@/features/accounts/AccountRow";
+import { Avatar } from "@/features/accounts/Avatar";
 import { label } from "@/features/accounts/model";
 import { useAccounts } from "@/features/accounts/useAccounts";
 import { call, type AccountView } from "@/lib/ipc";

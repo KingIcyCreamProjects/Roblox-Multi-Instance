@@ -6,7 +6,7 @@ import { inTauri } from "@/lib/ipc";
 import { logError } from "@/lib/report";
 import { t } from "@/lib/i18n";
 import { useLock } from "@/features/vault/useVault";
-import { openUpdateLog } from "@/features/updates/UpdateLog";
+import { openUpdateLog } from "@/features/updates/store";
 import { useUi } from "./store";
 import { useSettings, useSetSettings } from "./useSettings";
 

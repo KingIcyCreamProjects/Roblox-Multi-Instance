@@ -31,7 +31,9 @@ import {
   type LaunchTarget,
 } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
-import { Avatar, presenceDot, presenceKey } from "./AccountRow";
+import { Avatar, presenceDot, presenceKey } from "./Avatar";
+import { useBloom } from "./bloom";
+export { useBloom };
 import { TAGS, content as menuContent, item as menuItem } from "./AccountMenu";
 import { DestLabel, useDestName } from "./DestLabel";
 import { ago, destText, label } from "./model";
@@ -307,39 +309,6 @@ function GroupPanel({ name, list }: { name: string; list: AccountsList }) {
       />
     </div>
   );
-}
-
-/** Average colour of an image for the bloom; null when unreadable (tainted canvas, no image). */
-export function useBloom(src: string | null) {
-  const [c, setC] = useState<string | null>(null);
-  useEffect(() => {
-    setC(null);
-    if (!src) return;
-    let dead = false;
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      if (dead) return;
-      try {
-        const cv = document.createElement("canvas");
-        cv.width = cv.height = 16;
-        const g = cv.getContext("2d")!;
-        g.drawImage(img, 0, 0, 16, 16);
-        const d = g.getImageData(0, 0, 16, 16).data;
-        let [r, gr, b, n] = [0, 0, 0, 0];
-        for (let i = 0; i < d.length; i += 4)
-          if (d[i + 3] > 40) [r, gr, b, n] = [r + d[i], gr + d[i + 1], b + d[i + 2], n + 1];
-        setC(n ? `rgb(${(r / n) | 0} ${(gr / n) | 0} ${(b / n) | 0})` : null);
-      } catch {
-        setC(null);
-      }
-    };
-    img.src = src;
-    return () => {
-      dead = true;
-    };
-  }, [src]);
-  return c;
 }
 
 function Hero({ a }: { a: AccountView }) {

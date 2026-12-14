@@ -40,6 +40,20 @@ export function Unlock({
     try {
       await call("vault_unlock", { password, remember: rem });
       setPw("");
+      // Flip cached vault status immediately and warm Shell/Home queries in parallel so Shell
+      // renders without waiting on a second vault_status -> accounts/recents/favorites waterfall.
+      qc.setQueryData<VaultStatus>(["vault"], (old) => (old ? { ...old, unlocked: true } : old));
+      void qc.prefetchQuery({ queryKey: ["accounts"], queryFn: () => call("accounts_list") });
+      void qc.prefetchQuery({
+        queryKey: ["recents"],
+        queryFn: () => call("recents_list"),
+        meta: { silent: true },
+      });
+      void qc.prefetchQuery({
+        queryKey: ["favorites"],
+        queryFn: () => call("favorites_list"),
+        meta: { silent: true },
+      });
       await qc.invalidateQueries({ queryKey: ["vault"] });
     } catch (e) {
       // VAULT_WAS_LOCKED: a Lock (tray) cancelled this unlock. Lock wins; not an error.

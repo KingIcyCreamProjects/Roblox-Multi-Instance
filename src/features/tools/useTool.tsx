@@ -3,7 +3,7 @@ import { CircleAlert, CircleCheck } from "lucide-react";
 import clsx from "clsx";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/Button";
-import { Avatar } from "@/features/accounts/AccountRow";
+import { Avatar } from "@/features/accounts/Avatar";
 import { label } from "@/features/accounts/model";
 import { errText, useAccountActions } from "@/features/accounts/useAccounts";
 import {

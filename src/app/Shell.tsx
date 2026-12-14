@@ -10,8 +10,8 @@ import { Home } from "@/features/home/Home";
 import { ReauthSheet } from "@/features/accounts/Reauth";
 import { PlayBar, RunningBar } from "@/features/playbar/PlayBar";
 import { useLaunch } from "@/features/playbar/usePlay";
-import { Tour, tourSteps } from "@/features/onboarding/Tour";
-import { UpdateLog, useUpdateLog, useWhatsNew } from "@/features/updates/UpdateLog";
+import { tourSteps } from "@/features/onboarding/steps";
+import { useUpdateLog, useWhatsNew } from "@/features/updates/store";
 import { UpdateBanner } from "@/features/updates/UpdateGate";
 import { Palette } from "./Palette";
 import { Tabs, tabOrder } from "./Tabs";
@@ -19,7 +19,11 @@ import { TitleBar } from "./TitleBar";
 import { useSettings, useSetSettings } from "./useSettings";
 import { keyLetter, useUi, type Route } from "./store";
 
-// Non-default routes and sheets are code-split so cold boot parses only Home + chrome.
+// Non-default routes, modals, and one-time onboarding are code-split so cold boot parses only Home + chrome.
+const Tour = lazy(() => import("@/features/onboarding/Tour").then((m) => ({ default: m.Tour })));
+const UpdateLog = lazy(() =>
+  import("@/features/updates/UpdateLog").then((m) => ({ default: m.UpdateLog })),
+);
 const AccountsScreen = lazy(() =>
   import("@/features/accounts/AccountsScreen").then((m) => ({ default: m.AccountsScreen })),
 );
@@ -301,7 +305,11 @@ export function Shell() {
         <Palette />
         <ReauthSheet />
         <LazySheets />
-        {s && caps && tourSteps(s, caps).length > 0 && <Tour caps={caps} />}
+        {s && caps && tourSteps(s, caps).length > 0 && (
+          <Suspense fallback={null}>
+            <Tour caps={caps} />
+          </Suspense>
+        )}
       </div>
     </div>
   );

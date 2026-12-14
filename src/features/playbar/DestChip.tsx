@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Clock, Lock, TriangleAlert, User } from "lucide-react";
 import { useEffect, useState } from "react";
-import { presenceKey } from "@/features/accounts/AccountRow";
+import { presenceKey } from "@/features/accounts/Avatar";
 import { call, errMessage, type Preview } from "@/lib/ipc";
 import { fmtInt, t, type MsgKey } from "@/lib/i18n";
 

@@ -1,18 +1,21 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/Button";
 import { emptySel } from "@/features/accounts/model";
 import { useAccountEvents } from "@/features/accounts/useAccounts";
 import { useSecretToast } from "@/features/automation/useSecretToast";
 import { useDraft } from "@/features/settings/draft";
-import { useUpdateLog } from "@/features/updates/UpdateLog";
+import { useUpdateLog } from "@/features/updates/store";
 import { UpdateGate, useUpdatePhase } from "@/features/updates/UpdateGate";
 import { useLaunchEvents } from "@/features/playbar/usePlay";
-import { FirstRun } from "@/features/vault/FirstRun";
 import { Unlock } from "@/features/vault/Unlock";
 import { useLock, useVaultStatus } from "@/features/vault/useVault";
+
+const FirstRun = lazy(() =>
+  import("@/features/vault/FirstRun").then((m) => ({ default: m.FirstRun })),
+);
 import { heldToast, useToasts } from "@/components/Toasts";
 import {
   ACTIVITY_EVENT,
@@ -56,7 +59,7 @@ export function App() {
   const qc = useQueryClient();
   const lock = useLock();
   const { data: v, isError, refetch } = useVaultStatus();
-  const { data: phase, isError: phaseErr } = useUpdatePhase();
+  const { data: phase } = useUpdatePhase();
   useApplyAppearance();
   // App-wide backend listeners live here, not in the Shell, so they survive a lock.
   useLaunchEvents();
@@ -179,14 +182,12 @@ export function App() {
 
   let body: ReactNode;
   if (phase && phase.phase !== "done") {
-    // like a game launcher: checked (and updated) before anything else
+    // Update installing (or checking): full-window progress screen until RMI restarts or finishes.
     body = (
       <GateFrame>
         <UpdateGate phase={phase} />
       </GateFrame>
     );
-  } else if (!phase && !phaseErr) {
-    body = <div className="app-win" />;
   } else if (!v) {
     // Loading: blank surface, no spinner flash. Error: say so, offer Retry.
     body = isError ? (
@@ -206,7 +207,9 @@ export function App() {
   } else if (!v.exists) {
     body = (
       <GateFrame>
-        <FirstRun />
+        <Suspense fallback={<div className="app-win" />}>
+          <FirstRun />
+        </Suspense>
       </GateFrame>
     );
   } else if (!v.unlocked) {

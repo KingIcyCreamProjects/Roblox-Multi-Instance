@@ -24,7 +24,7 @@ import { HomeLabSection } from "./HomeLabSection";
 import { RemoteExtras } from "./RemoteSection";
 import { VaultExtras } from "./VaultSection";
 import { WatcherPanel } from "./WatcherPanel";
-import { openUpdateLog } from "@/features/updates/UpdateLog";
+import { openUpdateLog } from "@/features/updates/store";
 
 /** Client settings a third-party bootstrapper owns (spec §6.5). */
 const CLIENT_PATHS = ["client.customSettingsPath"];

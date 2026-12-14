@@ -10,6 +10,9 @@ const orig = ipc.call;
 /** each `reauth` call waits here until the test settles it */
 let answers: { ok: () => void; fail: (e: unknown) => void }[] = [];
 
+beforeAll(async () => {
+  await import("./ReauthDialog");
+});
 beforeEach(() => {
   answers = [];
   vi.spyOn(ipc, "call").mockImplementation((cmd, args) => {
