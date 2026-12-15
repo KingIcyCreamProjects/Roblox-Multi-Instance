@@ -52,6 +52,37 @@ function Detail({ u }: { u: Update }) {
         <h3 className="text-16 font-semibold text-text-1">{u.title}</h3>
         <p className="mt-1 text-14 text-text-2">{u.summary}</p>
       </header>
+      {u.metrics?.length ? (
+        <section>
+          <h4 className="mb-1.5 text-13 font-semibold text-text-1">{t("updates.speed")}</h4>
+          <div className="overflow-hidden rounded-control bg-surface-2 shadow-[inset_0_0_0_1px_var(--hairline)]">
+            <table className="w-full border-collapse text-left text-12 tnum">
+              <thead>
+                <tr className="border-b border-hairline text-text-3">
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    {t("updates.metric")}
+                  </th>
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    {t("updates.before")}
+                  </th>
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    {t("updates.after")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {u.metrics.map((m) => (
+                  <tr key={m.label} className="border-t border-hairline first:border-t-0">
+                    <td className="px-3 py-1.5 text-text-1">{m.label}</td>
+                    <td className="px-3 py-1.5 text-text-3">{m.before}</td>
+                    <td className="px-3 py-1.5 font-medium text-accent-text">{m.after}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
       {SECTIONS.map(([k, label]) =>
         u[k]?.length ? (
           <section key={k}>

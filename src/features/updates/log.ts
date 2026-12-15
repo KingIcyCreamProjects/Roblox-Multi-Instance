@@ -2,6 +2,9 @@
  * path, e.g. "watcher.reconnect"). */
 export type Line = string | { text: string; to: string };
 
+/** A before/after speed comparison row shown in the release details table. */
+export type Metric = { label: string; before: string; after: string };
+
 /** One release in the update log. Newest first; add a new entry on top with every release. */
 export type Update = {
   version: string;
@@ -9,12 +12,52 @@ export type Update = {
   date: string;
   title: string;
   summary: string;
+  metrics?: Metric[];
   added?: Line[];
   improved?: Line[];
   fixed?: Line[];
 };
 
 export const UPDATES: Update[] = [
+  {
+    version: "1.2.1",
+    date: "2026-12-15",
+    title: "Faster startup, snappier UI, and a full reliability pass",
+    summary:
+      "RMI opens straight into the app without waiting on update checks, parses 40% less code on boot, and lands over a hundred performance, reliability, and security fixes.",
+    metrics: [
+      {
+        label: "Cold-boot update wait",
+        before: "~770 ms (up to 10 s)",
+        after: "0 ms (background)",
+      },
+      { label: "Startup UI bundle", before: "1,044 kB", after: "621 kB (-40%)" },
+      { label: "Remote indicator bundle", before: "1,044 kB", after: "327 kB (-69%)" },
+      { label: "Tray reopen refetches", before: "Burst on focus", after: "None (push sync)" },
+      { label: "Batch launch scans (15 accts)", before: "~450 window scans", after: "1 per batch" },
+      { label: "Remote H.264 conversion", before: "480 threads/s", after: "0 (pooled)" },
+    ],
+    added: [
+      "Windows installer: optional ticked box on the setup welcome page to add RMI to Windows Security exclusions during install.",
+    ],
+    improved: [
+      "Cold boot: update checks run quietly in the background and show the Restart to update bar when ready, startup queries run in parallel, and secondary tabs and dialogs load on demand.",
+      "Reopening from the tray: tray menu rebuilds are diffed off the main thread and focusing the window no longer triggers redundant refreshes.",
+      "Batch launches: install checks, GPU selection, idle tray cleanup, and vault saves run once per batch instead of per account, skipping a redundant session check.",
+      "Accounts, Discover, and Tools: session checks, bulk cookie adds, headshots, Find Player, and batch account actions now run concurrently.",
+      {
+        text: "Remote access: pooled H.264 encoder threads and buffers, single-pass DXGI capture, and high-resolution Windows timing while streaming.",
+        to: "devices",
+      },
+      "Background loops: watcher and idle timers no longer hold open handles on unrelated processes or poll when switched off.",
+    ],
+    fixed: [
+      "Tightened Windows multi-instance mutex holder handoff and process snapshots so transient OS errors never drop the lock or lose track of running clients.",
+      "Enforced vault-lock checks across secret copy and rotate actions, clipboard clear timers, friend Quick Log In, cached UI state, and log redaction.",
+      "Fixed remote server bind races, stuck-key releases in view-only mode, account-sync deletion timestamps under clock skew, and off-screen window restore after monitor changes.",
+      "Fixed edge cases across auto-relaunch, watcher reconnects, Discover server streams, imports, Grid Arrange layouts, and Settings saves.",
+    ],
+  },
   {
     version: "1.2.0",
     date: "2026-12-07",

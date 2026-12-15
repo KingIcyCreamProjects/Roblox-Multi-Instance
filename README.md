@@ -16,7 +16,7 @@ All downloads are on [GitHub Releases][latest], under Assets.
 
 ### Windows
 
-Grab the `x64-setup.exe` installer (for example `Roblox.Multi.Instance_1.2.0_x64-setup.exe`) from the [latest release][latest] and run it. It installs for your user only. Its first page has "Add RMI to Windows Security exclusions" ticked: leave it ticked and it asks for admin once, so Windows Security stops deleting RMI ([here's why](#windows-security-says-its-a-virus)). Auto-updates never ask. An `.msi` is there too; it has no such box and may install somewhere else, so with it use the in-app "Add RMI to Windows Security" button instead of the folder below (the button finds RMI's real folder).
+Grab the `x64-setup.exe` installer (for example `Roblox.Multi.Instance_1.2.1_x64-setup.exe`) from the [latest release][latest] and run it. It installs for your user only. Its first page has "Add RMI to Windows Security exclusions" ticked: leave it ticked and it asks for admin once, so Windows Security stops deleting RMI ([here's why](#windows-security-says-its-a-virus)). Auto-updates never ask. An `.msi` is there too; it has no such box and may install somewhere else, so with it use the in-app "Add RMI to Windows Security" button instead of the folder below (the button finds RMI's real folder).
 
 Or paste this into PowerShell. It first adds RMI's folder to Windows Security's exclusions (one admin prompt, [here's why](#windows-security-says-its-a-virus)), then downloads the newest installer from the latest release and starts it. Click No on the admin prompt to skip the exclusion; the install still runs.
 
@@ -85,7 +85,7 @@ The Devices tab lists your other computers on your own Tailscale network. Pair o
 
 ## Updates
 
-RMI checks GitHub for new versions. One it finds when it opens is installed right away, and RMI restarts by itself; one found while RMI is running waits for the next time you open it (or install it from Settings). To be asked first, clear "Install updates automatically" in Settings. Updates are signed, and RMI refuses one that doesn't verify against the public key built into the app. To turn the check off, clear "Check for updates automatically" in Settings. Your vault and settings stay across updates. Updates work on Windows, macOS and Linux. On Linux the AppImage replaces itself, and a `.deb` or `.rpm` install asks for your admin password to update.
+RMI checks GitHub for new versions quietly in the background so startup stays instant. When a new version is found, a bar at the top offers "Restart to update" (or install it from Settings). Updates are signed, and RMI refuses one that doesn't verify against the public key built into the app. To turn the check off, clear "Check for updates automatically" in Settings. Your vault and settings stay across updates. Updates work on Windows, macOS and Linux. On Linux the AppImage replaces itself, and a `.deb` or `.rpm` install asks for your admin password to update.
 
 ## Using it
 
@@ -166,8 +166,8 @@ Checks: `pnpm lint`, `pnpm typecheck`, `pnpm test`, and in `src-tauri/` `cargo f
 Pushing a `v` tag runs `.github/workflows/release.yml`, which builds the bundles, makes a draft release and uploads `latest.json` for the updater. Review the draft, then publish it. You can also start it from the Actions tab.
 
 ```bash
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.2.1
+git push origin v1.2.1
 ```
 
 The tag has to match `version` in `src-tauri/tauri.conf.json` (`0.2.1-rc.1` for `v0.2.1-rc.1`), and `src-tauri/Cargo.toml` and `package.json` must carry the same version, or the run stops.

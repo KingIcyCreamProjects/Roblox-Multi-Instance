@@ -131,3 +131,11 @@ test("useWhatsNew waits while remote session is open; UpdateLog is mutually excl
   act(() => useUpdateLog.setState({ open: true }));
   expect(useUi.getState().add.open).toBe(false);
 });
+
+test("release with speed metrics renders before/now comparison table", () => {
+  useUpdateLog.setState({ open: true, pick: "1.2.1" });
+  render(<UpdateLog />);
+  expect(screen.getByText("Cold-boot update wait")).toBeInTheDocument();
+  expect(screen.getByText("0 ms (background)")).toBeInTheDocument();
+  expect(screen.getByText("621 kB (-40%)")).toBeInTheDocument();
+});
