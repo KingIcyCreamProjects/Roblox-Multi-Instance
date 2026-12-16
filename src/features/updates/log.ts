@@ -20,6 +20,24 @@ export type Update = {
 
 export const UPDATES: Update[] = [
   {
+    version: "1.2.2",
+    date: "2026-12-16",
+    title: "Quieter in the background, faster launches and lists",
+    summary:
+      "RMI does far less while it sits idle, and launching, importing and browsing servers wait on fewer steps.",
+    improved: [
+      "Idle: presence checks, anti-AFK, auto-relaunch, auto-lock and the client watcher mostly sleep until there is something to do, and skip the heavy process scans when no Roblox is open.",
+      "Launches: the sign-in ticket is fetched while RMI picks the server, with a fresh one if that search takes long, and each account needs fewer Windows checks.",
+      "Accounts: a status change only redraws the accounts that changed.",
+      "Discover: tabs load on first visit instead of all at once, and long server lists only re-sort when they need to.",
+      "Importing from another account manager reads the old files at the same time and saves in fewer steps.",
+      {
+        text: "Devices: paired computers ask Tailscale less often, and the device list redraws less.",
+        to: "devices",
+      },
+    ],
+  },
+  {
     version: "1.2.1",
     date: "2026-12-15",
     title: "Faster startup, snappier UI, and a full reliability pass",
