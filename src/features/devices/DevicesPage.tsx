@@ -1,3 +1,4 @@
+import "@/lib/i18n/devices";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Laptop, Monitor, RotateCw, Server, Smartphone } from "lucide-react";

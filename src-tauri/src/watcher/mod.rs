@@ -7,9 +7,9 @@ pub mod rules;
 mod win;
 
 pub use win::kill_client;
-#[cfg(windows)]
-pub use win::spawn_retitle;
 pub(crate) use win::start_ms;
+#[cfg(windows)]
+pub use win::{spawn_retitle, wake_retitle};
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -281,6 +281,8 @@ pub fn reconcile(app: &tauri::AppHandle) {
     } else {
         st.watcher.stop();
     }
+    #[cfg(windows)]
+    win::wake_retitle();
     crate::commands::state_changed(app, &["watcherStatus"]);
 }
 

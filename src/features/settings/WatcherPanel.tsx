@@ -1,3 +1,4 @@
+import "@/lib/i18n/settings";
 import { useQuery } from "@tanstack/react-query";
 import { useSettings } from "@/app/useSettings";
 import { call } from "@/lib/ipc";
@@ -9,12 +10,16 @@ const time = (secs: number | null) =>
 
 /** Live clients and rule state from `watcher_status`, refreshed every scan interval. */
 export function WatcherPanel() {
-  const { data: s } = useSettings();
-  const scan = Number((s?.watcher as { scanSec?: number } | undefined)?.scanSec ?? 6);
+  const { data: cfg } = useSettings(
+    (s) =>
+      `${s.watcher.enabled ? 1 : 0}|${Number((s.watcher as { scanSec?: number }).scanSec ?? 6)}`,
+  );
+  const [en, scanStr] = (cfg ?? "0|6").split("|");
+  const scan = Number(scanStr ?? 6);
   const { data } = useQuery({
     queryKey: ["watcherStatus"],
     queryFn: () => call("watcher_status"),
-    refetchInterval: s?.watcher.enabled ? Math.max(2, scan) * 1000 : false,
+    refetchInterval: en === "1" ? Math.max(2, scan) * 1000 : false,
   });
   return (
     <div className="pb-3.5">

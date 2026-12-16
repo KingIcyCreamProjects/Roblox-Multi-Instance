@@ -1,3 +1,4 @@
+import "@/lib/i18n/accounts";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Clock, Lock, TriangleAlert, User } from "lucide-react";

@@ -1,3 +1,4 @@
+import "@/lib/i18n/tools";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { CircleAlert, CircleCheck } from "lucide-react";
 import clsx from "clsx";

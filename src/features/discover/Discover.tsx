@@ -1,3 +1,4 @@
+import "@/lib/i18n/discover";
 import * as Tabs from "@radix-ui/react-tabs";
 import { Hourglass } from "lucide-react";
 import { t, type MsgKey } from "@/lib/i18n";

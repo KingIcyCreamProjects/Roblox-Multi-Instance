@@ -1,3 +1,4 @@
+import "@/lib/i18n/settings";
 // Settings catalog (spec §12). `path` is the dotted key in settings.json; label and
 // description live in the i18n catalog as `set.<path>` and `set.<path>.d`.
 import type { Capabilities } from "@/lib/ipc";
@@ -270,9 +271,4 @@ export const GROUPS: {
 export const get = (o: unknown, path: string): unknown =>
   path.split(".").reduce<unknown>((a, k) => (a as Record<string, unknown> | undefined)?.[k], o);
 
-/** {a:{b:1}} from ("a.b", 1) */
-export const nest = (path: string, v: unknown): Record<string, unknown> =>
-  path
-    .split(".")
-    .reverse()
-    .reduce<unknown>((acc, k) => ({ [k]: acc }), v) as Record<string, unknown>;
+export { nest } from "./draft";

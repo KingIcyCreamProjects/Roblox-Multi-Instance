@@ -1,3 +1,4 @@
+import "@/lib/i18n/discover";
 import * as ToggleGroup from "@radix-ui/react-toggle-group";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import {

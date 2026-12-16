@@ -1,3 +1,4 @@
+import "@/lib/i18n/settings";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Copy, Eye, EyeOff } from "lucide-react";

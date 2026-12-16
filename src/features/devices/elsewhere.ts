@@ -1,3 +1,4 @@
+import "@/lib/i18n/accounts";
 import { useQuery } from "@tanstack/react-query";
 import { create } from "zustand";
 import { toast } from "@/components/Toasts";
@@ -7,6 +8,7 @@ import { launchBlocked, launchBusy } from "@/features/playbar/usePlay";
 import {
   call,
   errMessage,
+  inTauri,
   type AccountView,
   type Bar,
   type Elsewhere,
@@ -25,13 +27,18 @@ const fresh = () =>
     .fetchQuery({ queryKey: KEY, queryFn: fetchList, staleTime: 0, meta: { silent: true } })
     .then(toMap, (e) => void toast(errMessage(e)));
 
-/** userId -> where it runs, refetched every 5 s (query key ["elsewhere"]). Empty while locked. */
+/** Fallback TTL poll while paired entries are shown; empty lists stay idle and wake on `state://changed`. */
+export const ELSEWHERE_POLL_MS = 15_000;
+export const pollInterval = (count: number | undefined): number | false =>
+  count ? ELSEWHERE_POLL_MS : false;
+
+/** userId -> where it runs; Rust pushes changes via `state://changed` (query key ["elsewhere"]). Empty while locked. */
 export function useElsewhere(): Map<number, Elsewhere> {
   const { data } = useQuery({
     queryKey: KEY,
     queryFn: fetchList,
     select: toMap,
-    refetchInterval: 5000,
+    refetchInterval: (q) => (inTauri ? pollInterval(q.state.data?.length) : 5000),
     meta: { silent: true },
   });
   return data ?? NONE;
@@ -121,12 +128,12 @@ export async function runHere(accounts: AccountView[]): Promise<void> {
 
 const NO_TARGETS: RemoteTarget[] = [];
 
-/** Paired computers that can take accounts, refetched every 5 s (query key ["targets"]). */
+/** Paired computers that can take accounts; Rust pushes changes via `state://changed` (query key ["targets"]). */
 export function useTargets(): RemoteTarget[] {
   const { data } = useQuery({
     queryKey: ["targets"],
     queryFn: () => call("remote_targets"),
-    refetchInterval: 5000,
+    refetchInterval: (q) => (inTauri ? pollInterval(q.state.data?.length) : 5000),
     meta: { silent: true },
   });
   return data ?? NO_TARGETS;

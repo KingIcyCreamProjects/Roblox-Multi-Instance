@@ -1,3 +1,4 @@
+import "@/lib/i18n/discover";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as ToggleGroup from "@radix-ui/react-toggle-group";
 import { useQueryClient } from "@tanstack/react-query";

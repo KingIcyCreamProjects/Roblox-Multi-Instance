@@ -268,41 +268,60 @@ fn clients_running(st: &crate::AppState) -> bool {
             .is_none_or(|c| !c.is_empty())
 }
 
-/// Every 5 s: lock on idle > `vault.autoLockMin` (0 = never), or, with `vault.lockOnSleep`,
+static AUTOLOCK_WAKE: std::sync::LazyLock<tokio::sync::Notify> =
+    std::sync::LazyLock::new(tokio::sync::Notify::new);
+
+/// Wake the auto-lock task (vault unlock/create/restore or `/vault/*` settings change).
+pub fn wake_autolock() {
+    AUTOLOCK_WAKE.notify_one();
+}
+
+/// How long auto-lock waits before its next check. `None` = park until `wake_autolock()`.
+fn autolock_wait(
+    unlocked: bool,
+    mins: i64,
+    on_sleep: bool,
+    now: i64,
+    activity: i64,
+    away: bool,
+) -> Option<std::time::Duration> {
+    if !unlocked || (mins <= 0 && !on_sleep) {
+        return None;
+    }
+    if on_sleep {
+        return Some(std::time::Duration::from_secs(5));
+    }
+    let deadline = activity + mins.saturating_mul(60) + 1;
+    let probe_after = (mins.saturating_mul(60)).min(60);
+    let next = if away && now - activity < probe_after {
+        (activity + probe_after).min(deadline)
+    } else {
+        deadline
+    };
+    let wait_s = (next - now).clamp(1, 30) as u64;
+    Some(std::time::Duration::from_secs(wait_s))
+}
+
+/// Lock on idle > `vault.autoLockMin` (0 = never), or, with `vault.lockOnSleep`,
 /// on a > 30 s gap between ticks (system slept) or a locked workstation.
+/// Parks with zero wakeups while locked or while both auto-lock and sleep-lock are off.
 pub fn spawn_autolock(app: tauri::AppHandle) {
     use tauri::Manager;
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         let mut last = (mono_now(), now_unix());
+        let mut parked = true;
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            let tick = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let (now, wall) = (mono_now(), now_unix());
-                // Windows: the monotonic clock counts sleep and ignores clock changes. Elsewhere
-                // it stops during suspend, so only the wall clock can see a sleep.
-                // ponytail: mac/linux still read a forward clock jump as sleep; use a boot-time
-                // clock there when those platforms ship.
-                let slept = if cfg!(windows) {
-                    now - last.0 > 30
-                } else {
-                    wall - last.1 > 30
-                };
-                // Sleep time the monotonic clock missed (mac/linux): counts as idle time too.
-                let missed = if cfg!(windows) || !slept {
-                    0
-                } else {
-                    ((wall - last.1) - (now - last.0)).max(0)
-                };
-                last = (now, wall);
+            let notified = AUTOLOCK_WAKE.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let wait = {
                 let st = app.state::<crate::AppState>();
-                if st
+                let unlocked = st
                     .vault
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .is_none()
-                {
-                    return;
-                }
+                    .is_some();
                 let (mins, on_sleep, away) = {
                     let s = st.settings.lock().unwrap_or_else(PoisonError::into_inner);
                     (
@@ -315,23 +334,99 @@ pub fn spawn_autolock(app: tauri::AppHandle) {
                         keeps_clients(&s),
                     )
                 };
-                let mut activity = st.last_activity.fetch_sub(missed, Ordering::Relaxed) - missed;
-                // Only snapshot running clients once idle for at least 60 s (or the timeout if shorter),
-                // avoiding OS process/PEB scans every 5 s while the user is actively using RMI.
-                let probe_after = (mins * 60).min(60);
-                if mins > 0 && away && now - activity >= probe_after && clients_running(&st) {
-                    // Away features at work: the idle timer starts over once they stop.
-                    st.last_activity.store(now, Ordering::Relaxed);
-                    activity = now;
+                let now = mono_now();
+                let activity = st.last_activity.load(Ordering::Relaxed);
+                autolock_wait(unlocked, mins, on_sleep, now, activity, away)
+            };
+
+            match wait {
+                None => {
+                    parked = true;
+                    notified.await;
+                    last = (mono_now(), now_unix());
+                    continue;
                 }
-                // only query WTS when it can matter
-                let ws = on_sleep && !slept && workstation_locked();
-                if should_lock(now, activity, slept, mins, on_sleep, ws) {
-                    lock(&app);
+                Some(d) => {
+                    if parked {
+                        last = (mono_now(), now_unix());
+                        parked = false;
+                    }
+                    tokio::select! {
+                        _ = notified => {
+                            // Settings changed or freshly unlocked: refresh baseline if we hadn't ticked yet.
+                            continue;
+                        }
+                        _ = tokio::time::sleep(d) => {}
+                    }
                 }
-            }));
-            if tick.is_err() {
-                log::error!("auto-lock tick panicked; continuing");
+            }
+
+            let h = app.clone();
+            let prev = last;
+            match tauri::async_runtime::spawn_blocking(move || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let (now, wall) = (mono_now(), now_unix());
+                    // Windows: the monotonic clock counts sleep and ignores clock changes. Elsewhere
+                    // it stops during suspend, so only the wall clock can see a sleep.
+                    // ponytail: mac/linux still read a forward clock jump as sleep; use a boot-time
+                    // clock there when those platforms ship.
+                    let slept = if cfg!(windows) {
+                        now - prev.0 > 30
+                    } else {
+                        wall - prev.1 > 30
+                    };
+                    // Sleep time the monotonic clock missed (mac/linux): counts as idle time too.
+                    let missed = if cfg!(windows) || !slept {
+                        0
+                    } else {
+                        ((wall - prev.1) - (now - prev.0)).max(0)
+                    };
+                    let st = h.state::<crate::AppState>();
+                    if st
+                        .vault
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .is_none()
+                    {
+                        return (now, wall);
+                    }
+                    let (mins, on_sleep, away) = {
+                        let s = st.settings.lock().unwrap_or_else(PoisonError::into_inner);
+                        (
+                            s.pointer("/vault/autoLockMin")
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(15),
+                            s.pointer("/vault/lockOnSleep")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(true),
+                            keeps_clients(&s),
+                        )
+                    };
+                    let mut activity =
+                        st.last_activity.fetch_sub(missed, Ordering::Relaxed) - missed;
+                    // Only snapshot running clients once idle for at least 60 s (or the timeout if shorter),
+                    // avoiding OS process/PEB scans every 5 s while the user is actively using RMI.
+                    let probe_after = (mins * 60).min(60);
+                    if mins > 0 && away && now - activity >= probe_after && clients_running(&st) {
+                        // Away features at work: the idle timer starts over once they stop.
+                        st.last_activity.store(now, Ordering::Relaxed);
+                        activity = now;
+                    }
+                    // only query WTS when it can matter
+                    let ws = on_sleep && !slept && workstation_locked();
+                    if should_lock(now, activity, slept, mins, on_sleep, ws) {
+                        lock(&h);
+                    }
+                    (now, wall)
+                }))
+            })
+            .await
+            {
+                Ok(Ok(next_last)) => last = next_last,
+                _ => {
+                    log::error!("auto-lock tick panicked; continuing");
+                    last = (mono_now(), now_unix());
+                }
             }
         }
     });
@@ -609,5 +704,29 @@ mod tests {
         .concat();
         std::fs::write(&c, &file).unwrap();
         assert_eq!(cache_read(&c, &os, t0).err(), Some(true));
+    }
+
+    #[test]
+    fn autolock_wait_parks_when_locked_or_disabled_and_keeps_5s_for_sleep_lock() {
+        use std::time::Duration as D;
+        // Locked: park indefinitely
+        assert_eq!(autolock_wait(false, 15, true, 100, 100, false), None);
+        // Both auto-lock and sleep-lock off: park indefinitely
+        assert_eq!(autolock_wait(true, 0, false, 100, 100, false), None);
+        // Sleep-lock on: keep 5 s cadence so Win+L / suspend locks promptly
+        assert_eq!(
+            autolock_wait(true, 15, true, 100, 100, false),
+            Some(D::from_secs(5))
+        );
+        // Sleep-lock off, idle timeout far away: sleeps up to 30 s
+        assert_eq!(
+            autolock_wait(true, 15, false, 100, 100, false),
+            Some(D::from_secs(30))
+        );
+        // Sleep-lock off, 7 s left until deadline (100 + 900 + 1 - 994 = 7)
+        assert_eq!(
+            autolock_wait(true, 15, false, 994, 100, false),
+            Some(D::from_secs(7))
+        );
     }
 }

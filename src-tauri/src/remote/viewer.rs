@@ -14,6 +14,14 @@ use tauri::Manager;
 const KEYS_FILE: &str = "remote-keys.bin";
 const PROBE: Duration = Duration::from_millis(1500);
 
+static PUSH_WAKE: std::sync::LazyLock<tokio::sync::Notify> =
+    std::sync::LazyLock::new(tokio::sync::Notify::new);
+
+/// Wake the paired-computer push loop (vault unlock, pairing, or remote settings change).
+pub fn wake_push() {
+    PUSH_WAKE.notify_one();
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Peer {
@@ -247,15 +255,12 @@ fn note_answer(app: &tauri::AppHandle, ip: &str, k: &Key, v: &Value) {
 }
 
 /// Tell every computer this one is paired with which Roblox accounts (user ids) have a client
-/// here, so that computer's friend page can name this one; its answer says the same of it and
-/// may ask this one to let accounts go (Run here there) or launch them (Run on there). Sent
-/// only to computers the owner
-/// paired this one with; a locked vault sends nothing.
-/// ponytail: one small POST per paired computer every `PUSH_EVERY`, changed or not; send on
-/// change only if that ever shows up as load.
-pub async fn push_running(app: &tauri::AppHandle) {
-    let found = blocking(app, |st| {
-        // The vault first (a cheap lock): a locked app never asks the OS secret store.
+/// here, and run account sync, reusing one Tailscale status lookup per round.
+/// Returns `true` when unlocked with paired keys (keep ticking every `PUSH_EVERY`), or `false`
+/// when locked or unpaired (park on `PUSH_WAKE` with zero background wakeups or disk stats).
+pub async fn push_tick(app: &tauri::AppHandle) -> bool {
+    let prep = blocking(app, |st| {
+        // Vault first (cheap lock): a locked app never asks the OS secret store or stats disk.
         if crate::commands::guard(&st.vault).is_none() {
             return Ok(None);
         }
@@ -264,21 +269,62 @@ pub async fn push_running(app: &tauri::AppHandle) {
             return Ok(None);
         }
         let Some((me, keys)) = tailnet(keys) else {
-            return Ok(None);
+            return Ok(Some(None));
         };
-        Ok(report_body(st).map(|b| (keys, b, st.remote.port(), me)))
+        let body = report_body(st);
+        let digest = crate::accounts::mirror::local_digest(st);
+        Ok(Some(Some((keys, body, digest, st.remote.port(), me))))
     })
     .await;
-    let Ok(Some((keys, body, port, me))) = found else {
-        return;
+    let Ok(Some(ready)) = prep else {
+        return false;
+    };
+    let Some((keys, body, digest, port, me)) = ready else {
+        return true; // paired & unlocked, just waiting for Tailscale / peers
     };
     let Ok(c) = client_from(Some(me)) else {
-        return;
+        return true;
     };
+    if let Some(body) = body {
+        push_running_with(app, &c, &keys, body, port).await;
+    }
+    if let Some(mine) = digest {
+        push_accounts_with(app, &c, &keys, mine, port).await;
+    }
+    true
+}
+
+/// Event-driven paired-computer push loop: ticks every `PUSH_EVERY` only while unlocked and
+/// paired with at least one computer; parks on `PUSH_WAKE` otherwise.
+pub fn spawn_push(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let notified = PUSH_WAKE.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            if !push_tick(&app).await {
+                notified.await;
+                continue;
+            }
+            tokio::select! {
+                _ = notified => {}
+                _ = tokio::time::sleep(super::PUSH_EVERY) => {}
+            }
+        }
+    });
+}
+
+async fn push_running_with(
+    app: &tauri::AppHandle,
+    c: &reqwest::Client,
+    keys: &Keys,
+    body: Value,
+    port: u16,
+) {
     // All at once: computers that are off must not delay the report to the ones that are on.
     // An older RMI (404), a computer that is off or no longer paired: try again next time.
     let sends = keys.iter().map(|(ip, k)| {
-        let c = &c;
         let mut body = body.clone();
         add_launched(&mut body, ip);
         async move {
@@ -449,33 +495,17 @@ async fn sync_with(
     (after != mine).then_some(after)
 }
 
-/// Account sync (`accounts::mirror`, docs/remote-access.md) with every computer this one is
-/// paired with. Only while sync is on here and the vault is unlocked; the other computer
-/// answers only while sync is on there too.
-pub async fn push_accounts(app: &tauri::AppHandle) {
-    let found = blocking(app, |st| {
-        // digest first (settings and vault locks): off or locked never asks the secret store
-        let Some(d) = crate::accounts::mirror::local_digest(st) else {
-            return Ok(None);
-        };
-        let keys = cached_keys(st);
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        // cookies leave only through the Tailscale tunnel, to a peer Tailscale lists
-        Ok(tailnet(keys).map(|(me, keys)| (keys, d, st.remote.port(), me)))
-    })
-    .await;
-    let Ok(Some((keys, mut mine, port, me))) = found else {
-        return;
-    };
-    let Ok(c) = client_from(Some(me)) else {
-        return;
-    };
+async fn push_accounts_with(
+    app: &tauri::AppHandle,
+    c: &reqwest::Client,
+    keys: &Keys,
+    mut mine: String,
+    port: u16,
+) {
     // Run sequentially so updates merged from peer A propagate immediately to peer B
     // and `SWAPPED` never caches a post-merge digest that peer B has not seen.
-    for (ip, k) in &keys {
-        if let Some(updated) = sync_with(app, &c, ip, port, k, &mine).await {
+    for (ip, k) in keys {
+        if let Some(updated) = sync_with(app, c, ip, port, k, &mine).await {
             mine = updated;
         }
     }
@@ -597,6 +627,12 @@ fn client_from(me: Option<Ipv4Addr>) -> Result<reqwest::Client, String> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((me, c.clone()));
     Ok(c)
+}
+
+/// This computer's Tailscale IPv4 from the shared 5 s status cache. Blocking.
+pub(super) fn cached_self_ipv4() -> Option<Ipv4Addr> {
+    let j = status_cached()?;
+    crate::friend::tailscale::self_ipv4(&j)
 }
 
 /// This computer's Tailscale IPv4 while Tailscale is Running. Blocking.
@@ -795,6 +831,7 @@ pub async fn remote_pair(
         save_keys(st, &keys)
     })
     .await?;
+    wake_push();
     Ok(name)
 }
 

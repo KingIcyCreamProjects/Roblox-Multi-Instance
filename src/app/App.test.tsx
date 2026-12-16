@@ -170,7 +170,7 @@ test("damaged vault: restore a backup, then the normal Unlock screen", async () 
     await screen.findByRole("heading", { name: t("vault.damaged.title") }),
   ).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: t("vault.unlock") })).toBeNull();
-  await user.click(screen.getByRole("button", { name: t("vault.damaged.restore") }));
+  await user.click(await screen.findByRole("button", { name: t("vault.damaged.restore") }));
   await user.type(screen.getByLabelText(t("vault.damaged.pw")), "wrong pass");
   const pick = await screen.findByRole("button", {
     name: t("vault.damaged.pickOf", { name: "vault-20260101-120000.rmiv" }),

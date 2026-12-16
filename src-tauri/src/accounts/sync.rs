@@ -34,38 +34,74 @@ pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(validate_loop(app));
 }
 
-/// Settings are re-read every 5 s, so turning presence off or shortening the interval
-/// applies at once; off also clears the shown presence.
+/// Remaining time until `last + interval`, or `Duration::ZERO` when due now.
+fn remaining_wait(last: Option<Instant>, interval: Duration, now: Instant) -> Duration {
+    match last {
+        None => Duration::ZERO,
+        Some(t) => (t + interval).saturating_duration_since(now),
+    }
+}
+
+/// Event-driven presence poller: parks with zero wakeups when disabled or locked, and sleeps
+/// the exact remaining `presence.intervalSec` (woken immediately on settings or unlock changes).
 async fn presence_loop(app: AppHandle) {
     let mut last: Option<Instant> = None;
     loop {
-        let on = setting(&app, "/presence/enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let secs = setting(&app, "/presence/intervalSec")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(30)
-            .clamp(15, 300);
+        let wake = app.state::<AppState>().accounts.sync_wake.clone();
+        let notified = wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let (on, secs) = {
+            let st = app.state::<AppState>();
+            let s = st.settings.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                s.pointer("/presence/enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true),
+                s.pointer("/presence/intervalSec")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(30)
+                    .clamp(15, 300),
+            )
+        };
         if !on {
             last = None;
-            let st = app.state::<AppState>();
-            let mut map = st
-                .accounts
-                .presence
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if !map.is_empty() {
-                map.clear();
-                drop(map);
+            let cleared = {
+                let st = app.state::<AppState>();
+                let mut map = st
+                    .accounts
+                    .presence
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if map.is_empty() {
+                    false
+                } else {
+                    map.clear();
+                    true
+                }
+            };
+            if cleared {
                 emit_changed(&app);
             }
-        } else if !unlocked(&app.state::<AppState>()) {
+            notified.await;
+            continue;
+        }
+        if !unlocked(&app.state::<AppState>()) {
             last = None;
-        } else if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(secs)) {
+            notified.await;
+            continue;
+        }
+        let wait = remaining_wait(last, Duration::from_secs(secs), Instant::now());
+        if wait.is_zero() {
             presence_tick(&app).await;
             last = Some(Instant::now());
+            continue;
         }
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::select! {
+            _ = notified => {}
+            _ = tokio::time::sleep(wait) => {}
+        }
     }
 }
 
@@ -212,19 +248,34 @@ async fn game_names(
 }
 
 /// On every unlock, then every `session.validateIntervalMin`.
+/// Parks with zero wakeups while locked and sleeps the exact remaining interval while unlocked.
 async fn validate_loop(app: AppHandle) {
     let mut last_gen = None;
     let mut last_run = Instant::now();
     loop {
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        let st = app.state::<AppState>();
-        let g = Some(Gen::now(&st.lock_gen));
-        if !unlocked(&st) {
+        let wake = app.state::<AppState>().accounts.sync_wake.clone();
+        let notified = wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let (is_unlocked, g, mins) = {
+            let st = app.state::<AppState>();
+            let g = Some(Gen::now(&st.lock_gen));
+            let is_unlocked = unlocked(&st);
+            let mins = st
+                .settings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pointer("/session/validateIntervalMin")
+                .and_then(|v| v.as_u64());
+            (is_unlocked, g, mins)
+        };
+        if !is_unlocked {
+            notified.await;
             continue;
         }
-        // read every tick, so a changed interval applies at once (as in presence_loop)
-        let mins = setting(&app, "/session/validateIntervalMin").and_then(|v| v.as_u64());
-        if g != last_gen || validate_due(last_run, mins) {
+        let interval = Duration::from_secs(mins.unwrap_or(30).max(5).saturating_mul(60));
+        let wait = if g != last_gen || validate_due(last_run, mins) {
             // only a pass that actually ran resets the schedule (busy or locked: retry in 5 s)
             let ran = match Flight::claim(&app) {
                 Some(f) => validate(&app, None, f).await,
@@ -234,7 +285,15 @@ async fn validate_loop(app: AppHandle) {
                 last_gen = g;
                 last_run = Instant::now();
                 headshots(&app).await;
+                continue;
             }
+            Duration::from_secs(5)
+        } else {
+            remaining_wait(Some(last_run), interval, Instant::now())
+        };
+        tokio::select! {
+            _ = notified => {}
+            _ = tokio::time::sleep(wait) => {}
         }
     }
 }
@@ -693,6 +752,22 @@ mod tests {
         assert!(!validate_due(ten_min_ago, Some(60)));
         assert!(!validate_due(ten_min_ago, None)); // default 30
         assert!(validate_due(ten_min_ago, Some(0))); // floor of 5
+    }
+
+    #[test]
+    fn remaining_wait_computes_exact_sleep_until_next_tick() {
+        use super::remaining_wait;
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let iv = Duration::from_secs(30);
+        assert_eq!(remaining_wait(None, iv, now), Duration::ZERO);
+        assert_eq!(remaining_wait(Some(now), iv, now), iv);
+        if let Some(t) = now.checked_sub(Duration::from_secs(12)) {
+            assert_eq!(remaining_wait(Some(t), iv, now), Duration::from_secs(18));
+        }
+        if let Some(t) = now.checked_sub(Duration::from_secs(40)) {
+            assert_eq!(remaining_wait(Some(t), iv, now), Duration::ZERO);
+        }
     }
 
     #[tokio::test]

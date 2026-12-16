@@ -36,9 +36,9 @@ export function TitleBar({
   /** centre slot: the tab capsule */
   children?: ReactNode;
 }) {
-  const { data: s } = useSettings();
+  const { data: showUsernames } = useSettings((s) => s.ui.showUsernames);
   const set = useSetSettings();
-  const hidden = s ? !s.ui.showUsernames : false;
+  const hidden = showUsernames === false;
   const lock = useLock();
   const remoteOpen = useUi((u) => u.remoteOpen);
   // Until platform info loads, guess from the UA so macOS never flashes Windows controls.

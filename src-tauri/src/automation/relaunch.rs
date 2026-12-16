@@ -439,8 +439,13 @@ struct Loop {
 /// Back-off before a helper close survivor is tried again (as the watcher's).
 const RETRY_FAILED_CLOSE: Duration = Duration::from_secs(60);
 
-/// Start the 1 s relaunch + helper loop (runs for the app's lifetime; idle while
-/// automation is off).
+/// True when the relaunch / client-helper loop has no active work and can park on `relaunch_wake`.
+fn should_park(enabled: bool, serving: bool, helpers_on: bool, unlocked: bool) -> bool {
+    !enabled || (!serving && !helpers_on) || (!serving && !unlocked)
+}
+
+/// Start the 1 s relaunch + helper loop (runs for the app's lifetime; parks with zero wakeups
+/// while automation is off, or while neither servers nor client helpers are active).
 pub fn spawn<H: Host>(h: H) {
     tauri::async_runtime::spawn(async move {
         let h2 = h.clone();
@@ -450,13 +455,36 @@ pub fn spawn<H: Host>(h: H) {
                 .unwrap_or(false);
         let mut l = Loop::default();
         let mut serving = false;
-        let mut iv = tokio::time::interval(Duration::from_secs(1));
-        iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let wake = h.st().automation.relaunch_wake.clone();
         loop {
-            iv.tick().await;
+            let notified = wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
             serving = h.st().automation.serving().unwrap_or(serving);
             for r in l.step(&h, helpers, serving).await {
                 tokio::spawn(relaunch(h.clone(), r));
+            }
+
+            let park = {
+                let st = h.st();
+                let (enabled, helpers_on) = {
+                    let g = st.settings.lock().unwrap_or_else(PoisonError::into_inner);
+                    (
+                        g.pointer("/automation/enabled") == Some(&Value::Bool(true)),
+                        helpers && any_client_helper_enabled(&g),
+                    )
+                };
+                let unlocked = guard(&st.vault).is_some();
+                should_park(enabled, serving, helpers_on, unlocked)
+            };
+            if park {
+                notified.await;
+            } else {
+                tokio::select! {
+                    _ = notified => {}
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
             }
         }
     });
@@ -645,6 +673,40 @@ async fn relaunch<H: Host>(h: H, r: Relaunch) {
     hub.note(&r.account, "error", &msg);
 }
 
+/// Scalar settings needed by one relaunch/helper tick (avoids cloning the whole settings JSON tree).
+struct StepSettings {
+    any_helper: bool,
+    minimize_every_sec: u64,
+    close_after_min: u64,
+    close_global: bool,
+    max_instances: usize,
+    use_presence: bool,
+    default_delay: u64,
+    spacing_sec: u64,
+    check_internet: bool,
+}
+
+impl StepSettings {
+    fn from_value(s: &Value) -> Self {
+        let minimize_every_sec = num(s, "/clients/minimizeEverySec", 0);
+        let close_after_min = num(s, "/clients/closeAfterMin", 0);
+        let max_instances = num(s, "/clients/maxInstances", 0) as usize;
+        Self {
+            any_helper: minimize_every_sec > 0 || close_after_min > 0 || max_instances > 0,
+            minimize_every_sec,
+            close_after_min,
+            close_global: s.pointer("/clients/closeScope").and_then(Value::as_str)
+                == Some("global"),
+            max_instances,
+            use_presence: s.pointer("/relaunch/usePresence") == Some(&Value::Bool(true))
+                && s.pointer("/presence/enabled") != Some(&Value::Bool(false)),
+            default_delay: num(s, "/relaunch/defaultDelaySec", 60),
+            spacing_sec: num(s, "/relaunch/spacingSec", 9),
+            check_internet: s.pointer("/relaunch/checkInternet") != Some(&Value::Bool(false)),
+        }
+    }
+}
+
 fn any_client_helper_enabled(s: &Value) -> bool {
     num(s, "/clients/minimizeEverySec", 0) > 0
         || num(s, "/clients/closeAfterMin", 0) > 0
@@ -663,8 +725,8 @@ impl Loop {
         let st = h.st();
         let auto = &st.automation;
         let eng = || auto.relaunch.lock().unwrap_or_else(PoisonError::into_inner);
-        // Fast check without cloning the full settings JSON tree every second when disabled.
-        let s = {
+        // Extract only scalar settings needed for this tick without cloning the full JSON tree.
+        let cfg = {
             let g = st.settings.lock().unwrap_or_else(PoisonError::into_inner);
             if g.pointer("/automation/enabled") != Some(&Value::Bool(true)) {
                 drop(g);
@@ -675,7 +737,7 @@ impl Loop {
                 }
                 return vec![];
             }
-            g.clone()
+            StepSettings::from_value(&g)
         };
         self.active = true;
         // Toggles turned off → on since the last tick (any path, even while it slept).
@@ -690,6 +752,15 @@ impl Loop {
         }
         self.serving = serving;
         let now = Instant::now();
+        let need_poll = serving || (helpers && cfg.any_helper);
+        if !need_poll {
+            self.had.clear();
+            self.seen.clear();
+            self.global_since = None;
+            self.n += 1;
+            return vec![];
+        }
+        let poll_now = self.n.is_multiple_of(POLL_EVERY);
         // (username, id, trackerId, friendPaused) of every saved account.
         let accts: Vec<(String, String, String, bool)> = {
             let g = guard(&st.vault);
@@ -718,13 +789,8 @@ impl Loop {
                 }
             }
         };
-        let need_poll = serving || (helpers && any_client_helper_enabled(&s));
         let mut exited = HashSet::new();
-        if !need_poll {
-            self.had.clear();
-            self.seen.clear();
-            self.global_since = None;
-        } else if self.n.is_multiple_of(POLL_EVERY) {
+        if poll_now {
             let trackers: Vec<String> = accts.iter().map(|a| a.2.clone()).collect();
             let h2 = h.clone();
             let live =
@@ -738,7 +804,7 @@ impl Loop {
                 exited = self.had.difference(&alive).cloned().collect();
                 self.had = alive;
                 if helpers {
-                    self.helpers(h, &s, &live, &accts, now).await;
+                    self.helpers(h, &cfg, &live, &accts, now).await;
                 }
             }
         }
@@ -749,9 +815,7 @@ impl Loop {
 
         // Presence switched off empties the presence map: fall back to the socket, else
         // every account would look disconnected.
-        let use_presence = s.pointer("/relaunch/usePresence") == Some(&Value::Bool(true))
-            && s.pointer("/presence/enabled") != Some(&Value::Bool(false));
-        let presence = if use_presence {
+        let presence = if cfg.use_presence {
             Some(
                 st.accounts
                     .presence
@@ -762,14 +826,14 @@ impl Loop {
         } else {
             None
         };
-        let default_delay = num(&s, "/relaunch/defaultDelaySec", 60);
+        let default_delay = cfg.default_delay;
         let by_name: HashMap<String, usize> = accts
             .iter()
             .enumerate()
             .map(|(i, a)| (a.0.to_ascii_lowercase(), i))
             .collect();
         let find = |name: &str| by_name.get(&name.to_ascii_lowercase()).map(|&i| &accts[i]);
-        let spacing = Duration::from_secs(num(&s, "/relaunch/spacingSec", 9));
+        let spacing = Duration::from_secs(cfg.spacing_sec);
         // Engine lock spans the hub read: a stop/regenerate either precedes it or resets.
         let mut e = eng();
         let (view, moved) = auto.ctx.hub.relaunch_view();
@@ -807,7 +871,7 @@ impl Loop {
             })
             .collect();
         let acts = e.tick(now, &obs, spacing);
-        let check = s.pointer("/relaunch/checkInternet") != Some(&Value::Bool(false));
+        let check = cfg.check_internet;
         let mut out = vec![];
         let mut notes = vec![];
         for a in acts {
@@ -856,7 +920,7 @@ impl Loop {
     async fn helpers<H: Host>(
         &mut self,
         h: &H,
-        s: &Value,
+        cfg: &StepSettings,
         live: &[(u32, String)],
         accts: &[(String, String, String, bool)],
         now: Instant,
@@ -867,7 +931,7 @@ impl Loop {
             return;
         }
         let global_since = *self.global_since.get_or_insert(now);
-        let every = num(s, "/clients/minimizeEverySec", 0);
+        let every = cfg.minimize_every_sec;
         if every > 0
             && self
                 .last_min
@@ -882,11 +946,11 @@ impl Loop {
             let h = h.clone();
             let _ = tokio::task::spawn_blocking(move || h.st().platform.minimize(&c)).await;
         }
-        let mins = num(s, "/clients/closeAfterMin", 0);
+        let mins = cfg.close_after_min;
         let r = Rules {
             close_after: (mins > 0).then(|| Duration::from_secs(mins * 60)),
-            global: s.pointer("/clients/closeScope").and_then(Value::as_str) == Some("global"),
-            max: num(s, "/clients/maxInstances", 0) as usize,
+            global: cfg.close_global,
+            max: cfg.max_instances,
         };
         self.failed.retain(|p, _| self.seen.contains_key(p));
         let mut close = clients::to_close(&self.seen, r, global_since, now);
@@ -1945,5 +2009,15 @@ mod tests {
             (json!(0), Value::Null, json!(false))
         );
         assert!(!e.resume("never-seen"), "nothing to clear");
+    }
+
+    #[test]
+    fn should_park_when_disabled_or_idle_without_servers_or_helpers() {
+        assert!(should_park(false, false, false, true));
+        assert!(should_park(false, true, true, true));
+        assert!(should_park(true, false, false, true));
+        assert!(should_park(true, false, true, false));
+        assert!(!should_park(true, true, false, false));
+        assert!(!should_park(true, false, true, true));
     }
 }

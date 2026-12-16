@@ -1,3 +1,4 @@
+import "@/lib/i18n/discover";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Box, Copy, MapPin, Search, Server } from "lucide-react";

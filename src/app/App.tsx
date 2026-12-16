@@ -8,13 +8,17 @@ import { useAccountEvents } from "@/features/accounts/useAccounts";
 import { useSecretToast } from "@/features/automation/useSecretToast";
 import { useDraft } from "@/features/settings/draft";
 import { useUpdateLog } from "@/features/updates/store";
-import { UpdateGate, useUpdatePhase } from "@/features/updates/UpdateGate";
+import { useUpdatePhase } from "@/features/updates/UpdateBanner";
 import { useLaunchEvents } from "@/features/playbar/usePlay";
 import { Unlock } from "@/features/vault/Unlock";
 import { useLock, useVaultStatus } from "@/features/vault/useVault";
+import { MotionFeatures } from "@/lib/motion";
 
 const FirstRun = lazy(() =>
   import("@/features/vault/FirstRun").then((m) => ({ default: m.FirstRun })),
+);
+const UpdateGate = lazy(() =>
+  import("@/features/updates/UpdateGate").then((m) => ({ default: m.UpdateGate })),
 );
 import { heldToast, useToasts } from "@/components/Toasts";
 import {
@@ -185,7 +189,9 @@ export function App() {
     // Update installing (or checking): full-window progress screen until RMI restarts or finishes.
     body = (
       <GateFrame>
-        <UpdateGate phase={phase} />
+        <Suspense fallback={<div className="app-win" />}>
+          <UpdateGate phase={phase} />
+        </Suspense>
       </GateFrame>
     );
   } else if (!v) {
@@ -229,7 +235,9 @@ export function App() {
   const reduced = MOTION[reducedSetting as keyof typeof MOTION] ?? "user";
   return (
     <MotionConfig reducedMotion={reduced}>
-      <Tooltip.Provider delayDuration={400}>{body}</Tooltip.Provider>
+      <MotionFeatures>
+        <Tooltip.Provider delayDuration={400}>{body}</Tooltip.Provider>
+      </MotionFeatures>
     </MotionConfig>
   );
 }

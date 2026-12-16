@@ -1,3 +1,4 @@
+import "@/lib/i18n/accounts";
 import {
   closestCenter,
   DndContext,
@@ -143,7 +144,7 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   const sel = useUi((u) => u.sel);
   const setSel = useUi((u) => u.setSel);
   const selGroup = useUi((u) => u.selGroup);
-  const { data: s } = useSettings();
+  const { data: uiLayout } = useSettings((s) => `${s.ui.density}|${s.ui.scale}`);
   const act = useAccountActions();
   const { play } = usePlay();
   const [query, setQuery] = useState("");
@@ -174,8 +175,9 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   const keys = useMemo(() => rows.map((r) => r.key), [rows]);
   const elsewhere = useElsewhere();
   const searching = !!query.trim();
-  const scale = (s?.ui.scale ?? 100) / 100;
-  const rowH = ROW_H[s?.ui.density ?? "comfortable"] * scale;
+  const [densityStr, scaleStr] = (uiLayout ?? "comfortable|100").split("|");
+  const scale = Number(scaleStr ?? 100) / 100;
+  const rowH = ROW_H[densityStr === "compact" ? "compact" : "comfortable"] * scale;
   const headH = HEAD_H * scale;
 
   const dragAt = dragId ? keys.indexOf(dragId) : -1;

@@ -490,6 +490,24 @@ body[style*="pointer-events: none"] .titlebar button:not(.win-ctl button) {
     transform: translateY(-2px) scale(0.98);
   }
 }
+@keyframes pw-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-5px);
+  }
+  40% {
+    transform: translateX(5px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(3px);
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-reduced-motion="off"]) *,

@@ -1,12 +1,15 @@
+import "@/lib/i18n/accounts";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { ChevronDown, ChevronRight, Globe, Link2, Play, Save, Trash2, Wrench } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
+import * as m from "motion/react-m";
 import {
   memo,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -47,8 +50,11 @@ export const PANEL_W = "w-[25rem] max-w-[42%] shrink-0 rounded-panel";
 export const Inspector = memo(function Inspector({ list }: { list: AccountsList }) {
   const ids = useUi((u) => u.sel.ids);
   const selGroup = useUi((u) => u.selGroup);
-  const idSet = new Set(ids);
-  const picked = list.accounts.filter((a) => idSet.has(a.id));
+  const picked = useMemo(() => {
+    if (!ids.length) return [];
+    const idSet = new Set(ids);
+    return list.accounts.filter((a) => idSet.has(a.id));
+  }, [list.accounts, ids]);
   // a header click selects the group; any other selection change clears selGroup
   const group =
     selGroup && picked.length && picked.every((a) => a.group === selGroup) ? selGroup : null;
@@ -63,7 +69,7 @@ export const Inspector = memo(function Inspector({ list }: { list: AccountsList 
     >
       {/* no exit/wait: the panel swaps at once instead of lagging behind */}
       <AnimatePresence initial={false}>
-        <motion.div
+        <m.div
           key={key}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -86,7 +92,7 @@ export const Inspector = memo(function Inspector({ list }: { list: AccountsList 
               {t("inspector.none")}
             </p>
           )}
-        </motion.div>
+        </m.div>
       </AnimatePresence>
     </aside>
   );
@@ -721,7 +727,7 @@ function Single({
 }) {
   const act = useAccountActions();
   const { play } = usePlay();
-  const { data: s } = useSettings();
+  const { data: devEnabled } = useSettings((s) => s.dev.enabled);
   const { data: caps } = useQuery({
     queryKey: ["caps"],
     queryFn: () => call("platform_capabilities"),
@@ -907,7 +913,7 @@ function Single({
               )}
             </div>
           </Section>
-          {s?.dev.enabled && <ExtraField value={a.extra} onCommit={(extra) => save({ extra })} />}
+          {devEnabled && <ExtraField value={a.extra} onCommit={(extra) => save({ extra })} />}
         </div>
       )}
     </div>

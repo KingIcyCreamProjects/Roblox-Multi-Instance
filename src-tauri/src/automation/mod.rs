@@ -305,6 +305,8 @@ pub struct Automation {
     /// Server status may have changed (bind, stop, a server task ended); the app turns it
     /// into `state_changed(["autoStatus"])`.
     pub status_changed: Arc<tokio::sync::Notify>,
+    /// Wakes the relaunch / client-helper loop when automation, server state, vault, or helpers change.
+    pub relaunch_wake: Arc<tokio::sync::Notify>,
 }
 
 /// `start` while Automation is off in Settings.
@@ -336,7 +338,13 @@ impl Automation {
             failed: Mutex::default(),
             token_loaded: Mutex::default(),
             status_changed: Arc::default(),
+            relaunch_wake: Arc::default(),
         }
+    }
+
+    /// Wake the background relaunch / client-helper loop immediately.
+    pub fn wake_relaunch(&self) {
+        self.relaunch_wake.notify_one();
     }
 
     /// Another computer runs these accounts now: no automated launch of them here.
@@ -569,6 +577,7 @@ impl Automation {
             self.shutdown(&mut run).await;
             *run = Some(self.bind_noted().await?);
         }
+        self.wake_relaunch();
         Ok(self.status_of(&run))
     }
 
@@ -576,6 +585,7 @@ impl Automation {
         let mut run = self.running.lock().await;
         *self.failed() = None;
         self.shutdown(&mut run).await;
+        self.wake_relaunch();
         self.status_of(&run)
     }
 
@@ -611,6 +621,7 @@ impl Automation {
                 *run = Some(self.bind_noted().await?);
             }
         }
+        self.wake_relaunch();
         Ok(())
     }
 

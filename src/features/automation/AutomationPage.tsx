@@ -1,3 +1,4 @@
+import "@/lib/i18n/automation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";

@@ -94,9 +94,11 @@ test("an unlock that finds the file damaged opens the recovery panel", async () 
   ).toBeInTheDocument();
 });
 
-test("a damaged vault at startup shows the recovery screen, not the password form", () => {
+test("a damaged vault at startup shows the recovery screen, not the password form", async () => {
   mount(<Unlock status={{ ...status, damaged: true }} auto={false} onAutoDone={() => {}} />);
   expect(screen.getByText(t("vault.damaged.title"))).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: t("vault.damaged.restore") })).toBeInTheDocument();
+  expect(
+    await screen.findByRole("button", { name: t("vault.damaged.restore") }),
+  ).toBeInTheDocument();
   expect(screen.queryByLabelText(t("vault.password"))).toBeNull();
 });

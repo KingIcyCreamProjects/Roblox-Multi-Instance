@@ -1,3 +1,4 @@
+import "@/lib/i18n/add";
 import * as Tabs from "@radix-ui/react-tabs";
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";

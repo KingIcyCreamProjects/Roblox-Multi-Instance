@@ -1,3 +1,4 @@
+import "@/lib/i18n/accounts";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import clsx from "clsx";

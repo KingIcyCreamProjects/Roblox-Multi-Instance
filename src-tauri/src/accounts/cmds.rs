@@ -110,31 +110,35 @@ pub async fn accounts_list(state: State<'_, AppState>) -> CmdResult<AccountsList
             .collect();
         Ok((rows, groups_view(p), group_targets_view(p)))
     })?;
-    let thumbs_dir = state.paths.cache.join("thumbs");
-    let accounts = tauri::async_runtime::spawn_blocking(move || {
-        let have: HashSet<std::ffi::OsString> = std::fs::read_dir(&thumbs_dir)
-            .ok()
-            .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
-            .unwrap_or_default();
-        rows.into_iter()
-            .map(|(uid, mut v)| {
-                if let Some(u) = uid {
-                    let name = format!("{u}-48.png");
-                    if have.contains(std::ffi::OsStr::new(&name)) {
-                        if let Some(o) = v.as_object_mut() {
-                            o.insert(
-                                "headshot".into(),
-                                json!(thumbs_dir.join(name).display().to_string()),
-                            );
+    let accounts = if rows.iter().all(|(uid, _)| uid.is_none()) {
+        rows.into_iter().map(|(_, v)| v).collect()
+    } else {
+        let thumbs_dir = state.paths.cache.join("thumbs");
+        tauri::async_runtime::spawn_blocking(move || {
+            let have: HashSet<std::ffi::OsString> = std::fs::read_dir(&thumbs_dir)
+                .ok()
+                .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
+                .unwrap_or_default();
+            rows.into_iter()
+                .map(|(uid, mut v)| {
+                    if let Some(u) = uid {
+                        let name = format!("{u}-48.png");
+                        if have.contains(std::ffi::OsStr::new(&name)) {
+                            if let Some(o) = v.as_object_mut() {
+                                o.insert(
+                                    "headshot".into(),
+                                    json!(thumbs_dir.join(name).display().to_string()),
+                                );
+                            }
                         }
                     }
-                }
-                v
-            })
-            .collect()
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+                    v
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
     Ok(AccountsList {
         accounts,
         groups,

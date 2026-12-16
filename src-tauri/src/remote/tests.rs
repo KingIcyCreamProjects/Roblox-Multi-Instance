@@ -3556,3 +3556,27 @@ fn h264_speed() {
         );
     }
 }
+
+#[test]
+fn peer_hook_fires_only_when_reported_accounts_or_targets_change() {
+    let (_d, r, _) = setup(true);
+    let fires = Arc::new(AtomicUsize::new(0));
+    let f = fires.clone();
+    r.set_peer_hook(Arc::new(move || {
+        f.fetch_add(1, SeqCst);
+    }));
+    // First report: fires once.
+    r.note_host("100.64.0.11", "Office PC", vec![101], true);
+    assert_eq!(fires.load(SeqCst), 1);
+    // Identical heartbeat: no spurious event.
+    r.note_host("100.64.0.11", "Office PC", vec![101], true);
+    assert_eq!(fires.load(SeqCst), 1);
+    // Account list changed: fires.
+    r.note_host("100.64.0.11", "Office PC", vec![101, 102], true);
+    assert_eq!(fires.load(SeqCst), 2);
+    // Forgetting an unknown host: no event; forgetting known host: fires.
+    r.forget_host("100.64.0.99");
+    assert_eq!(fires.load(SeqCst), 2);
+    r.forget_host("100.64.0.11");
+    assert_eq!(fires.load(SeqCst), 3);
+}

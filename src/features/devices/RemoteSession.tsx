@@ -1,3 +1,4 @@
+import "@/lib/i18n/devices";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/Button";

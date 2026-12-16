@@ -359,7 +359,21 @@ pub fn fullscreen(h: isize) -> bool {
 pub const ROBLOX_MUTEX: &str = "ROBLOX_singletonMutex";
 const PLAYER_EXE: &str = "RobloxPlayerBeta.exe";
 /// Window class of the Roblox game window (the title can be an account name).
-const GAME_CLASS: &str = "WINDOWSCLIENT";
+const GAME_CLASS_UTF16: &[u16] = &[
+    b'W' as u16,
+    b'I' as u16,
+    b'N' as u16,
+    b'D' as u16,
+    b'O' as u16,
+    b'W' as u16,
+    b'S' as u16,
+    b'C' as u16,
+    b'L' as u16,
+    b'I' as u16,
+    b'E' as u16,
+    b'N' as u16,
+    b'T' as u16,
+];
 
 /// Retitle another process's window; gives up after 1 s if it hangs (WM_SETTEXT is a send).
 /// False when the send timed out or failed (title not applied).
@@ -668,22 +682,19 @@ unsafe extern "system" fn badge_proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     0
 }
 
-fn class(hw: HWND) -> String {
-    let mut b = [0u16; 64];
+/// True when `hw` is a Roblox game window (not a popup or launcher dialog).
+/// Compares UTF-16 directly with zero heap allocation.
+pub fn is_game_window(hw: HWND) -> bool {
+    let mut b = [0u16; 32];
     // SAFETY: buffer length passed matches the buffer.
     let n = unsafe { GetClassNameW(hw, b.as_mut_ptr(), b.len() as i32) };
-    String::from_utf16_lossy(&b[..n.max(0) as usize])
-}
-
-/// True when `hw` is a Roblox game window (not a popup or launcher dialog).
-pub fn is_game_window(hw: HWND) -> bool {
-    class(hw) == GAME_CLASS
+    n > 0 && &b[..n as usize] == GAME_CLASS_UTF16
 }
 
 /// Game windows (not the launcher splash) of `pids`: (pid, hwnd).
 pub fn game_windows(pids: &[u32]) -> Vec<(u32, HWND)> {
     let mut w = windows_of(pids);
-    w.retain(|&(_, hw)| class(hw) == GAME_CLASS);
+    w.retain(|&(_, hw)| is_game_window(hw));
     w
 }
 
@@ -1425,14 +1436,43 @@ fn processes() -> Option<Vec<(u32, String)>> {
     out.iter().any(|(p, _)| *p == me).then_some(out)
 }
 
-/// `None`: unknown (see `processes`).
-fn process_ids(exe: &str) -> Option<Vec<u32>> {
-    let all = processes()?.into_iter();
-    Some(
-        all.filter(|(_, n)| n.eq_ignore_ascii_case(exe))
-            .map(|(p, _)| p)
-            .collect(),
-    )
+/// Zero-allocation ASCII case-insensitive match of a NUL-terminated UTF-16 buffer.
+fn eq_utf16z_ascii_ci(buf: &[u16], ascii: &str) -> bool {
+    let want = ascii.as_bytes();
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    len == want.len()
+        && buf[..len]
+            .iter()
+            .zip(want)
+            .all(|(&u, &b)| u < 128 && (u as u8).eq_ignore_ascii_case(&b))
+}
+
+/// `None`: unknown (see `processes`). Scans the snapshot without allocating a `String` per process.
+pub(crate) fn process_ids(exe: &str) -> Option<Vec<u32>> {
+    let mut out = vec![];
+    let mut seen_me = false;
+    let me = std::process::id();
+    // SAFETY: snapshot handle checked and closed; entry sized per API contract.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut e) != 0;
+        while ok {
+            if e.th32ProcessID == me {
+                seen_me = true;
+            }
+            if eq_utf16z_ascii_ci(&e.szExeFile, exe) {
+                out.push(e.th32ProcessID);
+            }
+            ok = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    seen_me.then_some(out)
 }
 
 /// Another process's command line (`ProcessCommandLineInformation`, Win 8.1+).
@@ -1672,10 +1712,23 @@ pub fn windows_of(pids: &[u32]) -> Vec<(u32, HWND)> {
 }
 
 /// Game windows of any process: no process snapshot (setup_window polls this fast).
+/// Filters by `is_game_window` inside `EnumWindows` with zero per-window heap allocation.
 pub fn all_game_windows() -> Vec<(u32, HWND)> {
-    let mut w = visible_windows(&|_| true);
-    w.retain(|&(_, hw)| class(hw) == GAME_CLASS);
-    w
+    unsafe extern "system" fn cb(hw: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: lp is the &mut Vec passed below, alive for the EnumWindows call.
+        unsafe {
+            if IsWindowVisible(hw) != 0 && GetWindow(hw, GW_OWNER).is_null() && is_game_window(hw) {
+                let mut p = 0u32;
+                GetWindowThreadProcessId(hw, &mut p);
+                (*(lp as *mut Vec<(u32, HWND)>)).push((p, hw));
+            }
+        }
+        1
+    }
+    let mut out: Vec<(u32, HWND)> = Vec::new();
+    // SAFETY: callback only touches `out` during the synchronous enumeration.
+    unsafe { EnumWindows(Some(cb), &mut out as *mut _ as LPARAM) };
+    out
 }
 
 /// Visible, unowned top-level windows whose pid passes `keep`: (pid, hwnd).
@@ -1940,6 +1993,16 @@ mod tests {
         // This test process has no game window; the scan must still enumerate cleanly.
         let me = std::process::id();
         assert!(all_game_windows().iter().all(|&(p, _)| p != me));
+        assert_eq!(
+            String::from_utf16(GAME_CLASS_UTF16).unwrap(),
+            "WINDOWSCLIENT"
+        );
+        let wide_ok: Vec<u16> = "RobloxPlayerBeta.exe\0".encode_utf16().collect();
+        let wide_case: Vec<u16> = "robloxplayerbeta.EXE\0".encode_utf16().collect();
+        let wide_other: Vec<u16> = "notepad.exe\0".encode_utf16().collect();
+        assert!(eq_utf16z_ascii_ci(&wide_ok, PLAYER_EXE));
+        assert!(eq_utf16z_ascii_ci(&wide_case, PLAYER_EXE));
+        assert!(!eq_utf16z_ascii_ci(&wide_other, PLAYER_EXE));
     }
 
     #[test]

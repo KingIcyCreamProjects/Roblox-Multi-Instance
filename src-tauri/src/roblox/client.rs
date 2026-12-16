@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -56,9 +56,9 @@ impl BaseUrls {
 pub type RateLimitHook = Arc<dyn Fn(&str, u64) + Send + Sync>;
 
 pub struct RobloxClient {
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
     /// Images: no redirects (a CDN URL must not bounce elsewhere). Also `post_for_session`.
-    cdn: reqwest::Client,
+    cdn: OnceLock<reqwest::Client>,
     base: BaseUrls,
     limiter: RateLimiter,
     /// CSRF token per cookie, keyed by a hash of the cookie (key 0 = no cookie).
@@ -80,9 +80,21 @@ fn cookie_key(c: Option<&Secret>) -> u64 {
 impl RobloxClient {
     pub fn new(base: BaseUrls) -> Self {
         Self {
+            http: OnceLock::new(),
+            cdn: OnceLock::new(),
+            base,
+            limiter: RateLimiter::default(),
+            csrf: Mutex::default(),
+            hook: Mutex::default(),
+            cooldown: Mutex::default(),
+        }
+    }
+
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
             // Same-origin redirects only: a cross-host or https->http hop would resend a
             // secret body (307/308) and the CSRF token; the 3xx is then an error.
-            http: reqwest::Client::builder()
+            reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .redirect(reqwest::redirect::Policy::custom(|a| {
                     let off = a
@@ -96,18 +108,18 @@ impl RobloxClient {
                     }
                 }))
                 .build()
-                .expect("reqwest client builds"),
-            cdn: reqwest::Client::builder()
+                .expect("reqwest client builds")
+        })
+    }
+
+    fn cdn(&self) -> &reqwest::Client {
+        self.cdn.get_or_init(|| {
+            reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .expect("reqwest client builds"),
-            base,
-            limiter: RateLimiter::default(),
-            csrf: Mutex::default(),
-            hook: Mutex::default(),
-            cooldown: Mutex::default(),
-        }
+                .expect("reqwest client builds")
+        })
     }
 
     /// Sleeps out the host's shared 429 cooldown, looping if another caller extends it.
@@ -214,7 +226,7 @@ impl RobloxClient {
         }
         self.limiter.acquire(key, per_min).await;
         let r = self
-            .cdn
+            .cdn()
             .get(u)
             .send()
             .await
@@ -267,7 +279,7 @@ impl RobloxClient {
         body: &serde_json::Value,
     ) -> Result<Option<Secret>> {
         let r = self
-            .send_with(&self.cdn, Method::POST, host, path, Some(body), &[], None)
+            .send_with(self.cdn(), Method::POST, host, path, Some(body), &[], None)
             .await?;
         Ok(new_session_cookie(r.headers()))
     }
@@ -277,7 +289,7 @@ impl RobloxClient {
         let u = cdn_url(url).ok_or_else(|| RobloxError::Decode("unexpected image host".into()))?;
         self.limiter.acquire("cdn", 600).await;
         let r = self
-            .cdn
+            .cdn()
             .get(u)
             .send()
             .await
@@ -300,7 +312,7 @@ impl RobloxClient {
         headers: &[(&str, &str)],
         cookie: Option<&Secret>,
     ) -> Result<reqwest::Response> {
-        self.send_with(&self.http, method, host, path, body, headers, cookie)
+        self.send_with(self.http(), method, host, path, body, headers, cookie)
             .await
     }
 

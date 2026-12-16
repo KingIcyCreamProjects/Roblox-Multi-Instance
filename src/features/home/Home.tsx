@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Compass, Play } from "lucide-react";
-import type { CSSProperties, MouseEvent } from "react";
+import { memo, useMemo, type CSSProperties, type MouseEvent } from "react";
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
 import { Avatar } from "@/features/accounts/Avatar";
@@ -126,10 +126,11 @@ function Hero({ g, list }: { g: HeroGame; list: AccountsList }) {
   const { play } = usePlay();
   const block = useLaunchBlock();
   const bloom = useBloom(g.thumbnail);
-  const live = new Set(list.accounts.map((a) => a.id));
-  const last = lastLaunchSet().filter((id) => live.has(id));
-  // the current selection wins, like the tray's recents; else the last launched set
-  const ids = sel.length ? sel : last;
+  const ids = useMemo(() => {
+    if (sel.length) return sel;
+    const live = new Set(list.accounts.map((a) => a.id));
+    return lastLaunchSet().filter((id) => live.has(id));
+  }, [sel, list.accounts]);
   return (
     <section aria-labelledby="home-hero" className="@container relative isolate">
       <Thumb
@@ -213,7 +214,7 @@ function HeroSkeleton() {
 
 const strip = "-mx-8 flex snap-x snap-mandatory scroll-px-8 gap-4 overflow-x-auto px-8 pt-1 pb-3";
 
-function JumpBackIn({
+const JumpBackIn = memo(function JumpBackIn({
   recents,
 }: {
   recents: { placeId: number; name: string; thumbnail: string | null; lastPlayedAt: string }[];
@@ -246,7 +247,7 @@ function JumpBackIn({
       </ul>
     </section>
   );
-}
+});
 
 const dot = { online: "bg-online", in_game: "bg-ingame" } as const;
 
@@ -254,10 +255,15 @@ function OnlineNow({ list }: { list: AccountsList }) {
   const sel = useUi((u) => u.sel);
   const setSel = useUi((u) => u.setSel);
   const { play } = usePlay();
-  const online = list.accounts.filter(
-    (a) => a.presence?.state === "online" || a.presence?.state === "in_game",
+  const online = useMemo(
+    () =>
+      list.accounts.filter(
+        (a) => a.presence?.state === "online" || a.presence?.state === "in_game",
+      ),
+    [list.accounts],
   );
-  const order = online.map((a) => a.id);
+  const order = useMemo(() => online.map((a) => a.id), [online]);
+  const selSet = useMemo(() => new Set(sel.ids), [sel.ids]);
   const rove = useRoving(online.length);
   const pick = (e: MouseEvent, id: string) =>
     setSel(
@@ -273,7 +279,7 @@ function OnlineNow({ list }: { list: AccountsList }) {
       ) : (
         <ul className={strip} onKeyDown={rove.onKeyDown}>
           {online.map((a, i) => {
-            const on = sel.ids.includes(a.id);
+            const on = selSet.has(a.id);
             const state = a.presence!.state as keyof typeof dot;
             return (
               <li key={a.id} className="shrink-0 snap-start">

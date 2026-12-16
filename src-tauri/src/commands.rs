@@ -387,6 +387,16 @@ pub async fn settings_set(
     if patch.get("homelab").is_some() {
         let h = app.clone();
         tauri::async_runtime::spawn_blocking(move || crate::homelab::sync(&h));
+        crate::homelab::wake();
+    }
+    if patch.get("antiAfk").is_some() {
+        crate::antiafk::wake();
+    }
+    if patch.get("vault").is_some() {
+        crate::vault::wake_autolock();
+    }
+    if patch.get("presence").is_some() || patch.get("session").is_some() {
+        state.accounts.wake_sync();
     }
     let os = crate::shell::on_settings(&app, &patch).await;
     let auto_touched = patch.get("automation").is_some()
@@ -404,6 +414,13 @@ pub async fn settings_set(
     } else {
         Ok(())
     };
+    if auto_touched
+        || patch.get("relaunch").is_some()
+        || patch.get("clients").is_some()
+        || patch.get("presence").is_some()
+    {
+        state.automation.wake_relaunch();
+    }
 
     // Friend enabled / port may have changed too. Only friend patches wait on (and report)
     // its bind: a port held by another program must not stall unrelated saves.
@@ -449,6 +466,7 @@ pub async fn settings_set(
     // Remote access: listen, move or stop (and end a live session when switched off).
     if patch.get("remote").is_some() {
         state.remote.sync().await;
+        crate::remote::viewer::wake_push();
         state_changed(&app, &["remoteStatus"]);
     }
     // Coded errors (the page branches on them): the details go to the log. Autostart first:
@@ -1530,9 +1548,21 @@ pub async fn vault_create(
         Ok(())
     })
     .await?;
+    on_vault_unlocked(&app);
     state_changed(&app, &["vault"]);
     crate::accounts::cmds::emit_changed(&app);
     Ok(())
+}
+
+/// Wake idle-parked background loops that run only while the vault is unlocked.
+fn on_vault_unlocked(app: &tauri::AppHandle) {
+    let st = app.state::<AppState>();
+    crate::vault::wake_autolock();
+    st.accounts.wake_sync();
+    st.automation.wake_relaunch();
+    crate::remote::viewer::wake_push();
+    #[cfg(windows)]
+    crate::watcher::wake_retitle();
 }
 
 /// Remember-device side effects only follow a typed password: a passwordless (startup or
@@ -1660,6 +1690,7 @@ pub async fn vault_unlock(
     })
     .await?;
     log::info!("vault unlocked");
+    on_vault_unlocked(&app);
     state_changed(&app, &["vault"]);
     crate::accounts::cmds::emit_changed(&app);
     Ok(())
@@ -1864,6 +1895,7 @@ pub async fn vault_restore(
     })
     .await?;
     log::info!("vault restored from backup");
+    on_vault_unlocked(&app);
     state_changed(&app, &["vault"]);
     crate::accounts::cmds::emit_changed(&app);
     Ok(())

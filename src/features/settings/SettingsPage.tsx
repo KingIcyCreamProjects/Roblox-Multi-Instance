@@ -1,8 +1,9 @@
+import "@/lib/i18n/settings";
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Box, Check, Info, Lock, RotateCcw, Search, SlidersHorizontal, Zap } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { TabOrder } from "@/app/Tabs";
+import { TabOrder } from "@/app/TabOrder";
 import { KEY_SET, useSetSettings, useSettings } from "@/app/useSettings";
 import { Button } from "@/components/ui/Button";
 import {

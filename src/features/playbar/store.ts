@@ -41,12 +41,18 @@ export function namesServer(d: string): boolean {
 }
 
 const LAST_SET = "rmi.lastLaunchSet";
+let lastSetRaw: string | null | undefined;
+let lastSetParsed: string[] = [];
 
 /** Account ids of the last launch (Home's "Play N accounts"). */
 export function lastLaunchSet(): string[] {
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(LAST_SET) ?? "[]");
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    const raw = localStorage.getItem(LAST_SET);
+    if (raw === lastSetRaw) return lastSetParsed;
+    const v: unknown = JSON.parse(raw ?? "[]");
+    lastSetRaw = raw;
+    lastSetParsed = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    return lastSetParsed;
   } catch {
     return [];
   }
@@ -54,7 +60,10 @@ export function lastLaunchSet(): string[] {
 
 export function saveLaunchSet(ids: string[]) {
   try {
-    localStorage.setItem(LAST_SET, JSON.stringify(ids));
+    const raw = JSON.stringify(ids);
+    localStorage.setItem(LAST_SET, raw);
+    lastSetRaw = raw;
+    lastSetParsed = [...ids];
   } catch {
     /* storage unavailable: Home falls back to the current selection */
   }

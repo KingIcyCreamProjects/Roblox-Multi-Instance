@@ -1,11 +1,13 @@
 import clsx from "clsx";
 import { X } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { AnimatePresence } from "motion/react";
+import * as m from "motion/react-m";
+import { memo, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { useUi } from "@/app/store";
 import { t } from "@/lib/i18n";
+import { MotionFeatures } from "@/lib/motion";
 import { Button } from "./ui/Button";
 
 type Toast = {
@@ -66,7 +68,7 @@ function Item({ x, dismiss }: { x: Toast; dismiss: (id: number) => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paused, dismiss, x.id]);
   return (
-    <motion.div
+    <m.div
       layout
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
@@ -100,42 +102,45 @@ function Item({ x, dismiss }: { x: Toast; dismiss: (id: number) => void }) {
       >
         <X size={14} strokeWidth={1.75} />
       </button>
-    </motion.div>
+    </m.div>
   );
 }
 
 /** Bottom-right, above the Play bar (`playbar`), the Settings save bar (4rem) or the window edge.
  * The region is a polite live region, so toasts are announced (each on its own, not the stack). */
-export function Toaster({ playbar = true }: { playbar?: boolean }) {
-  const { items, dismiss } = useToasts();
+export const Toaster = memo(function Toaster({ playbar = true }: { playbar?: boolean }) {
+  const items = useToasts((s) => s.items);
+  const dismiss = useToasts((s) => s.dismiss);
   const route = useUi((u) => u.route);
   // Portaled to body so it is not trapped under dialog scrims by .app-win's stacking context.
   // data-modal-pass: pressing a toast does not close an open sheet (see useModalFocus).
   return createPortal(
-    <div
-      role="status"
-      aria-live="polite"
-      aria-atomic={false}
-      aria-label={t("toast.region")}
-      data-modal-pass
-      className={clsx(
-        "pointer-events-none fixed right-7 z-[60] flex w-[21.25rem] max-w-[calc(100vw-3.5rem)] flex-col items-end gap-2",
-        playbar
-          ? "bottom-[calc(var(--playbar-h)+12px)]"
-          : route === "settings"
-            ? "bottom-[calc(4rem+12px)]"
-            : // Automation's message bar (56px plus its 20px margin)
-              route === "automation"
-              ? "bottom-[calc(4.75rem+12px)]"
-              : "bottom-3",
-      )}
-    >
-      <AnimatePresence initial={false}>
-        {items.map((x) => (
-          <Item key={x.id} x={x} dismiss={dismiss} />
-        ))}
-      </AnimatePresence>
-    </div>,
+    <MotionFeatures>
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic={false}
+        aria-label={t("toast.region")}
+        data-modal-pass
+        className={clsx(
+          "pointer-events-none fixed right-7 z-[60] flex w-[21.25rem] max-w-[calc(100vw-3.5rem)] flex-col items-end gap-2",
+          playbar
+            ? "bottom-[calc(var(--playbar-h)+12px)]"
+            : route === "settings"
+              ? "bottom-[calc(4rem+12px)]"
+              : // Automation's message bar (56px plus its 20px margin)
+                route === "automation"
+                ? "bottom-[calc(4.75rem+12px)]"
+                : "bottom-3",
+        )}
+      >
+        <AnimatePresence initial={false}>
+          {items.map((x) => (
+            <Item key={x.id} x={x} dismiss={dismiss} />
+          ))}
+        </AnimatePresence>
+      </div>
+    </MotionFeatures>,
     document.body,
   );
-}
+});

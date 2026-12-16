@@ -1,3 +1,4 @@
+import "@/lib/i18n/automation";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { call } from "@/lib/ipc";

@@ -1,3 +1,4 @@
+import "@/lib/i18n/discover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { ExternalLink, Search, X } from "lucide-react";

@@ -1,3 +1,4 @@
+import "@/lib/i18n/tools";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   cloneElement,

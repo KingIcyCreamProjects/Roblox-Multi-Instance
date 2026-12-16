@@ -71,9 +71,14 @@ export const namesHidden = (qc: QueryClient) =>
   !qc.getQueryData<VaultStatus>(["vault"])?.unlocked ||
   qc.getQueryData<Settings>(["settings"])?.ui.showUsernames === false;
 
-export function useAccounts() {
+export function useAccounts<T = AccountsList>(select?: (l: AccountsList) => T) {
   // silent: the screen shows its own error state with Retry, not the shell banner
-  return useQuery({ queryKey: KEY, queryFn: () => call("accounts_list"), meta: { silent: true } });
+  return useQuery({
+    queryKey: KEY,
+    queryFn: () => call("accounts_list"),
+    select,
+    meta: { silent: true },
+  });
 }
 
 /** Backend events: list changes refetch; sign-in results toast. Mount once, in App (survives a lock). */

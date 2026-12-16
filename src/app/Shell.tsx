@@ -12,7 +12,7 @@ import { PlayBar, RunningBar } from "@/features/playbar/PlayBar";
 import { useLaunch } from "@/features/playbar/usePlay";
 import { tourSteps } from "@/features/onboarding/steps";
 import { useUpdateLog, useWhatsNew } from "@/features/updates/store";
-import { UpdateBanner } from "@/features/updates/UpdateGate";
+import { UpdateBanner } from "@/features/updates/UpdateBanner";
 import { Palette } from "./Palette";
 import { Tabs, tabOrder } from "./Tabs";
 import { TitleBar } from "./TitleBar";
@@ -112,8 +112,9 @@ function SelectionPruner() {
   const { data: list } = useAccounts();
   useEffect(() => {
     if (!list) return;
-    const live = new Set(list.accounts.map((a) => a.id));
     const cur = useUi.getState().sel;
+    if (!cur.ids.length && !cur.cursor && !cur.anchor) return;
+    const live = new Set(list.accounts.map((a) => a.id));
     if (cur.ids.some((id) => !live.has(id)) || (cur.cursor && !live.has(cur.cursor)))
       useUi.getState().setSel({
         ids: cur.ids.filter((id) => live.has(id)),
@@ -124,12 +125,19 @@ function SelectionPruner() {
   return null;
 }
 
+/** Isolates What's-New check subscriptions from Shell re-renders. */
+function WhatsNewEffect() {
+  useWhatsNew();
+  return null;
+}
+
 /** Isolates PlayBar / RunningBar / Toaster subscriptions from Shell re-renders. */
 function PlaybarSlot({ route }: { route: Route }) {
-  const { data: count } = useAccounts();
+  // boolean selector: presence/session ticks never re-render PlaybarSlot, PlayBar or Toaster
+  const { data: hasAccounts } = useAccounts((l) => l.accounts.length !== 0);
   const running = useLaunch((l) => !!l.batch);
   // no accounts yet: the empty state's Sign in is the only action, no Play bar under it
-  const playbar = (route === "accounts" || route === "home") && count?.accounts.length !== 0;
+  const playbar = (route === "accounts" || route === "home") && hasAccounts !== false;
   return (
     <>
       {playbar ? <PlayBar /> : running && <RunningBar />}
@@ -197,7 +205,6 @@ let recoveredShown = false;
 
 export function Shell() {
   // appearance: App applies it (gates included); the Shell always renders inside App
-  useWhatsNew();
   // once per app start (a lock/unlock remounts the Shell): corrupt settings were reset
   const { data: info } = useQuery({ queryKey: ["info"], queryFn: () => call("app_info") });
   useEffect(() => {
@@ -271,6 +278,7 @@ export function Shell() {
     <div className="app-win flex flex-col">
       <div className="grain" aria-hidden />
       <SelectionPruner />
+      <WhatsNewEffect />
       <TitleBar os={caps?.os}>
         <Tabs automation={!!s?.automation.enabled} />
       </TitleBar>

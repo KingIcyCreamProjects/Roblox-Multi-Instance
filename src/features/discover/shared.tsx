@@ -1,3 +1,4 @@
+import "@/lib/i18n/discover";
 import clsx from "clsx";
 import { RefreshCw } from "lucide-react";
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -63,8 +64,12 @@ export const joinLink = (placeId: number, jobId: string) => {
   return u.href;
 };
 
-const compact = new Intl.NumberFormat(LOCALE, { notation: "compact", maximumFractionDigits: 1 });
-export const fmtCount = (n: number) => compact.format(n);
+let compact: Intl.NumberFormat | undefined;
+export const fmtCount = (n: number) =>
+  (compact ??= new Intl.NumberFormat(LOCALE, {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  })).format(n);
 export const fmtPct = (r: number) => `${Math.round(r * 100)}%`;
 
 export function useDebounced<T>(value: T, ms: number) {

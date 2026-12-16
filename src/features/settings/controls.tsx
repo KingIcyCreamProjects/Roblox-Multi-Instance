@@ -1,3 +1,4 @@
+import "@/lib/i18n/settings";
 import * as Switch from "@radix-ui/react-switch";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";

@@ -3,7 +3,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { t } from "@/lib/i18n";
 import type { Settings } from "@/lib/ipc";
 import { mockVault, resetVaultMock } from "@/lib/mock";
-import { DEFAULT_ORDER, TabOrder, tabOrder } from "./Tabs";
+import { TabOrder } from "./TabOrder";
+import { DEFAULT_ORDER, tabOrder } from "./Tabs";
 
 const with_ = (tabOrder: string[]) => ({ ui: { tabOrder } }) as unknown as Settings;
 

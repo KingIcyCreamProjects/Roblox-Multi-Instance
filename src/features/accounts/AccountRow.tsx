@@ -1,3 +1,4 @@
+import "@/lib/i18n/accounts";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import { useSortable } from "@dnd-kit/sortable";

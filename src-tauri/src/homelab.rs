@@ -7,12 +7,20 @@
 use crate::AppState;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Listener, Manager};
+use tokio::sync::Notify;
 
 const FILE: &str = "homelab.json";
 const ALIVE: Duration = Duration::from_secs(60);
+
+static WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+/// Wake the HomeLab export loop (settings toggle or account/vault change).
+pub fn wake() {
+    WAKE.notify_one();
+}
 
 /// Last written `accounts` JSON and when. Held for a whole sync: one writer at a time.
 static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
@@ -121,33 +129,47 @@ pub fn sync(app: &AppHandle) {
     }
 }
 
-/// Every 15 s, and coalesced on account list changes (unlock emits that too).
+fn active(app: &AppHandle) -> bool {
+    let st = app.state::<AppState>();
+    let on = st
+        .settings
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .pointer("/homelab/export")
+        == Some(&Value::Bool(true));
+    on && st
+        .vault
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some()
+}
+
+/// Every 15 s while export is enabled and the vault is unlocked; parks on `WAKE` otherwise.
 pub fn spawn(app: AppHandle) {
-    let wake = Arc::new((Mutex::new(false), Condvar::new()));
-    let w2 = wake.clone();
-    app.listen_any("accounts://changed", move |_| {
-        let mut dirty =
-            w2.0.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *dirty = true;
-        w2.1.notify_one();
-    });
-    std::thread::spawn(move || loop {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync(&app))).is_err() {
-            log::error!("homelab export panicked; continuing");
+    app.listen_any("accounts://changed", move |_| wake());
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let h = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync(&h))).is_err() {
+                    log::error!("homelab export panicked; continuing");
+                }
+            })
+            .await;
+
+            let notified = WAKE.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            if !active(&app) {
+                notified.await;
+            } else {
+                tokio::select! {
+                    _ = notified => {}
+                    _ = tokio::time::sleep(Duration::from_secs(15)) => {}
+                }
+            }
         }
-        let mut dirty = wake
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !*dirty {
-            let (g, _) = wake
-                .1
-                .wait_timeout(dirty, Duration::from_secs(15))
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            dirty = g;
-        }
-        *dirty = false;
     });
 }
 

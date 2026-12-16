@@ -1,13 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from "react";
 import { LockOpen } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { call, hasCode, type VaultStatus } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { GateHead } from "./GateHead";
 import { PasswordField } from "./PasswordField";
-import { Recovery } from "./Recovery";
 import { vaultError } from "./useVault";
+
+const Recovery = lazy(() => import("./Recovery").then((m) => ({ default: m.Recovery })));
 
 /**
  * `auto`: app-startup only. One passwordless attempt (OS-wrapped or remembered vault);
@@ -54,6 +55,12 @@ export function Unlock({
         queryFn: () => call("favorites_list"),
         meta: { silent: true },
       });
+      void qc.prefetchQuery({
+        queryKey: ["roblox"],
+        queryFn: () => call("roblox_status"),
+        staleTime: 30_000,
+        meta: { silent: true },
+      });
       await qc.invalidateQueries({ queryKey: ["vault"] });
     } catch (e) {
       // VAULT_WAS_LOCKED: a Lock (tray) cancelled this unlock. Lock wins; not an error.
@@ -96,7 +103,9 @@ export function Unlock({
               {t("vault.damaged.body")}
             </p>
           </GateHead>
-          <Recovery />
+          <Suspense fallback={null}>
+            <Recovery />
+          </Suspense>
         </div>
       </main>
     );
@@ -150,12 +159,14 @@ export function Unlock({
           </Button>
         </form>
         {damaged && (
-          <Recovery
-            onRestored={() => {
-              setError(null);
-              setDamaged(false);
-            }}
-          />
+          <Suspense fallback={null}>
+            <Recovery
+              onRestored={() => {
+                setError(null);
+                setDamaged(false);
+              }}
+            />
+          </Suspense>
         )}
       </div>
     </main>

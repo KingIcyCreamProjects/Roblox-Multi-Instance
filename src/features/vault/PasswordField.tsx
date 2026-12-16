@@ -1,6 +1,5 @@
 import clsx from "clsx";
 import { Eye, EyeOff, Lock } from "lucide-react";
-import { motion } from "motion/react";
 import { useId, useState, type ComponentProps } from "react";
 import { IconButton } from "@/components/ui/IconButton";
 import { t } from "@/lib/i18n";
@@ -25,12 +24,8 @@ export function PasswordField({ label, error, hint, showLabel, className, ...res
       >
         {label}
       </label>
-      {/* a short shake acknowledges a rejected password; MotionConfig drops it under reduced motion */}
-      <motion.div
-        className="relative"
-        animate={error ? { x: [0, -5, 5, -3, 3, 0] } : { x: 0 }}
-        transition={{ duration: 0.28, ease: "easeOut" }}
-      >
+      {/* a short shake acknowledges a rejected password; global reduced-motion CSS clamps it */}
+      <div className={clsx("relative", error && "animate-[pw-shake_280ms_ease-out]")}>
         <Lock
           size={15}
           strokeWidth={1.75}
@@ -63,7 +58,7 @@ export function PasswordField({ label, error, hint, showLabel, className, ...res
         >
           {shown ? <EyeOff size={16} strokeWidth={1.75} /> : <Eye size={16} strokeWidth={1.75} />}
         </IconButton>
-      </motion.div>
+      </div>
       {note && (
         <p
           id={`${id}-note`}

@@ -129,11 +129,41 @@ mod sys {
     }
 
     /// Watcher-off path: game windows first (no process snapshot), command lines only of
-    /// the few whose title may be wrong. `accounts`: (tracker id, username).
-    pub fn retitle_all(accounts: &[(String, String)], hidden: bool, unlocked: &dyn Fn() -> bool) {
-        for (pid, h) in w::all_game_windows() {
-            let cur = w::title(h);
-            if !super::retitle_candidate(&cur, hidden, accounts) {
+    /// the few whose title may be wrong. Returns early without locking or cloning the vault
+    /// when no Roblox game windows exist (the common idle case).
+    pub fn retitle_all(st: &crate::AppState, hidden: bool, unlocked: &dyn Fn() -> bool) {
+        let wins = w::all_game_windows();
+        if wins.is_empty() {
+            return;
+        }
+        // When names are visible, only windows titled "Roblox" can ever need retitling.
+        let titled: Vec<(u32, windows_sys::Win32::Foundation::HWND, String)> = wins
+            .into_iter()
+            .filter_map(|(pid, h)| {
+                let cur = w::title(h);
+                if !hidden && cur.trim() != "Roblox" {
+                    return None;
+                }
+                Some((pid, h, cur))
+            })
+            .collect();
+        if titled.is_empty() {
+            return;
+        }
+        let accounts: Vec<(String, String)> = match super::super::lock(&st.vault).as_ref() {
+            Some(v) => v
+                .payload()
+                .accounts
+                .iter()
+                .map(|a| (a.tracker_id.clone(), a.username.clone()))
+                .collect(),
+            None => return,
+        };
+        if accounts.is_empty() {
+            return;
+        }
+        for (pid, h, cur) in titled {
+            if !super::retitle_candidate(&cur, hidden, &accounts) {
                 continue;
             }
             let Some(tr) = w::cmdline(pid).and_then(|c| super::tracker_from_cmdline(&c)) else {
@@ -314,41 +344,69 @@ fn retitle_candidate(cur: &str, hidden: bool, accounts: &[(String, String)]) -> 
     }
 }
 
+#[cfg(windows)]
+static RETITLE_WAKE: std::sync::LazyLock<tokio::sync::Notify> =
+    std::sync::LazyLock::new(tokio::sync::Notify::new);
+
+/// Wake the Windows watcher-off retitle task (watcher toggle, privacy toggle, vault unlock).
+#[cfg(windows)]
+pub fn wake_retitle() {
+    RETITLE_WAKE.notify_one();
+}
+
 /// Windows: re-apply launch titles every 6 s while the watcher is off (its scan does it
-/// when on) and the vault is unlocked.
+/// when on) and the vault is unlocked. Parks with zero wakeups while watching or locked.
 #[cfg(windows)]
 pub fn spawn_retitle(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_secs(6));
-        let st = app.state::<crate::AppState>();
-        let (watching, hidden) = {
-            let s = super::lock(&st.settings);
-            (
-                s.pointer("/watcher/enabled") == Some(&serde_json::Value::Bool(true)),
-                crate::settings::names_hidden(&s),
-            )
-        };
-        if watching {
-            continue;
-        }
-        let accounts: Vec<(String, String)> = match super::lock(&st.vault).as_ref() {
-            Some(v) => v
-                .payload()
-                .accounts
-                .iter()
-                .map(|a| (a.tracker_id.clone(), a.username.clone()))
-                .collect(),
-            None => continue,
-        };
-        // catch_unwind: debug builds only (release aborts on panic).
-        let is_unlocked = || super::lock(&st.vault).is_some();
-        if !accounts.is_empty()
-            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                sys::retitle_all(&accounts, hidden, &is_unlocked)
-            }))
-            .is_err()
-        {
-            log::error!("retitle pass panicked; continuing");
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let notified = RETITLE_WAKE.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let (watching, unlocked) = {
+                let st = app.state::<crate::AppState>();
+                let watching = super::lock(&st.settings).pointer("/watcher/enabled")
+                    == Some(&serde_json::Value::Bool(true));
+                let unlocked = super::lock(&st.vault).is_some();
+                (watching, unlocked)
+            };
+            if watching || !unlocked {
+                notified.await;
+                continue;
+            }
+            tokio::select! {
+                _ = notified => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(6)) => {}
+            }
+            let h = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let st = h.state::<crate::AppState>();
+                let is_unlocked = || super::lock(&st.vault).is_some();
+                if !is_unlocked() {
+                    return;
+                }
+                // Re-read watching/hidden in case they flipped during the sleep.
+                let (watching, hidden_now) = {
+                    let s = super::lock(&st.settings);
+                    (
+                        s.pointer("/watcher/enabled") == Some(&serde_json::Value::Bool(true)),
+                        crate::settings::names_hidden(&s),
+                    )
+                };
+                if watching {
+                    return;
+                }
+                // catch_unwind: debug builds only (release aborts on panic).
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    sys::retitle_all(st.inner(), hidden_now, &is_unlocked)
+                }))
+                .is_err()
+                {
+                    log::error!("retitle pass panicked; continuing");
+                }
+            })
+            .await;
         }
     });
 }
@@ -584,6 +642,28 @@ impl Scanner {
 
     fn scan(&mut self, app: &AppHandle) {
         let st = app.state::<crate::AppState>();
+        let w = &st.watcher;
+        // Fast idle path on Windows: when nothing is tracked and startup snapshot is done,
+        // one zero-alloc Toolhelp snapshot skips sysinfo's full process-table diff, vault
+        // snapshot cloning, and EnumWindows completely when 0 Roblox processes exist.
+        #[cfg(windows)]
+        if self.tracks.is_empty() && w.existing.get().is_some() {
+            match crate::platform::windows::process_ids(PROCESS_NAME) {
+                None => {
+                    log::warn!("watcher: process snapshot incomplete; skipping scan");
+                    return;
+                }
+                Some(pids) if pids.is_empty() => {
+                    self.cmd_cache.clear();
+                    let mut sh = super::lock(&w.shared);
+                    if self.live() {
+                        sh.clients.clear();
+                    }
+                    return;
+                }
+                Some(_) => {}
+            }
+        }
         let (cfg, names_hidden) = {
             let s = st
                 .settings
@@ -592,21 +672,6 @@ impl Scanner {
             (Cfg::from_settings(&s), crate::settings::names_hidden(&s))
         };
         let lookup = VaultLookup(app.clone());
-        // Single vault snapshot per scan: tracker -> (id, username, friend_paused).
-        let vault_snap: Option<HashMap<String, (String, String, bool)>> =
-            super::lock(&st.vault).as_ref().map(|v| {
-                v.payload()
-                    .accounts
-                    .iter()
-                    .map(|a| {
-                        (
-                            a.tracker_id.clone(),
-                            (a.id.clone(), a.username.clone(), a.friend_paused),
-                        )
-                    })
-                    .collect()
-            });
-        let unlocked = vault_snap.is_some();
         // Pass 1: cheap name-only refresh (no OpenProcess handles for unrelated processes).
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -628,6 +693,33 @@ impl Scanner {
             .filter(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
             .map(|p| p.pid())
             .collect();
+        // Fast idle path on all OSes when no Roblox processes exist and nothing is tracked.
+        if pids.is_empty() && self.tracks.is_empty() {
+            self.cmd_cache.clear();
+            if w.existing.get().is_none() {
+                let _ = w.existing.set(HashSet::new());
+            }
+            let mut sh = super::lock(&w.shared);
+            if self.live() {
+                sh.clients.clear();
+            }
+            return;
+        }
+        // Single vault snapshot per scan (only when Roblox processes or active tracks exist).
+        let vault_snap: Option<HashMap<String, (String, String, bool)>> =
+            super::lock(&st.vault).as_ref().map(|v| {
+                v.payload()
+                    .accounts
+                    .iter()
+                    .map(|a| {
+                        (
+                            a.tracker_id.clone(),
+                            (a.id.clone(), a.username.clone(), a.friend_paused),
+                        )
+                    })
+                    .collect()
+            });
+        let unlocked = vault_snap.is_some();
         // Pass 2: memory only for Roblox clients.
         if !pids.is_empty() {
             self.sys.refresh_processes_specifics(
@@ -679,7 +771,6 @@ impl Scanner {
             let _ = st.watcher.existing.set(keys.clone());
         }
         // Prune exited clients BEFORE log picking so their logs leave `claimed` immediately.
-        let w = &st.watcher;
         self.tracks.retain(|k, t| {
             let alive = keys.contains(k);
             if !alive {
@@ -691,14 +782,16 @@ impl Scanner {
             alive
         });
         let mut main_win: HashMap<u32, Win> = HashMap::new();
-        for (pid, w) in windows_of(&keys.iter().map(|k| k.0).collect()) {
-            let visible_titled = !w.title.is_empty();
-            if visible_titled
-                && main_win
-                    .get(&pid)
-                    .is_none_or(|b| (w.is_game, w.area()) > (b.is_game, b.area()))
-            {
-                main_win.insert(pid, w);
+        if !keys.is_empty() {
+            for (pid, w) in windows_of(&keys.iter().map(|k| k.0).collect()) {
+                let visible_titled = !w.title.is_empty();
+                if visible_titled
+                    && main_win
+                        .get(&pid)
+                        .is_none_or(|b| (w.is_game, w.area()) > (b.is_game, b.area()))
+                {
+                    main_win.insert(pid, w);
+                }
             }
         }
         let existing = st.watcher.existing.get();

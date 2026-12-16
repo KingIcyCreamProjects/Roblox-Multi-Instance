@@ -1,3 +1,4 @@
+import "@/lib/i18n/accounts";
 import * as Toggle from "@radix-ui/react-toggle-group";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import type { LaunchMode } from "@/lib/ipc";

@@ -1,3 +1,4 @@
+import "@/lib/i18n/automation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";

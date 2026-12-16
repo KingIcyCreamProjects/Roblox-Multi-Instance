@@ -1,6 +1,12 @@
 import { create } from "zustand";
 import { merge } from "@/app/useSettings";
-import { nest } from "./catalog";
+
+/** {a:{b:1}} from ("a.b", 1) */
+export const nest = (path: string, v: unknown): Record<string, unknown> =>
+  path
+    .split(".")
+    .reverse()
+    .reduce<unknown>((acc, k) => ({ [k]: acc }), v) as Record<string, unknown>;
 
 /** Unsaved edits by dotted settings path. Lives outside the page so a remount keeps them. */
 type Draft = {

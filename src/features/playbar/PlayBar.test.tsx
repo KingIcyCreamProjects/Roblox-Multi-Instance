@@ -2,6 +2,7 @@ import * as Tooltip from "@radix-ui/react-tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Profiler } from "react";
 import { MotionConfig } from "motion/react";
 import { useUi } from "@/app/store";
 import { Toaster, useToasts } from "@/components/Toasts";
@@ -500,4 +501,73 @@ test("a failed launch_cancel toasts the error", async () => {
   vi.spyOn(ipc, "call").mockRejectedValueOnce(new Error("launch_cancel: Batch not found."));
   act(() => usePlay().cancel());
   expect(await screen.findByText("Batch not found.")).toBeInTheDocument();
+});
+
+test("idle presence updates do not re-render PlayBar when selection summary is unchanged", async () => {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const initial = await ipc.call("accounts_list");
+  const signedIn = initial.accounts.find((a) => a.session !== "pending")!;
+  qc.setQueryData(["vault"], { unlocked: true });
+  qc.setQueryData(["accounts"], initial);
+  qc.setQueryData(["caps"], await ipc.call("platform_capabilities"));
+  qc.setQueryData(["roblox"], await ipc.call("roblox_status"));
+  useUi.setState({ sel: { ids: [signedIn.id], anchor: signedIn.id, cursor: signedIn.id } });
+
+  let renders = 0;
+  render(
+    <QueryClientProvider client={qc}>
+      <MotionConfig reducedMotion="always">
+        <Tooltip.Provider>
+          <Profiler id="playbar" onRender={() => void renders++}>
+            <PlayBar />
+          </Profiler>
+        </Tooltip.Provider>
+      </MotionConfig>
+    </QueryClientProvider>,
+  );
+  await ready();
+  renders = 0;
+
+  // Simulate 3 presence ticks mutating presence on accounts without changing selection/session/targets.
+  for (let i = 0; i < 3; i++) {
+    act(() => {
+      qc.setQueryData<AccountsList>(["accounts"], (prev) =>
+        prev
+          ? {
+              ...prev,
+              accounts: prev.accounts.map((a) => ({
+                ...a,
+                presence: {
+                  state: i % 2 === 0 ? "in_game" : "online",
+                  placeId: 123,
+                  universeId: 456,
+                  gameName: `Game ${i}`,
+                  jobId: null,
+                  updatedAt: new Date(1_700_000_000_000 + i * 30_000).toISOString(),
+                },
+              })),
+            }
+          : prev,
+      );
+    });
+  }
+  expect(renders).toBe(0);
+
+  // A real session-state change still updates PlayBar immediately.
+  act(() => {
+    qc.setQueryData<AccountsList>(["accounts"], (prev) =>
+      prev
+        ? {
+            ...prev,
+            accounts: prev.accounts.map((a) =>
+              a.id === signedIn.id ? { ...a, session: "pending" } : a,
+            ),
+          }
+        : prev,
+    );
+  });
+  await waitFor(() => expect(playBtn()).toHaveAttribute("aria-disabled", "true"));
+  expect(renders).toBeGreaterThan(0);
 });

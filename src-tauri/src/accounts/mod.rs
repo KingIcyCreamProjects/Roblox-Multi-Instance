@@ -829,9 +829,14 @@ pub struct Runtime {
     pub validating: std::sync::atomic::AtomicBool,
     /// Decrypted legacy import awaiting commit (secrets zeroize on drop).
     pub import: Mutex<Option<crate::import::cmds::Preview>>,
+    /// Wakes `presence_loop` and `validate_loop` on unlock or `/presence` / `/session` settings edits.
+    pub sync_wake: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl Runtime {
+    pub fn wake_sync(&self) {
+        self.sync_wake.notify_waiters();
+    }
     /// Clears all in-memory state (safe to run while holding `st.vault`: no OS/blocking I/O).
     /// Returns the bumped `clip_seq` so the caller can clear the OS clipboard right after
     /// dropping `st.vault` without racing a newer post-unlock copy.

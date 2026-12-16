@@ -296,6 +296,8 @@ struct Inner {
     desk: Arc<dyn Desk>,
     bound: Mutex<Option<SocketAddr>>,
     hook: RwLock<Option<Hook>>,
+    /// Fired (outside peer/host locks) when elsewhere/targets data actually changes.
+    peer_hook: RwLock<Option<Hook>>,
     pre_auth: Arc<tokio::sync::Semaphore>,
     /// Last Stop at the device (`STOP_HOLD`).
     stopped_at: Mutex<Option<Instant>>,
@@ -434,6 +436,17 @@ impl Inner {
         }
     }
 
+    fn peers_changed(&self) {
+        let h = self
+            .peer_hook
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(h) = h {
+            h();
+        }
+    }
+
     /// The store's bytes and their place in line. Under the `store` lock: that is the order
     /// the changes happened in.
     /// `id` (a paired entry's short hash) was not removed this session.
@@ -546,19 +559,28 @@ impl Inner {
     /// Clear all peer report/queue state for a removed, replaced, or evicted paired id.
     fn drop_peer_state(&self, id: &str) {
         lock(&self.unpaired).insert(id.to_owned());
-        lock(&self.peers).remove(id);
+        let removed = lock(&self.peers).remove(id).is_some();
         lock(&self.wants).remove(id);
         lock(&self.carried).retain(|(k, _), _| k != id);
         lock(&self.launches).remove(id);
         self.tick.notify_waiters();
+        if removed {
+            self.peers_changed();
+        }
     }
 
     /// Drops `ids` from what the computer at `ip` last said it runs (both directions).
     fn forget(&self, ip: &str, ids: &[u64]) {
+        let mut changed = false;
         for m in [&self.hosts, &self.peers] {
             for r in lock(m).values_mut().filter(|r| r.ip == ip) {
+                let before = r.ids.len();
                 r.ids.retain(|i| !ids.contains(i));
+                changed |= r.ids.len() != before;
             }
+        }
+        if changed {
+            self.peers_changed();
         }
     }
 }
@@ -627,6 +649,7 @@ impl Remote {
                 desk,
                 bound: Mutex::default(),
                 hook: RwLock::default(),
+                peer_hook: RwLock::default(),
                 pre_auth: Arc::new(tokio::sync::Semaphore::new(MAX_PRE_AUTH)),
                 stopped_at: Mutex::default(),
                 downloads: Mutex::default(),
@@ -648,6 +671,15 @@ impl Remote {
     /// Called whenever the status the UI shows changes (session, pairing, listener).
     pub fn set_hook(&self, h: Hook) {
         *self.c.hook.write().unwrap_or_else(PoisonError::into_inner) = Some(h);
+    }
+
+    /// Called whenever paired computers' reported accounts or handover targets change.
+    pub fn set_peer_hook(&self, h: Hook) {
+        *self
+            .c
+            .peer_hook
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(h);
     }
 
     pub fn enabled(&self) -> bool {
@@ -694,7 +726,17 @@ impl Remote {
             handover: true,
             launch,
         };
-        lock(&self.c.hosts).insert(ip.into(), r);
+        let changed = {
+            let mut g = lock(&self.c.hosts);
+            let same = g.get(ip).is_some_and(|p| {
+                p.name == r.name && p.ids == r.ids && p.ip == r.ip && p.launch == r.launch
+            });
+            g.insert(ip.into(), r);
+            !same
+        };
+        if changed {
+            self.c.peers_changed();
+        }
     }
 
     pub fn set_local(&self, l: Arc<dyn handover::Local>) {
@@ -801,12 +843,18 @@ impl Remote {
             })
             .collect();
         // Gone from where it let go: not offered there again until that computer's next report.
+        let mut changed = false;
         for m in [&self.c.hosts, &self.c.peers] {
             for r in lock(m).values_mut() {
                 for (_, v) in by.iter().zip(&gone).filter(|(g, _)| g.0 == r.ip) {
+                    let before = r.ids.len();
                     r.ids.retain(|i| !v.contains(i));
+                    changed |= r.ids.len() != before;
                 }
             }
+        }
+        if changed {
+            self.c.peers_changed();
         }
         if out.is_empty() {
             return Err(why.unwrap_or_else(|| "The other computer could not close them.".into()));
@@ -1046,9 +1094,12 @@ impl Remote {
             }
         }
         // Gone from where they ran: not listed there until that computer's next report.
+        let mut changed = false;
         for m in [&self.c.hosts, &self.c.peers] {
             for r in lock(m).values_mut().filter(|r| r.ip != ip) {
+                let before = r.ids.len();
                 r.ids.retain(|i| !started.contains(i) || still.contains(i));
+                changed |= r.ids.len() != before;
             }
             // On the target at once: "Run on" it again would launch it twice there.
             for r in lock(m).values_mut().filter(|r| r.ip == ip) {
@@ -1057,8 +1108,14 @@ impl Remote {
                     .filter(|i| !r.ids.contains(i))
                     .copied()
                     .collect();
-                r.ids.extend(new);
+                if !new.is_empty() {
+                    changed = true;
+                    r.ids.extend(new);
+                }
             }
+        }
+        if changed {
+            self.c.peers_changed();
         }
         Ok(handover::Sent {
             started,
@@ -1194,7 +1251,9 @@ impl Remote {
 
     /// This computer forgot its token for `ip`: what that computer answered goes too.
     pub fn forget_host(&self, ip: &str) {
-        lock(&self.c.hosts).remove(ip);
+        if lock(&self.c.hosts).remove(ip).is_some() {
+            self.c.peers_changed();
+        }
     }
 
     /// Stop button (indicator, Settings): ends the live session; new ones are refused for
@@ -1304,13 +1363,11 @@ async fn ip_changed(ip: std::net::IpAddr) {
     }
     loop {
         tokio::time::sleep(RETRY).await;
-        let now = tokio::task::spawn_blocking(|| {
-            crate::friend::tailscale::status_json()
-                .and_then(|j| crate::friend::tailscale::self_ipv4(&j))
-        })
-        .await
-        .ok()
-        .flatten();
+        // Share the 5 s status cache with the viewer push loop so Tailscale CLI is not spawned twice.
+        let now = tokio::task::spawn_blocking(viewer::cached_self_ipv4)
+            .await
+            .ok()
+            .flatten();
         // no answer (a CLI hiccup) is not a change; the next tick sees a real one
         if now.is_some_and(|n| std::net::IpAddr::V4(n) != ip) {
             return;
@@ -1552,7 +1609,21 @@ async fn running(
                 v["launchOp"] = json!(lock(&c.acks).get(&id).map(|s| s.op));
             }
         }
-        lock(&c.peers).insert(id.clone(), r);
+        let mut peers = lock(&c.peers);
+        let same = peers.get(&id).is_some_and(|p| {
+            p.name == r.name
+                && p.ids == r.ids
+                && p.ip == r.ip
+                && p.handover == r.handover
+                && p.launch == r.launch
+        });
+        peers.insert(id.clone(), r);
+        drop(peers);
+        drop(launches);
+        drop(wants);
+        if !same {
+            c.peers_changed();
+        }
     }
     c.tick.notify_waiters();
     Ok(Json(v).into_response())

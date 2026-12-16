@@ -140,8 +140,9 @@ export const pendingIn = (text: string) =>
 /** Cookie-shaped tokens in arbitrary dropped text, one per line. */
 export const cookiesIn = (text: string) => text.match(/_\|WARNING:[^\s"';,]+/g) ?? [];
 
-const rtf = new Intl.RelativeTimeFormat(LOCALE, { numeric: "auto" });
+let rtf: Intl.RelativeTimeFormat | undefined;
 export function ago(iso: string, now = Date.now()) {
+  const fmt = (rtf ??= new Intl.RelativeTimeFormat(LOCALE, { numeric: "auto" }));
   const s = (new Date(iso).getTime() - now) / 1000;
   const steps: [Intl.RelativeTimeFormatUnit, number][] = [
     ["year", 31536000],
@@ -151,8 +152,8 @@ export function ago(iso: string, now = Date.now()) {
     ["minute", 60],
   ];
   for (const [unit, sec] of steps)
-    if (Math.abs(s) >= sec) return rtf.format(Math.round(s / sec), unit);
-  return rtf.format(0, "second");
+    if (Math.abs(s) >= sec) return fmt.format(Math.round(s / sec), unit);
+  return fmt.format(0, "second");
 }
 
 export const initials = (a: AccountView) =>

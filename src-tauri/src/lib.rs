@@ -422,7 +422,7 @@ pub fn run() {
             }
             accounts::sync::spawn(app.handle().clone());
             let h = app.handle().clone();
-            std::thread::spawn(move || accounts::signin::clean_temp_dirs(&h));
+            tauri::async_runtime::spawn_blocking(move || accounts::signin::clean_temp_dirs(&h));
             log::info!(
                 "Roblox Multi Instance {} starting",
                 env!("CARGO_PKG_VERSION")
@@ -463,21 +463,17 @@ pub fn run() {
             }
             let h = app.handle().clone();
             remote.set_hook(Arc::new(move || remote::on_change(&h)));
+            let h = app.handle().clone();
+            remote.set_peer_hook(Arc::new(move || {
+                commands::state_changed(&h, &["elsewhere", "targets"]);
+            }));
             remote.set_local(Arc::new(remote::handover::AppLocal(app.handle().clone())));
             if remote.listens() {
                 let r = remote.clone();
                 tauri::async_runtime::spawn(async move { r.sync().await });
             }
             // Paired computers learn which accounts run here (their friend page names this one).
-            let h = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let mut tick = tokio::time::interval(remote::PUSH_EVERY);
-                loop {
-                    tick.tick().await;
-                    remote::viewer::push_running(&h).await;
-                    remote::viewer::push_accounts(&h).await;
-                }
-            });
+            remote::viewer::spawn_push(app.handle().clone());
             // Show the window & register tray before blocking holder/process-scan startup work.
             shell::init(app.handle());
             // Take mutex / cookie lock off the main thread, then start everything that can launch Roblox.

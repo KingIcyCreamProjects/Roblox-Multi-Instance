@@ -1,3 +1,4 @@
+import "@/lib/i18n/settings";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";

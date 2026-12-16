@@ -1,3 +1,4 @@
+import "@/lib/i18n/tour";
 import * as Dialog from "@radix-ui/react-dialog";
 import clsx from "clsx";
 import {
@@ -17,7 +18,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { useUi } from "@/app/store";
-import { TabOrder } from "@/app/Tabs";
+import { TabOrder } from "@/app/TabOrder";
 import { useSettings, useSetSettings } from "@/app/useSettings";
 import { Button } from "@/components/ui/Button";
 import { SCRIM } from "@/components/ui/Sheet";

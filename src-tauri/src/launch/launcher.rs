@@ -865,6 +865,8 @@ pub fn start_batch_each<H: Host>(
     if clear_pause && gen.current(&st.lock_gen) {
         st.automation.take_back(&account_ids);
     }
+    // Wake anti-AFK right away so a newly launched Roblox client is picked up without waiting.
+    crate::antiafk::wake();
     let batch_id = new_id();
     let token = CancellationToken::new();
     BATCHES

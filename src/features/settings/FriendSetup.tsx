@@ -1,3 +1,4 @@
+import "@/lib/i18n/settings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Check } from "lucide-react";

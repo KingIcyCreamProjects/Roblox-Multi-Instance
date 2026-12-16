@@ -1,3 +1,4 @@
+import "@/lib/i18n/grid";
 import type { GridLayout, GridSuggestion } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 

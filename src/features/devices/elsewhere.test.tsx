@@ -14,7 +14,7 @@ import { t } from "@/lib/i18n";
 import { mockRemote, mockVault, resetAccountsMock, resetVaultMock } from "@/lib/mock";
 import { queryClient } from "@/lib/queryClient";
 import { DevicesPage } from "./DevicesPage";
-import { runHere, sendTo, useMoving } from "./elsewhere";
+import { ELSEWHERE_POLL_MS, pollInterval, runHere, sendTo, useMoving } from "./elsewhere";
 
 // jsdom has no layout; give the virtual list a viewport.
 beforeAll(() => {
@@ -409,4 +409,11 @@ test("a computer that holds the pairing to this one also offers Run all here", a
   ) as HTMLElement;
   expect(card).toHaveTextContent("Laptop");
   expect(within(card).getByRole("button", { name: t("elsewhere.runAllHere") })).toBeEnabled();
+});
+
+test("pollInterval stops polling when empty and falls back to 15 s TTL check when populated", () => {
+  expect(pollInterval(undefined)).toBe(false);
+  expect(pollInterval(0)).toBe(false);
+  expect(pollInterval(1)).toBe(ELSEWHERE_POLL_MS);
+  expect(pollInterval(4)).toBe(ELSEWHERE_POLL_MS);
 });

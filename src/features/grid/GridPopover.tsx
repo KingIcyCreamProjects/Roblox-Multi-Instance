@@ -1,3 +1,4 @@
+import "@/lib/i18n/grid";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Toggle from "@radix-ui/react-toggle-group";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
