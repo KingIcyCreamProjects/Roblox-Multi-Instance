@@ -352,6 +352,45 @@ async fn cancellable<T>(c: &CancellationToken, f: impl Future<Output = T>) -> Re
     c.run_until_cancelled(f).await.ok_or(Fail::Cancelled)
 }
 
+/// Maximum age of an auth ticket fetched in parallel with destination resolution before
+/// fetching a fresh one sequentially (a multi-page server scan or 429 backoff can outlast one).
+const TICKET_MAX_AGE: Duration = Duration::from_secs(15);
+
+/// Overlap `join_fut` with `fetch_ticket`, recording when the ticket arrives. If `join_fut`
+/// succeeds more than `TICKET_MAX_AGE` after the ticket arrived, drop the stale ticket and
+/// fetch a fresh one sequentially under the same cancellation token.
+async fn resolve_and_ticket_parallel<JR, JFut, TFut, TFetch>(
+    cancel: &CancellationToken,
+    join_fut: JFut,
+    mut fetch_ticket: TFetch,
+) -> Result<
+    (
+        Result<JR, ResolveError>,
+        Result<Zeroizing<String>, RobloxError>,
+    ),
+    Fail,
+>
+where
+    JFut: Future<Output = Result<JR, ResolveError>>,
+    TFut: Future<Output = Result<String, RobloxError>>,
+    TFetch: FnMut() -> TFut,
+{
+    let ticket_fut = async {
+        let res = fetch_ticket().await.map(Zeroizing::new);
+        (res, tokio::time::Instant::now())
+    };
+    let (jr, (tr, ticket_at)) =
+        cancellable(cancel, async { tokio::join!(join_fut, ticket_fut) }).await?;
+    if jr.is_ok() && tr.is_ok() && ticket_at.elapsed() > TICKET_MAX_AGE {
+        drop(tr);
+        let fresh = cancellable(cancel, fetch_ticket())
+            .await?
+            .map(Zeroizing::new);
+        return Ok((jr, fresh));
+    }
+    Ok((jr, tr))
+}
+
 /// The validated copy `client_settings_set` stored in the data dir, if a file is chosen.
 fn custom_settings(s: &Value, st: &AppState) -> Option<Value> {
     s.pointer("/client/customSettingsPath")?.as_str()?;
@@ -471,12 +510,11 @@ async fn launch_one_in<H: Host>(
     // `auth::ticket` validates the cookie directly (catching 401), saving a redundant
     // `users/authenticated` round-trip per account.
     let ((req, place), ticket) = if super::resolve::can_parallel_ticket(&bar, &recents) {
-        let (jr, tr) = cancellable(cancel, async {
-            tokio::join!(
-                join_request_checked(&st.roblox, &bar, &cookie, &recents, pages),
-                auth::ticket(&st.roblox, &cookie),
-            )
-        })
+        let (jr, tr) = resolve_and_ticket_parallel(
+            cancel,
+            join_request_checked(&st.roblox, &bar, &cookie, &recents, pages),
+            || auth::ticket(&st.roblox, &cookie),
+        )
         .await?;
         let jp = match jr {
             Ok(v) => v,
@@ -484,7 +522,7 @@ async fn launch_one_in<H: Host>(
             Err(ResolveError::Message(m)) => return Err(m.into()),
         };
         let t = match tr {
-            Ok(t) => Zeroizing::new(t),
+            Ok(t) => t,
             Err(RobloxError::Unauthorized) => return Err(expire(h, id, &cookie).await),
             Err(e) => return Err(user_err(e).into()),
         };
@@ -1957,5 +1995,128 @@ mod tests {
         for id in ["M1", "M2", "M3"] {
             assert!(account(&h, id).last_launched_at.is_some());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn parallel_ticket_refreshes_only_after_slow_resolve() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let c = CancellationToken::new();
+
+        // Fast resolve (< 15 s after ticket arrives): keeps the overlapped ticket.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (jr, tr) = resolve_and_ticket_parallel(
+            &c,
+            async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Ok::<_, ResolveError>("ok")
+            },
+            || {
+                let calls = calls.clone();
+                async move {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let n = calls.fetch_add(1, SeqCst) + 1;
+                    Ok(format!("T{n}"))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(jr, Ok("ok"));
+        assert_eq!(tr.unwrap().as_str(), "T1");
+        assert_eq!(calls.load(SeqCst), 1);
+
+        // Slow resolve (> 15 s after ticket arrives): refetches sequentially and uses fresh ticket.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (jr, tr) = resolve_and_ticket_parallel(
+            &c,
+            async {
+                tokio::time::sleep(Duration::from_secs(16)).await;
+                Ok::<_, ResolveError>("ok")
+            },
+            || {
+                let calls = calls.clone();
+                async move {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let n = calls.fetch_add(1, SeqCst) + 1;
+                    Ok(format!("T{n}"))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(jr, Ok("ok"));
+        assert_eq!(tr.unwrap().as_str(), "T2");
+        assert_eq!(calls.load(SeqCst), 2);
+
+        // Slow ticket, fast resolve: ticket just arrived (elapsed == 0), no refetch.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (jr, tr) = resolve_and_ticket_parallel(
+            &c,
+            async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Ok::<_, ResolveError>("ok")
+            },
+            || {
+                let calls = calls.clone();
+                async move {
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                    let n = calls.fetch_add(1, SeqCst) + 1;
+                    Ok(format!("T{n}"))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(jr, Ok("ok"));
+        assert_eq!(tr.unwrap().as_str(), "T1");
+        assert_eq!(calls.load(SeqCst), 1);
+
+        // Slow failed resolve: no wasted ticket refresh.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (jr, _) = resolve_and_ticket_parallel(
+            &c,
+            async {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                Err::<(), _>(ResolveError::Message("none".into()))
+            },
+            || {
+                let calls = calls.clone();
+                async move {
+                    let n = calls.fetch_add(1, SeqCst) + 1;
+                    Ok(format!("T{n}"))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(jr, Err(ResolveError::Message("none".into())));
+        assert_eq!(calls.load(SeqCst), 1);
+
+        // Cancel during the sequential refresh still returns Fail::Cancelled.
+        let cancel_mid = CancellationToken::new();
+        let cancel_mid2 = cancel_mid.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let r = resolve_and_ticket_parallel(
+            &cancel_mid,
+            async {
+                tokio::time::sleep(Duration::from_secs(16)).await;
+                Ok::<_, ResolveError>("ok")
+            },
+            || {
+                let calls = calls.clone();
+                let tok = cancel_mid2.clone();
+                async move {
+                    let n = calls.fetch_add(1, SeqCst) + 1;
+                    if n == 2 {
+                        tok.cancel();
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                    Ok(format!("T{n}"))
+                }
+            },
+        )
+        .await;
+        assert!(matches!(r, Err(Fail::Cancelled)));
+        assert_eq!(calls.load(SeqCst), 2);
     }
 }
