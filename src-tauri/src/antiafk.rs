@@ -2,12 +2,11 @@
 //! the user has left keyboard and mouse alone for `antiAfk.idleSec` seconds, each
 //! running Roblox gets some input (see `Platform::nudge`). Runs with the vault locked too.
 
-use crate::AppState;
+use crate::launch::launcher::Host;
 use serde_json::Value;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
-use tauri::Manager;
 use tokio::sync::Notify;
+use tokio::time::{Duration, Instant};
 
 fn num(s: &Value, p: &str, d: u64) -> u64 {
     s.pointer(p).and_then(Value::as_u64).unwrap_or(d)
@@ -82,83 +81,82 @@ fn due(s: &Value, last: Option<Instant>, idle_ms: Option<u64>, now: Instant) -> 
 }
 
 pub fn spawn(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let mut last = None;
-        let mut retry_at = None;
-        loop {
-            let notified = WAKE.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
+    tauri::async_runtime::spawn(run(app, &WAKE));
+}
 
-            let cfg = {
-                let st = app.state::<AppState>();
-                let s = st
-                    .settings
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                read_cfg(&s)
-            };
+/// The loop, for the app's lifetime. `wake`: `WAKE` (each test brings its own).
+async fn run<H: Host>(h: H, wake: &Notify) {
+    let mut last = None;
+    let mut retry_at = None;
+    loop {
+        let notified = wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
 
-            let wait = match cooldown_wait(cfg, last, retry_at, Instant::now()) {
-                None => {
-                    notified.await;
-                    continue;
+        let cfg = {
+            let s = h
+                .st()
+                .settings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            read_cfg(&s)
+        };
+
+        let wait = match cooldown_wait(cfg, last, retry_at, Instant::now()) {
+            None => {
+                notified.await;
+                continue;
+            }
+            Some(d) if !d.is_zero() => {
+                tokio::select! {
+                    _ = notified => {}
+                    _ = tokio::time::sleep(d) => {}
                 }
-                Some(d) if !d.is_zero() => {
-                    tokio::select! {
-                        _ = notified => {}
-                        _ = tokio::time::sleep(d) => {}
-                    }
-                    continue;
-                }
-                Some(_) => {
-                    let h = app.clone();
-                    let running = tauri::async_runtime::spawn_blocking(move || {
-                        h.state::<AppState>().platform.roblox_running() == Some(true)
-                    })
-                    .await
-                    .unwrap_or(false);
-                    if !running {
-                        // No Roblox running: avoid arming Windows LL input hooks and back off
-                        // process snapshots until a launch or settings change wakes us.
-                        POLL_NO_ROBLOX
-                    } else {
-                        let h = app.clone();
-                        let idle = tauri::async_runtime::spawn_blocking(move || {
-                            h.state::<AppState>().platform.idle_ms()
-                        })
+                continue;
+            }
+            Some(_) => {
+                let h2 = h.clone();
+                let running = tokio::task::spawn_blocking(move || {
+                    h2.st().platform.roblox_running() == Some(true)
+                })
+                .await
+                .unwrap_or(false);
+                if !running {
+                    // No Roblox running: avoid arming Windows LL input hooks and back off
+                    // process snapshots until a launch or settings change wakes us.
+                    POLL_NO_ROBLOX
+                } else {
+                    let h2 = h.clone();
+                    let idle = tokio::task::spawn_blocking(move || h2.st().platform.idle_ms())
                         .await
                         .ok()
                         .flatten();
-                        if due_cfg(cfg, last, retry_at, idle, Instant::now()) {
-                            let h = app.clone();
-                            let n = tauri::async_runtime::spawn_blocking(move || {
-                                h.state::<AppState>().platform.nudge()
-                            })
+                    if due_cfg(cfg, last, retry_at, idle, Instant::now()) {
+                        let h2 = h.clone();
+                        let n = tokio::task::spawn_blocking(move || h2.st().platform.nudge())
                             .await
                             .unwrap_or(0);
-                            log::info!("anti-AFK: nudged {n} client(s)");
-                            if n > 0 {
-                                last = Some(Instant::now());
-                                retry_at = None;
-                            } else {
-                                // Deferred (e.g. fullscreen game in front): retry in 60 s instead
-                                // of burning a full everyMin cycle and risking Roblox's 20-min kick.
-                                retry_at = Some(Instant::now() + RETRY_BACKOFF);
-                            }
-                            continue;
+                        log::info!("anti-AFK: nudged {n} client(s)");
+                        if n > 0 {
+                            last = Some(Instant::now());
+                            retry_at = None;
+                        } else {
+                            // Deferred (e.g. fullscreen game in front): retry in 60 s instead
+                            // of burning a full everyMin cycle and risking Roblox's 20-min kick.
+                            retry_at = Some(Instant::now() + RETRY_BACKOFF);
                         }
-                        POLL_ARMED
+                        continue;
                     }
+                    POLL_ARMED
                 }
-            };
-
-            tokio::select! {
-                _ = notified => {}
-                _ = tokio::time::sleep(wait) => {}
             }
+        };
+
+        tokio::select! {
+            _ = notified => {}
+            _ = tokio::time::sleep(wait) => {}
         }
-    });
+    }
 }
 
 #[cfg(test)]
@@ -228,5 +226,250 @@ mod tests {
             cooldown_wait((true, 10, 5), None, Some(now + RETRY_BACKOFF), now),
             Some(Duration::from_secs(53))
         );
+    }
+
+    // ---- The loop on a paused clock ----------------------------------------------------
+
+    use crate::automation::backend::tests::{host_with, TH};
+    use crate::platform::{Capabilities, Platform, RobloxInstall};
+    use std::sync::{Arc, Mutex};
+
+    /// One running Roblox and a user, on the test's clock.
+    #[derive(Default)]
+    struct Sim {
+        running: bool,
+        /// Hands on the keyboard without a break until then.
+        busy_until: Option<Instant>,
+        /// `nudge` is refused (a fullscreen game in front).
+        refuse: bool,
+        /// Input is only seen since the hooks went in; they go once nobody asks for 30 s.
+        hooked: Option<Instant>,
+        asked: Vec<Instant>,
+        snapshots: usize,
+        tries: Vec<Instant>,
+        nudged: Vec<Instant>,
+        on_nudge: Option<Box<dyn FnOnce() + Send>>,
+    }
+    #[derive(Clone, Default)]
+    struct Plat(Arc<Mutex<Sim>>);
+    impl Plat {
+        fn sim(&self) -> std::sync::MutexGuard<'_, Sim> {
+            self.0.lock().unwrap()
+        }
+    }
+    impl Platform for Plat {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+        fn roblox_install(&self) -> Option<RobloxInstall> {
+            None
+        }
+        fn open_uri(&self, _: &str) -> std::io::Result<()> {
+            panic!("no real launches in tests")
+        }
+        fn roblox_running(&self) -> Option<bool> {
+            let mut s = self.sim();
+            s.snapshots += 1;
+            Some(s.running)
+        }
+        fn idle_ms(&self) -> Option<u64> {
+            let (mut s, now) = (self.sim(), Instant::now());
+            if s.asked
+                .last()
+                .is_none_or(|t| now - *t > Duration::from_secs(30))
+            {
+                s.hooked = Some(now);
+            }
+            s.asked.push(now);
+            let input = s.busy_until.map(|t| t.min(now));
+            let since = input.max(s.hooked)?;
+            Some((now - since).as_millis() as u64)
+        }
+        fn nudge(&self) -> usize {
+            let mut s = self.sim();
+            let now = Instant::now();
+            s.tries.push(now);
+            if let Some(f) = s.on_nudge.take() {
+                f();
+            }
+            if s.refuse {
+                return 0;
+            }
+            s.nudged.push(now);
+            1
+        }
+    }
+
+    const MIN: u64 = 60;
+
+    async fn secs(n: u64) {
+        tokio::time::sleep(Duration::from_secs(n)).await;
+    }
+
+    fn set(h: &TH, ptr: &str, v: Value) {
+        *h.0.settings.lock().unwrap().pointer_mut(ptr).unwrap() = v;
+    }
+
+    /// The loop on a host with one running client; anti-AFK at 10 min / 5 s, on or off.
+    fn start(dir: &std::path::Path, on: bool) -> (TH, Plat, Arc<Notify>) {
+        let p = Plat::default();
+        p.sim().running = true;
+        let h = host_with(dir, Box::new(p.clone()));
+        set(&h, "/antiAfk/enabled", json!(on));
+        let w = Arc::new(Notify::new());
+        let (h2, w2) = (h.clone(), w.clone());
+        tokio::spawn(async move { run(h2, &w2).await });
+        (h, p, w)
+    }
+
+    /// Seconds between one nudge and the next.
+    fn gaps(p: &Plat) -> Vec<u64> {
+        let s = p.sim();
+        s.nudged
+            .windows(2)
+            .map(|w| (w[1] - w[0]).as_secs())
+            .collect()
+    }
+
+    /// Five hours of cycles: every gap just past `everyMin`, far from Roblox's 20 min, and
+    /// the input hooks asked for only right before each nudge.
+    #[tokio::test(start_paused = true)]
+    async fn every_cycle_nudges_just_past_the_interval() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, p, _w) = start(d.path(), true);
+        secs(5 * 60 * MIN).await;
+        let g = gaps(&p);
+        assert!(g.len() >= 28, "{} gaps", g.len());
+        assert!(g.iter().all(|s| (600..=604).contains(s)), "{g:?}");
+        let s = p.sim();
+        assert!(
+            s.asked.len() <= s.nudged.len() * 8,
+            "hooks stay off between"
+        );
+    }
+
+    /// Hands on the keyboard when it is due: the nudge waits for them, then comes at once,
+    /// and the next ones keep their interval.
+    #[tokio::test(start_paused = true)]
+    async fn input_delays_a_nudge_and_never_loses_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, p, _w) = start(d.path(), true);
+        secs(MIN).await;
+        assert_eq!(p.sim().nudged.len(), 1);
+        for busy_min in [12, 15, 11, 14] {
+            let until = Instant::now() + Duration::from_secs(busy_min * MIN);
+            p.sim().busy_until = Some(until);
+            let n = p.sim().nudged.len();
+            secs(busy_min * MIN).await;
+            assert_eq!(p.sim().nudged.len(), n, "never under the user's hands");
+            secs(10).await;
+            assert_eq!(p.sim().nudged.len(), n + 1);
+            let late = (p.sim().nudged[n] - until).as_secs();
+            assert!(late <= 5 + POLL_ARMED.as_secs(), "{late} s after the input");
+        }
+        assert!(gaps(&p).iter().all(|s| *s < 17 * MIN), "{:?}", gaps(&p));
+    }
+
+    /// A refused nudge is tried again every 60 s, not a whole interval later.
+    #[tokio::test(start_paused = true)]
+    async fn refused_nudge_is_retried_every_minute() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, p, _w) = start(d.path(), true);
+        secs(MIN).await;
+        p.sim().refuse = true;
+        secs(14 * MIN).await;
+        assert_eq!(p.sim().nudged.len(), 1);
+        let tries = p.sim().tries[1..].to_vec();
+        assert!(tries.len() >= 4, "{} tries", tries.len());
+        for w in tries.windows(2) {
+            assert!((60..=63).contains(&(w[1] - w[0]).as_secs()));
+        }
+        p.sim().refuse = false;
+        secs(MIN + 5).await;
+        assert_eq!(p.sim().nudged.len(), 2);
+        assert!(gaps(&p)[0] < 17 * MIN, "{:?}", gaps(&p));
+        secs(11 * MIN).await;
+        assert!((600..=604).contains(&gaps(&p)[1]), "{:?}", gaps(&p));
+    }
+
+    /// Off: parked, nothing is even looked at. On again: back at once, however long it was.
+    #[tokio::test(start_paused = true)]
+    async fn parks_while_off_and_comes_back_when_turned_on() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, p, w) = start(d.path(), false);
+        for round in 1..=3 {
+            let before = p.sim().snapshots;
+            secs(3 * 60 * MIN).await;
+            assert_eq!(p.sim().snapshots, before, "parked");
+            set(&h, "/antiAfk/enabled", json!(true));
+            w.notify_one();
+            secs(10).await;
+            assert_eq!(p.sim().nudged.len(), round * 2 - 1);
+            secs(10 * MIN).await; // asleep until the next one, which comes
+            assert_eq!(p.sim().nudged.len(), round * 2);
+            secs(MIN).await; // asleep again when it goes off
+            set(&h, "/antiAfk/enabled", json!(false));
+            w.notify_one();
+        }
+    }
+
+    /// No Roblox: no hooks. A launch wakes it; one started outside RMI is found in 10 s.
+    #[tokio::test(start_paused = true)]
+    async fn launch_is_picked_up_with_and_without_a_wake() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, p, w) = start(d.path(), true);
+        p.sim().running = false;
+        secs(60 * MIN).await;
+        assert!(p.sim().asked.len() <= 1, "no hooks without Roblox");
+        p.sim().running = true;
+        w.notify_one();
+        secs(8).await;
+        assert_eq!(p.sim().nudged.len(), 1, "woken by the launch");
+        p.sim().running = false; // exits while the loop sleeps
+        secs(60 * MIN).await;
+        assert_eq!(p.sim().nudged.len(), 1);
+        p.sim().running = true;
+        secs(10 + 8).await;
+        assert_eq!(p.sim().nudged.len(), 2, "found by the slow poll");
+    }
+
+    /// A wake that lands while the loop is busy nudging (not waiting yet) still counts.
+    #[tokio::test(start_paused = true)]
+    async fn wake_during_a_nudge_is_not_lost() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, p, w) = start(d.path(), true);
+        let (h2, w2) = (h.clone(), w.clone());
+        p.sim().on_nudge = Some(Box::new(move || {
+            set(&h2, "/antiAfk/enabled", json!(false));
+            w2.notify_one();
+        }));
+        secs(30 * MIN).await;
+        assert_eq!(p.sim().nudged.len(), 1, "off took effect");
+        let (h2, w2) = (h.clone(), w.clone());
+        p.sim().on_nudge = Some(Box::new(move || {
+            set(&h2, "/antiAfk/everyMin", json!(1));
+            w2.notify_one();
+        }));
+        set(&h, "/antiAfk/enabled", json!(true));
+        w.notify_one();
+        secs(10).await;
+        assert_eq!(p.sim().nudged.len(), 2);
+        secs(64).await;
+        assert_eq!(p.sim().nudged.len(), 3, "the new interval, not 10 min");
+    }
+
+    /// Needs no vault: a lock and unlock in the middle change nothing.
+    #[tokio::test(start_paused = true)]
+    async fn keeps_going_while_the_vault_is_locked() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, p, _w) = start(d.path(), true);
+        secs(15 * MIN).await;
+        let v = h.0.vault.lock().unwrap().take();
+        secs(60 * MIN).await;
+        *h.0.vault.lock().unwrap() = v;
+        secs(60 * MIN).await;
+        let g = gaps(&p);
+        assert!(g.len() >= 12, "{} gaps", g.len());
+        assert!(g.iter().all(|s| (600..=604).contains(s)), "{g:?}");
     }
 }

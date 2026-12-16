@@ -46,6 +46,7 @@ fn remaining_wait(last: Option<Instant>, interval: Duration, now: Instant) -> Du
 /// the exact remaining `presence.intervalSec` (woken immediately on settings or unlock changes).
 async fn presence_loop(app: AppHandle) {
     let mut last: Option<Instant> = None;
+    let mut last_gen = None;
     loop {
         let wake = app.state::<AppState>().accounts.sync_wake.clone();
         let notified = wake.notified();
@@ -91,6 +92,12 @@ async fn presence_loop(app: AppHandle) {
             last = None;
             notified.await;
             continue;
+        }
+        // A lock since the last tick emptied the presence map: refill it right away.
+        let g = Some(Gen::now(&app.state::<AppState>().lock_gen));
+        if g != last_gen {
+            last = None;
+            last_gen = g;
         }
         let wait = remaining_wait(last, Duration::from_secs(secs), Instant::now());
         if wait.is_zero() {

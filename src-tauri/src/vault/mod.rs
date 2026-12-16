@@ -302,6 +302,19 @@ fn autolock_wait(
     Some(std::time::Duration::from_secs(wait_s))
 }
 
+/// The PC slept between two `(mono_now, now_unix)` readings: a gap of more than 30 s.
+/// Windows: the monotonic clock counts sleep and ignores clock changes. Elsewhere it stops
+/// during suspend, so only the wall clock can see a sleep.
+// ponytail: mac/linux still read a forward clock jump as sleep; use a boot-time
+// clock there when those platforms ship.
+fn slept(prev: (i64, i64), now: (i64, i64)) -> bool {
+    if cfg!(windows) {
+        now.0 - prev.0 > 30
+    } else {
+        now.1 - prev.1 > 30
+    }
+}
+
 /// Lock on idle > `vault.autoLockMin` (0 = never), or, with `vault.lockOnSleep`,
 /// on a > 30 s gap between ticks (system slept) or a locked workstation.
 /// Parks with zero wakeups while locked or while both auto-lock and sleep-lock are off.
@@ -353,7 +366,12 @@ pub fn spawn_autolock(app: tauri::AppHandle) {
                     }
                     tokio::select! {
                         _ = notified => {
-                            // Settings changed or freshly unlocked: refresh baseline if we hadn't ticked yet.
+                            // Settings changed or freshly unlocked. The wait so far (up to 30 s)
+                            // must not add up with the next one to a "sleep".
+                            let now = (mono_now(), now_unix());
+                            if !slept(last, now) {
+                                last = now;
+                            }
                             continue;
                         }
                         _ = tokio::time::sleep(d) => {}
@@ -366,15 +384,7 @@ pub fn spawn_autolock(app: tauri::AppHandle) {
             match tauri::async_runtime::spawn_blocking(move || {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let (now, wall) = (mono_now(), now_unix());
-                    // Windows: the monotonic clock counts sleep and ignores clock changes. Elsewhere
-                    // it stops during suspend, so only the wall clock can see a sleep.
-                    // ponytail: mac/linux still read a forward clock jump as sleep; use a boot-time
-                    // clock there when those platforms ship.
-                    let slept = if cfg!(windows) {
-                        now - prev.0 > 30
-                    } else {
-                        wall - prev.1 > 30
-                    };
+                    let slept = slept(prev, (now, wall));
                     // Sleep time the monotonic clock missed (mac/linux): counts as idle time too.
                     let missed = if cfg!(windows) || !slept {
                         0
@@ -704,6 +714,15 @@ mod tests {
         .concat();
         std::fs::write(&c, &file).unwrap();
         assert_eq!(cache_read(&c, &os, t0).err(), Some(true));
+    }
+
+    #[test]
+    fn slept_is_a_gap_over_30_s() {
+        // The longest wait between two ticks (30 s) is not a sleep.
+        assert!(!slept((100, 1_000), (130, 1_030)));
+        assert!(slept((100, 1_000), (131, 1_031)));
+        // A clock change alone is a sleep only where the other clock stops during one.
+        assert_eq!(slept((100, 1_000), (105, 9_000)), !cfg!(windows));
     }
 
     #[test]

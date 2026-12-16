@@ -447,47 +447,51 @@ fn should_park(enabled: bool, serving: bool, helpers_on: bool, unlocked: bool) -
 /// Start the 1 s relaunch + helper loop (runs for the app's lifetime; parks with zero wakeups
 /// while automation is off, or while neither servers nor client helpers are active).
 pub fn spawn<H: Host>(h: H) {
-    tauri::async_runtime::spawn(async move {
-        let h2 = h.clone();
-        let helpers =
-            tokio::task::spawn_blocking(move || h2.st().platform.capabilities().client_helpers)
-                .await
-                .unwrap_or(false);
-        let mut l = Loop::default();
-        let mut serving = false;
-        let wake = h.st().automation.relaunch_wake.clone();
-        loop {
-            let notified = wake.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
+    tauri::async_runtime::spawn(run(h));
+}
 
-            serving = h.st().automation.serving().unwrap_or(serving);
-            for r in l.step(&h, helpers, serving).await {
-                tokio::spawn(relaunch(h.clone(), r));
-            }
+async fn run<H: Host>(h: H) {
+    let h2 = h.clone();
+    let helpers =
+        tokio::task::spawn_blocking(move || h2.st().platform.capabilities().client_helpers)
+            .await
+            .unwrap_or(false);
+    let mut l = Loop::default();
+    let mut serving = false;
+    let wake = h.st().automation.relaunch_wake.clone();
+    loop {
+        let notified = wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
 
-            let park = {
-                let st = h.st();
-                let (enabled, helpers_on) = {
-                    let g = st.settings.lock().unwrap_or_else(PoisonError::into_inner);
-                    (
-                        g.pointer("/automation/enabled") == Some(&Value::Bool(true)),
-                        helpers && any_client_helper_enabled(&g),
-                    )
-                };
-                let unlocked = guard(&st.vault).is_some();
-                should_park(enabled, serving, helpers_on, unlocked)
+        let up = h.st().automation.serving();
+        serving = up.unwrap_or(serving);
+        for r in l.step(&h, helpers, serving).await {
+            tokio::spawn(relaunch(h.clone(), r));
+        }
+
+        // Busy starting or stopping (`None`): its wake may be spent already, so never park then.
+        let park = up.is_some() && {
+            let st = h.st();
+            let (enabled, helpers_on) = {
+                let g = st.settings.lock().unwrap_or_else(PoisonError::into_inner);
+                (
+                    g.pointer("/automation/enabled") == Some(&Value::Bool(true)),
+                    helpers && any_client_helper_enabled(&g),
+                )
             };
-            if park {
-                notified.await;
-            } else {
-                tokio::select! {
-                    _ = notified => {}
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-                }
+            let unlocked = guard(&st.vault).is_some();
+            should_park(enabled, serving, helpers_on, unlocked)
+        };
+        if park {
+            notified.await;
+        } else {
+            tokio::select! {
+                _ = notified => {}
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
             }
         }
-    });
+    }
 }
 
 /// Clears the relaunch's in-flight mark on drop (also if the task panics); `rearm` set =
@@ -1450,10 +1454,16 @@ mod tests {
         closed: Arc<Mutex<Vec<String>>>,
         /// close_pid leaves the client running (survivor).
         stuck: Arc<Mutex<bool>>,
+        /// Process lists asked for.
+        polls: Arc<std::sync::atomic::AtomicUsize>,
+        helpers: bool,
     }
     impl Platform for Plat {
         fn capabilities(&self) -> Capabilities {
-            Capabilities::default()
+            Capabilities {
+                client_helpers: self.helpers,
+                ..Default::default()
+            }
         }
         fn roblox_install(&self) -> Option<RobloxInstall> {
             None
@@ -1462,6 +1472,7 @@ mod tests {
             panic!("no real launches in tests")
         }
         fn tracked_clients(&self, t: &[String]) -> Option<Vec<(u32, String)>> {
+            self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let l = self.live.lock().unwrap();
             Some(l.iter().filter(|c| t.contains(&c.1)).cloned().collect())
         }
@@ -1482,7 +1493,10 @@ mod tests {
     }
 
     fn fixture(dir: &std::path::Path) -> (TH, Plat) {
-        let p = Plat::default();
+        fixture_with(dir, Plat::default())
+    }
+
+    fn fixture_with(dir: &std::path::Path, p: Plat) -> (TH, Plat) {
         let h = host_with(dir, Box::new(p.clone()));
         set(&h, "/automation/enabled", json!(true));
         (h, p)
@@ -2019,5 +2033,162 @@ mod tests {
         assert!(should_park(true, false, true, false));
         assert!(!should_park(true, true, false, false));
         assert!(!should_park(true, false, true, true));
+    }
+
+    // ---- The spawned loop on a paused clock --------------------------------------------
+
+    /// `run` itself, on ephemeral ports. Relaunches are bob's: no session, so each one fails
+    /// at once without a web request, and `count` says how often the loop acted.
+    fn running(dir: &std::path::Path, p: Plat) -> (TH, Plat) {
+        let (h, p) = fixture_with(dir, p);
+        set(&h, "/ws/port", json!(0));
+        set(&h, "/api/port", json!(0));
+        set(&h, "/relaunch/checkInternet", json!(false));
+        tokio::spawn(run(h.clone()));
+        (h, p)
+    }
+
+    async fn secs(n: u64) {
+        tokio::time::sleep(Duration::from_secs(n)).await;
+    }
+
+    fn polls(p: &Plat) -> usize {
+        p.polls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn count(h: &TH) -> u64 {
+        let e = h.0.automation.relaunch.lock().unwrap();
+        e.status("bob", Instant::now(), 0)["count"]
+            .as_u64()
+            .unwrap()
+    }
+
+    /// Process poll (5 s) + `arm`'s delay + spacing and tick slack, under one re-arm.
+    const DELAY: u64 = 20;
+    const ACTED: u64 = 5 + DELAY + 3;
+
+    /// `start` sends its wake just before it lets go of the server lock: a loop that looks in
+    /// between cannot tell whether the servers run, and parking there would be for good.
+    #[tokio::test(start_paused = true)]
+    async fn run_never_parks_while_the_servers_are_starting() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, p) = running(d.path(), Plat::default());
+        secs(60).await;
+        assert_eq!(polls(&p), 0, "parked: servers down, no helper on");
+        let a = &h.0.automation;
+        {
+            let mut servers = a.running.lock().await;
+            *servers = Some(a.bind_noted().await.unwrap());
+            a.wake_relaunch();
+            secs(2).await;
+        }
+        secs(30).await;
+        assert!(polls(&p) >= 5, "{} polls in 30 s", polls(&p));
+        a.stop().await;
+    }
+
+    /// Crashes after short and long quiet stretches: each is acted on after its delay.
+    #[tokio::test(start_paused = true)]
+    async fn run_acts_on_every_crash_however_long_it_was_quiet() {
+        let _lb = crate::launch::launcher::LIVE_BATCHES.lock().await;
+        let d = tempfile::tempdir().unwrap();
+        let (h, p) = running(d.path(), Plat::default());
+        h.0.automation.start().await.unwrap();
+        for (i, quiet_min) in [1, 11, 180, 12, 35, 11].into_iter().enumerate() {
+            let c = arm(&h, "bob", DELAY);
+            p.set(&[(i as u32 + 1, TB)]);
+            secs(quiet_min * 60).await;
+            assert_eq!(count(&h), i as u64);
+            p.set(&[]);
+            h.0.automation.ctx.hub.fake_disconnect(c);
+            secs(DELAY - 1).await;
+            assert_eq!(count(&h), i as u64, "not before its delay");
+            secs(ACTED - DELAY + 1).await;
+            assert_eq!(count(&h), i as u64 + 1, "after {quiet_min} min");
+            // The failed launch re-arms; the client coming back then cancels that.
+            while pending(&h, "bob").is_null() {
+                secs(1).await;
+            }
+        }
+        h.0.automation.stop().await;
+    }
+
+    /// A client that goes while the vault is locked is noticed once it opens again.
+    #[tokio::test(start_paused = true)]
+    async fn run_notices_an_exit_from_while_the_vault_was_locked() {
+        let _lb = crate::launch::launcher::LIVE_BATCHES.lock().await;
+        let d = tempfile::tempdir().unwrap();
+        let (h, p) = running(d.path(), Plat::default());
+        h.0.automation.start().await.unwrap();
+        let c = arm(&h, "bob", DELAY);
+        p.set(&[(1, TB)]);
+        secs(60).await;
+        let v = h.0.vault.lock().unwrap().take();
+        secs(30).await;
+        p.set(&[]);
+        h.0.automation.ctx.hub.fake_disconnect(c);
+        secs(3600).await;
+        assert_eq!(count(&h), 0);
+        *h.0.vault.lock().unwrap() = v;
+        h.0.automation.wake_relaunch();
+        secs(ACTED).await;
+        assert_eq!(count(&h), 1);
+        h.0.automation.stop().await;
+    }
+
+    /// Automation off: parked. On again (the loop asleep for an hour): the next crash counts.
+    #[tokio::test(start_paused = true)]
+    async fn run_parks_while_off_and_works_again_when_turned_on() {
+        let _lb = crate::launch::launcher::LIVE_BATCHES.lock().await;
+        let d = tempfile::tempdir().unwrap();
+        let (h, p) = running(d.path(), Plat::default());
+        let a = &h.0.automation;
+        for i in 0..3 {
+            a.start().await.unwrap();
+            let c = arm(&h, "bob", DELAY);
+            p.set(&[(i as u32 + 1, TB)]);
+            secs(60).await;
+            p.set(&[]);
+            a.ctx.hub.fake_disconnect(c);
+            secs(ACTED).await;
+            assert_eq!(count(&h), i + 1);
+            set(&h, "/automation/enabled", json!(false));
+            a.reconcile().await.unwrap();
+            secs(5).await;
+            let n = polls(&p);
+            secs(3600).await;
+            assert_eq!(polls(&p), n, "parked");
+            set(&h, "/automation/enabled", json!(true));
+        }
+    }
+
+    /// Client helpers without the servers: parked until one is on and the vault is open.
+    #[tokio::test(start_paused = true)]
+    async fn run_wakes_for_helpers_and_unlock() {
+        let d = tempfile::tempdir().unwrap();
+        let plat = Plat {
+            helpers: true,
+            ..Default::default()
+        };
+        let (h, p) = running(d.path(), plat);
+        p.set(&[(1, TA)]);
+        secs(600).await;
+        assert_eq!(polls(&p), 0);
+        set(&h, "/clients/maxInstances", json!(1));
+        h.0.automation.wake_relaunch();
+        secs(10).await;
+        p.set(&[(1, TA), (2, TB)]);
+        secs(10).await;
+        assert_eq!(*p.closed.lock().unwrap(), [TA]);
+        let v = h.0.vault.lock().unwrap().take();
+        secs(5).await;
+        let n = polls(&p);
+        p.set(&[(2, TB), (3, TA)]);
+        secs(3600).await;
+        assert_eq!(polls(&p), n, "parked while locked");
+        *h.0.vault.lock().unwrap() = v;
+        h.0.automation.wake_relaunch();
+        secs(10).await;
+        assert_eq!(p.closed.lock().unwrap().len(), 2, "back after the unlock");
     }
 }
