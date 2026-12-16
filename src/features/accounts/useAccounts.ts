@@ -1,4 +1,9 @@
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  replaceEqualDeep,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useEffect } from "react";
 import { useUi } from "@/app/store";
 import { toast } from "@/components/Toasts";
@@ -10,8 +15,10 @@ import {
   onEvent,
   type AccountPatch,
   type AccountsList,
+  type AccountView,
   type CopyField,
   type LaunchTarget,
+  type Presence,
   type Settings,
   type SigninResult,
   type VaultStatus,
@@ -71,11 +78,71 @@ export const namesHidden = (qc: QueryClient) =>
   !qc.getQueryData<VaultStatus>(["vault"])?.unlocked ||
   qc.getQueryData<Settings>(["settings"])?.ui.showUsernames === false;
 
+function samePresence(a: Presence | null, b: Presence | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.state === b.state &&
+    a.placeId === b.placeId &&
+    a.universeId === b.universeId &&
+    a.gameName === b.gameName &&
+    a.jobId === b.jobId
+  );
+}
+
+/**
+ * Structural sharing for `accounts_list` that ignores `presence.updatedAt` churn on unchanged
+ * accounts: `presence_tick` bumps `updatedAt` for every online account each poll, which would
+ * otherwise allocate fresh `AccountView` references and re-render all visible rows when one
+ * account changes state.
+ */
+export function shareAccountsList(oldData: unknown, newData: unknown): unknown {
+  if (!oldData || !newData || typeof oldData !== "object" || typeof newData !== "object") {
+    return replaceEqualDeep(oldData, newData);
+  }
+  const prev = oldData as AccountsList;
+  const next = newData as AccountsList;
+  if (!Array.isArray(prev.accounts) || !Array.isArray(next.accounts)) {
+    return replaceEqualDeep(oldData, newData);
+  }
+  const prevById = new Map<string, AccountView>();
+  for (const a of prev.accounts) prevById.set(a.id, a);
+  let sameAccounts = prev.accounts.length === next.accounts.length;
+  const accounts = next.accounts.map((a, i) => {
+    const old = prevById.get(a.id);
+    if (!old) {
+      sameAccounts = false;
+      return a;
+    }
+    const candidate =
+      old.presence && a.presence && samePresence(old.presence, a.presence)
+        ? { ...a, presence: old.presence }
+        : a;
+    const merged = replaceEqualDeep(old, candidate) as AccountView;
+    if (merged !== prev.accounts[i]) sameAccounts = false;
+    return merged;
+  });
+  const groups = replaceEqualDeep(prev.groups, next.groups) as string[];
+  const groupTargets = replaceEqualDeep(prev.groupTargets, next.groupTargets) as Record<
+    string,
+    LaunchTarget
+  >;
+  if (sameAccounts && groups === prev.groups && groupTargets === prev.groupTargets) {
+    return prev;
+  }
+  return {
+    accounts: sameAccounts ? prev.accounts : accounts,
+    groups,
+    groupTargets,
+  };
+}
+
 export function useAccounts<T = AccountsList>(select?: (l: AccountsList) => T) {
   // silent: the screen shows its own error state with Retry, not the shell banner
   return useQuery({
     queryKey: KEY,
     queryFn: () => call("accounts_list"),
+    structuralSharing: shareAccountsList,
     select,
     meta: { silent: true },
   });

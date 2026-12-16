@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Copy, LayoutGrid, List, MapPin, Play, Search, Server, Star, X } from "lucide-react";
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
@@ -57,9 +57,9 @@ export function Games() {
   const query = useDebounced(q.trim(), 350);
   const mode = useDiscover((d) => d.gamesView);
   const res = useGames(query);
-  const games = res.data?.pages.flatMap((p) => p.games) ?? [];
-  const cur = games.find((g) => g.placeId === pick) ?? games[0];
-  const sel = { pick: cur?.placeId, set: setPick };
+  const games = useMemo(() => res.data?.pages.flatMap((p) => p.games) ?? [], [res.data]);
+  const cur = useMemo(() => games.find((g) => g.placeId === pick) ?? games[0], [games, pick]);
+  const selPick = cur?.placeId;
 
   let body;
   if (res.isPending) body = mode === "grid" ? <ShelfSkeleton /> : <ListSkeleton />;
@@ -70,7 +70,11 @@ export function Games() {
   else
     body = (
       <>
-        {mode === "grid" ? <Shelf games={games} sel={sel} /> : <Rows games={games} sel={sel} />}
+        {mode === "grid" ? (
+          <Shelf games={games} pick={selPick} onPick={setPick} />
+        ) : (
+          <Rows games={games} pick={selPick} onPick={setPick} />
+        )}
         {res.isError && (
           <ErrorLine
             message={t("games.loadErr")}
@@ -193,18 +197,24 @@ function Stats({ g, className }: { g: GameTile; className?: string }) {
   );
 }
 
-type Sel = { pick: number | undefined; set: (id: number) => void };
-
-function Shelf({ games, sel }: { games: GameTile[]; sel: Sel }) {
+const Shelf = memo(function Shelf({
+  games,
+  pick,
+  onPick,
+}: {
+  games: GameTile[];
+  pick: number | undefined;
+  onPick: (id: number) => void;
+}) {
   return (
     <ul className={SHELF} aria-label={t("games.results")}>
       {games.map((g, i) => (
         <li key={`${g.placeId}-${i}`}>
           <button
             type="button"
-            aria-pressed={sel.pick === g.placeId}
-            onClick={() => sel.set(g.placeId)}
-            className={clsx(pickedCls(sel.pick === g.placeId), "block w-full p-2")}
+            aria-pressed={pick === g.placeId}
+            onClick={() => onPick(g.placeId)}
+            className={clsx(pickedCls(pick === g.placeId), "block w-full p-2")}
           >
             <Thumb src={g.thumbnail} className="aspect-video rounded-chip" />
             <span className="mt-2 block truncate text-13 font-medium text-text-1">{g.name}</span>
@@ -214,19 +224,27 @@ function Shelf({ games, sel }: { games: GameTile[]; sel: Sel }) {
       ))}
     </ul>
   );
-}
+});
 
-function Rows({ games, sel }: { games: GameTile[]; sel: Sel }) {
+const Rows = memo(function Rows({
+  games,
+  pick,
+  onPick,
+}: {
+  games: GameTile[];
+  pick: number | undefined;
+  onPick: (id: number) => void;
+}) {
   return (
     <ul aria-label={t("games.results")} className="flex flex-col gap-0.5">
       {games.map((g, i) => (
         <li key={`${g.placeId}-${i}`}>
           <button
             type="button"
-            aria-pressed={sel.pick === g.placeId}
-            onClick={() => sel.set(g.placeId)}
+            aria-pressed={pick === g.placeId}
+            onClick={() => onPick(g.placeId)}
             className={clsx(
-              pickedCls(sel.pick === g.placeId),
+              pickedCls(pick === g.placeId),
               "flex h-14 w-full items-center gap-3 px-3",
             )}
           >
@@ -249,10 +267,10 @@ function Rows({ games, sel }: { games: GameTile[]; sel: Sel }) {
       ))}
     </ul>
   );
-}
+});
 
 /** Side panel: Set as destination, Play now, Favorite, Copy place id, View servers. */
-function Details({ g }: { g: GameTile }) {
+const Details = memo(function Details({ g }: { g: GameTile }) {
   const qc = useQueryClient();
   const sel = useUi((u) => u.sel.ids);
   const { play } = usePlay();
@@ -335,7 +353,7 @@ function Details({ g }: { g: GameTile }) {
       </div>
     </>
   );
-}
+});
 
 function ShelfSkeleton() {
   return (

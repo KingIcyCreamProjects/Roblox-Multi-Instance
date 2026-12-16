@@ -136,6 +136,9 @@ function Column({ children }: { children: React.ReactNode }) {
   return <div className="flex h-full flex-col px-7 pt-2">{children}</div>;
 }
 
+const LOCK_X = [lockX];
+const ON_POINTER_Y = [onPointerY];
+
 function Loaded({ list: passed }: { list: AccountsList }) {
   // Read at render, not only passed down: a drop writes the new order to the cache in the same
   // tick, but React Query tells its subscribers a task later. The render that ends the drag (it
@@ -159,8 +162,14 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   const searchRef = useRef<HTMLInputElement>(null);
 
   const groupOrder = useMemo(() => {
+    const seen = new Set(list.groups);
     const g = [...list.groups];
-    for (const a of list.accounts) if (!g.includes(a.group)) g.push(a.group);
+    for (const a of list.accounts) {
+      if (!seen.has(a.group)) {
+        seen.add(a.group);
+        g.push(a.group);
+      }
+    }
     return g;
   }, [list]);
   const rows = useMemo(
@@ -256,13 +265,13 @@ function Loaded({ list: passed }: { list: AccountsList }) {
       ?.ids ?? [];
 
   const moveAccount = (id: string, d: number) => {
-    const a = list.accounts.find((x) => x.id === id);
+    const a = byId.get(id);
     if (!a || searching) return;
     const ids = groupIds(a.group);
     const i = ids.indexOf(id);
     const j = i + d;
     if (!Number.isFinite(d) || j < 0 || j >= ids.length) return;
-    if (list.accounts.find((x) => x.id === ids[j])?.pinned !== a.pinned) return;
+    if (byId.get(ids[j])?.pinned !== a.pinned) return;
     void act.reorder(a.group, arrayMove(ids, i, j));
   };
   const moveGroup = (name: string, d: number) => {
@@ -355,30 +364,38 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   const sensors = useSensors(useSensor(PointerSensor, GRAB));
   const byId = useMemo(() => new Map(list.accounts.map((a) => [a.id, a])), [list]);
   // Rows only sort within their own group and pinned block; headers only among headers.
-  const collide: CollisionDetection = (args) => {
-    const from = String(args.active.id);
-    const me = byId.get(from);
-    const y = args.pointerCoordinates?.y;
-    const r = args.collisionRect;
-    return closestCenter({
-      ...args,
-      // judged from the pointer, not the dragged rect: a group drag collapses the list under it
-      collisionRect: y == null ? r : { ...r, top: y - r.height / 2, bottom: y + r.height / 2 },
-      droppableContainers: args.droppableContainers.filter((c) => {
-        const id = String(c.id);
-        if (from.startsWith("group:")) return id.startsWith("group:");
-        const o = byId.get(id);
-        return !!me && !!o && o.group === me.group && o.pinned === me.pinned;
-      }),
-    });
-  };
+  const collide = useCallback<CollisionDetection>(
+    (args) => {
+      const from = String(args.active.id);
+      const me = byId.get(from);
+      const y = args.pointerCoordinates?.y;
+      const r = args.collisionRect;
+      return closestCenter({
+        ...args,
+        // judged from the pointer, not the dragged rect: a group drag collapses the list under it
+        collisionRect: y == null ? r : { ...r, top: y - r.height / 2, bottom: y + r.height / 2 },
+        droppableContainers: args.droppableContainers.filter((c) => {
+          const id = String(c.id);
+          if (from.startsWith("group:")) return id.startsWith("group:");
+          const o = byId.get(id);
+          return !!me && !!o && o.group === me.group && o.pinned === me.pinned;
+        }),
+      });
+    },
+    [byId],
+  );
+  const onDragStart = useCallback(
+    ({ active }: { active: { id: string | number } }) => setDragId(String(active.id)),
+    [],
+  );
+  const onDragCancel = useCallback(() => setDragId(null), []);
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     setDragId(null);
     if (!over || active.id === over.id) return;
     const from = String(active.id);
     const to = String(over.id);
     const groupOf = (key: string) =>
-      key.startsWith("group:") ? key.slice(6) : list.accounts.find((a) => a.id === key)?.group;
+      key.startsWith("group:") ? key.slice(6) : byId.get(key)?.group;
     if (from.startsWith("group:")) {
       const target = groupOf(to);
       if (!target) return;
@@ -396,7 +413,10 @@ function Loaded({ list: passed }: { list: AccountsList }) {
 
   const newGroup = useCallback(() => startNewGroup(useUi.getState().sel.ids), []);
   const total = list.accounts.length;
-  const groupMode = selGroup !== null && sel.ids.every((id) => byId.get(id)?.group === selGroup);
+  const groupMode = useMemo(
+    () => selGroup !== null && sel.ids.every((id) => byId.get(id)?.group === selGroup),
+    [selGroup, sel.ids, byId],
+  );
   const destOf = (a: AccountView) => a.launchTarget ?? list.groupTargets[a.group];
   const dragRow = dragId ? byId.get(dragId) : undefined;
   return (
@@ -529,9 +549,9 @@ function Loaded({ list: passed }: { list: AccountsList }) {
               <DndContext
                 sensors={sensors}
                 collisionDetection={collide}
-                modifiers={[lockX]}
-                onDragStart={({ active }) => setDragId(String(active.id))}
-                onDragCancel={() => setDragId(null)}
+                modifiers={LOCK_X}
+                onDragStart={onDragStart}
+                onDragCancel={onDragCancel}
                 onDragEnd={onDragEnd}
               >
                 <SortableContext items={keys} strategy={verticalListSortingStrategy}>
@@ -585,7 +605,7 @@ function Loaded({ list: passed }: { list: AccountsList }) {
                 <DragOverlay
                   zIndex={50}
                   dropAnimation={reduced ? null : DROP}
-                  modifiers={dragGroup ? [onPointerY] : undefined}
+                  modifiers={dragGroup ? ON_POINTER_Y : undefined}
                 >
                   {dragGroup ? (
                     <GroupGhost name={dragGroup} count={groupIds(dragGroup).length} />

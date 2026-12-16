@@ -132,23 +132,47 @@ pub async fn grid_arrange(
 /// `keep`: ranks below it get tiled (the wanted accounts; all when `wanted` is empty), so
 /// unpicked accounts' windows stay put. Locked vault: empty, windows go by pid.
 #[cfg(any(windows, target_os = "macos"))]
-fn grid_order(state: &AppState, wanted: &[String]) -> (Vec<String>, Vec<(String, String)>, usize) {
-    let s = state
-        .settings
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+pub(crate) fn grid_order(
+    state: &AppState,
+    wanted: &[String],
+) -> (Vec<String>, Vec<(String, String)>, usize) {
+    let hidden =
+        crate::settings::names_hidden(&state.settings.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut want_pos: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(wanted.len());
+    for (i, id) in wanted.iter().enumerate() {
+        want_pos.entry(id.as_str()).or_insert(i);
+    }
     let (ids, order): (Vec<String>, Vec<(String, String)>) = guard(&state.vault)
         .as_ref()
         .map_or_else(Default::default, |v| {
             let p = v.payload();
-            let group = |n: &str| p.groups.iter().position(|g| g == n).unwrap_or(usize::MAX);
-            let pos = |id: &str| wanted.iter().position(|o| o == id).unwrap_or(usize::MAX);
-            let mut a: Vec<_> = p.accounts.iter().collect();
-            a.sort_by_key(|a| (pos(&a.id), group(&a.group), !a.pinned, a.order));
-            a.iter()
+            let mut group_pos: std::collections::HashMap<&str, usize> =
+                std::collections::HashMap::with_capacity(p.groups.len());
+            for (i, g) in p.groups.iter().enumerate() {
+                group_pos.entry(g.as_str()).or_insert(i);
+            }
+            let mut keyed: Vec<_> = p
+                .accounts
+                .iter()
                 .map(|a| {
-                    let title = crate::settings::window_title(&s, &a.username);
+                    let key = (
+                        want_pos.get(a.id.as_str()).copied().unwrap_or(usize::MAX),
+                        group_pos
+                            .get(a.group.as_str())
+                            .copied()
+                            .unwrap_or(usize::MAX),
+                        !a.pinned,
+                        a.order,
+                    );
+                    (key, a)
+                })
+                .collect();
+            keyed.sort_by_key(|(k, _)| *k);
+            keyed
+                .into_iter()
+                .map(|(_, a)| {
+                    let title = if hidden { "Roblox" } else { &a.username }.to_owned();
                     (a.id.clone(), (a.tracker_id.clone(), title))
                 })
                 .unzip()
@@ -156,7 +180,9 @@ fn grid_order(state: &AppState, wanted: &[String]) -> (Vec<String>, Vec<(String,
     let keep = if wanted.is_empty() {
         ids.len()
     } else {
-        ids.iter().filter(|id| wanted.contains(id)).count()
+        ids.iter()
+            .filter(|id| want_pos.contains_key(id.as_str()))
+            .count()
     };
     (ids, order, keep)
 }

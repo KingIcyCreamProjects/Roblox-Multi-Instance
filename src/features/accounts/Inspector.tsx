@@ -131,7 +131,9 @@ function DestEditor({
   textRef.current = text;
   // saved value changed (our Save, Clear, or elsewhere): resync in place, no remount (keeps focus)
   // keyed on the whole saved target: a new mode or JobId on the same place resyncs too
-  const savedKey = `${initial}\0${JSON.stringify(saved ?? null)}`;
+  const savedKey = saved
+    ? `${initial}\0${saved.placeId ?? ""}\0${saved.jobId ?? ""}\0${saved.privateLink ?? ""}\0${saved.mode ?? ""}`
+    : `${initial}\0null`;
   const [prev, setPrev] = useState(savedKey);
   if (savedKey !== prev) {
     setPrev(savedKey);
@@ -263,10 +265,14 @@ function DestEditor({
 function GroupPanel({ name, list }: { name: string; list: AccountsList }) {
   const qc = useQueryClient();
   const act = useAccountActions();
-  const members = list.accounts
-    .filter((a) => a.group === name)
-    .sort((x, y) => Number(y.pinned) - Number(x.pinned) || x.order - y.order);
-  const ids = members.map((a) => a.id);
+  const members = useMemo(
+    () =>
+      list.accounts
+        .filter((a) => a.group === name)
+        .sort((x, y) => Number(y.pinned) - Number(x.pinned) || x.order - y.order),
+    [list.accounts, name],
+  );
+  const ids = useMemo(() => members.map((a) => a.id), [members]);
   const saved = list.groupTargets[name] ?? null;
   // one atomic vault save updates the group target and every member's launchTarget together
   const apply = async (target: LaunchTarget | null) => {

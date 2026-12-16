@@ -121,6 +121,7 @@ pub struct PlaceInfo {
 /// Key → (value, expiry). Expired entries are dropped on the next store.
 pub(crate) type Cache<T> = LazyLock<Mutex<HashMap<String, (T, Instant)>>>;
 static PLACES: Cache<PlaceInfo> = LazyLock::new(Default::default);
+static PLACE_UNIVERSE: Cache<u64> = LazyLock::new(Default::default);
 static PREVIEWS: Cache<Preview> = LazyLock::new(Default::default);
 static SHARES: Cache<(u64, Option<String>)> = LazyLock::new(Default::default);
 static FOLLOW_USERS: Cache<(u64, String)> = LazyLock::new(Default::default);
@@ -157,18 +158,37 @@ pub fn cached_place(place_id: u64) -> Option<PlaceInfo> {
     cached(&PLACES, &place_id.to_string())
 }
 
+/// Place id → universe id, cached 10 min and shared across destination resolve and Discover.
+pub async fn universe_of_cached(c: &RobloxClient, place_id: u64) -> Result<u64, RobloxError> {
+    let k = place_id.to_string();
+    if let Some(u) = cached(&PLACE_UNIVERSE, &k) {
+        return Ok(u);
+    }
+    if let Some(p) = cached(&PLACES, &k) {
+        store(&PLACE_UNIVERSE, k, p.universe_id, TTL);
+        return Ok(p.universe_id);
+    }
+    let u = games::universe_of(c, place_id).await?;
+    store(&PLACE_UNIVERSE, k, u, TTL);
+    Ok(u)
+}
+
 pub async fn place_info(c: &RobloxClient, place_id: u64) -> Result<PlaceInfo, RobloxError> {
     let k = place_id.to_string();
     if let Some(p) = cached(&PLACES, &k) {
         return Ok(p);
     }
-    let universe_id = games::universe_of(c, place_id).await?;
-    let g = games::by_universe(c, &[universe_id])
-        .await?
+    let universe_id = universe_of_cached(c, place_id).await?;
+    let unis = [universe_id];
+    let (info_res, icon_res) = tokio::join!(
+        games::by_universe(c, &unis),
+        thumbnails::game_icon(c, universe_id),
+    );
+    let g = info_res?
         .into_iter()
         .next()
         .ok_or_else(|| RobloxError::Decode("no game details".into()))?;
-    let icon = match thumbnails::game_icon(c, universe_id).await {
+    let icon = match icon_res {
         Ok(t) => t
             .filter(|t| t.state == "Completed")
             .and_then(|t| t.image_url),
@@ -431,6 +451,38 @@ async fn scan(c: &RobloxClient, place_id: u64, mode: Mode, pages: u32) -> Result
     pick_server(&all, mode)
         .and_then(|s| s.id.clone())
         .ok_or_else(|| "No open server found. Try Any server.".into())
+}
+
+/// True when local destination/server checks pass and `join_request_checked` will perform
+/// network I/O, so `auth::ticket` can overlap with it without firing on invalid bars.
+pub(crate) fn can_parallel_ticket(bar: &Bar, recents: &[Recent]) -> bool {
+    if bar.home && bar.destination.trim().is_empty() && bar.server.trim().is_empty() {
+        return false;
+    }
+    if bar.mode == Mode::Specific {
+        if matches!(
+            parse_server(&bar.server),
+            Some(ServerTarget::PrivateLink { .. })
+        ) {
+            return false;
+        }
+        match parse_destination(&bar.server) {
+            Some(Destination::Job { .. }) => return false,
+            Some(Destination::Share { .. }) => return true,
+            _ => {}
+        }
+    }
+    match parse_destination(&bar.destination) {
+        Some(Destination::Follow(_) | Destination::Share { .. }) => true,
+        Some(Destination::Place(_)) => matches!(bar.mode, Mode::Random | Mode::Smallest),
+        Some(Destination::Query(q)) => {
+            matches!(bar.mode, Mode::Random | Mode::Smallest)
+                && recents
+                    .iter()
+                    .any(|r| r.name.eq_ignore_ascii_case(q.trim()))
+        }
+        _ => false,
+    }
 }
 
 /// Bar → join request (+ the place id for recents; none when following). Empty bar with
@@ -859,5 +911,85 @@ mod tests {
             panic!("share must go through resolve, which fails offline");
         };
         assert_eq!(e, SHARE_FAILED);
+    }
+
+    #[test]
+    fn can_parallel_ticket_rejects_local_and_invalid_bars() {
+        let rec = vec![Recent {
+            place_id: 5,
+            name: "Obby".into(),
+            thumbnail: None,
+            last_played_at: "2026-01-01T00:00:00Z".into(),
+        }];
+        let bar = |dest: &str, server: &str, mode: Mode| Bar {
+            destination: dest.into(),
+            server: server.into(),
+            mode,
+            home: false,
+        };
+        // Local-only and locally invalid bars must not start auth::ticket early.
+        assert!(!can_parallel_ticket(&bar("", "", Mode::Any), &rec));
+        assert!(!can_parallel_ticket(&bar("5", "", Mode::Any), &rec));
+        assert!(!can_parallel_ticket(&bar("5", "", Mode::Specific), &rec));
+        assert!(!can_parallel_ticket(&bar("nope", "", Mode::Random), &rec));
+        // Network-bound validated bars may overlap auth::ticket.
+        assert!(can_parallel_ticket(&bar("5", "", Mode::Random), &rec));
+        assert!(can_parallel_ticket(&bar("5", "", Mode::Smallest), &rec));
+        assert!(can_parallel_ticket(&bar("@bob", "", Mode::Any), &rec));
+        assert!(can_parallel_ticket(&bar("obby", "", Mode::Random), &rec));
+        assert!(can_parallel_ticket(
+            &bar(
+                "5",
+                "https://www.roblox.com/share?code=abc&type=Server",
+                Mode::Specific
+            ),
+            &rec
+        ));
+    }
+
+    #[tokio::test]
+    async fn universe_of_cached_and_place_info_share_cache() {
+        use axum::{routing::get, Json, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering::SeqCst},
+            Arc,
+        };
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        let app = Router::new()
+            .route(
+                "/universes/v1/places/777123/universe",
+                get(move || {
+                    let h = h.clone();
+                    async move {
+                        h.fetch_add(1, SeqCst);
+                        Json(json!({"universeId": 888123}))
+                    }
+                }),
+            )
+            .route(
+                "/v1/games",
+                get(|| async {
+                    Json(json!({"data": [{"id": 888123, "name": "Cached Place", "playing": 42}]}))
+                }),
+            )
+            .route(
+                "/v1/games/icons",
+                get(|| async {
+                    Json(json!({"data": [{"targetId": 888123, "state": "Completed", "imageUrl": "https://tr.rbxcdn.com/i.png"}]}))
+                }),
+            );
+        let c = crate::roblox::mock(app).await;
+        let u1 = universe_of_cached(&c, 777123).await.unwrap();
+        let u2 = universe_of_cached(&c, 777123).await.unwrap();
+        let info = place_info(&c, 777123).await.unwrap();
+        assert_eq!((u1, u2, info.universe_id), (888123, 888123, 888123));
+        assert_eq!(info.name, "Cached Place");
+        assert_eq!(info.icon.as_deref(), Some("https://tr.rbxcdn.com/i.png"));
+        assert_eq!(
+            hits.load(SeqCst),
+            1,
+            "universe_of should only be called once across cached lookups and place_info"
+        );
     }
 }

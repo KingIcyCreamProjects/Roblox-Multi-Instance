@@ -67,10 +67,26 @@ fn os_of(s: &str) -> &'static str {
     }
 }
 
-/// `tailscale status --json`: (running, peers with a 100.64/10 IPv4), sorted by name.
-pub fn parse_peers(json: &str) -> (bool, Vec<Peer>) {
+/// Parsed `tailscale status --json`: extracted in a single JSON parse.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ParsedStatus {
+    pub running: bool,
+    pub self_ipv4: Option<Ipv4Addr>,
+    pub peers: Vec<Peer>,
+}
+
+/// Parse `tailscale status --json` once into running state, self IPv4, and sorted peers.
+pub(crate) fn parse_status(json: &str) -> ParsedStatus {
     let v: Value = serde_json::from_str(json).unwrap_or_default();
     let running = v["BackendState"] == "Running";
+    let self_ipv4 = v
+        .pointer("/Self/TailscaleIPs")
+        .and_then(Value::as_array)
+        .and_then(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str()?.parse::<Ipv4Addr>().ok())
+                .next()
+        });
     let mut peers: Vec<Peer> = v["Peer"]
         .as_object()
         .into_iter()
@@ -101,7 +117,17 @@ pub fn parse_peers(json: &str) -> (bool, Vec<Peer>) {
         })
         .collect();
     peers.sort_by_key(|p| p.name.to_lowercase());
-    (running, peers)
+    ParsedStatus {
+        running,
+        self_ipv4,
+        peers,
+    }
+}
+
+/// `tailscale status --json`: (running, peers with a 100.64/10 IPv4), sorted by name.
+pub fn parse_peers(json: &str) -> (bool, Vec<Peer>) {
+    let s = parse_status(json);
+    (s.running, s.peers)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -631,36 +657,47 @@ fn client_from(me: Option<Ipv4Addr>) -> Result<reqwest::Client, String> {
 
 /// This computer's Tailscale IPv4 from the shared 5 s status cache. Blocking.
 pub(super) fn cached_self_ipv4() -> Option<Ipv4Addr> {
-    let j = status_cached()?;
-    crate::friend::tailscale::self_ipv4(&j)
+    status_cached()?.self_ipv4
 }
 
 /// This computer's Tailscale IPv4 while Tailscale is Running. Blocking.
 fn tailscale_self_ip() -> Option<Ipv4Addr> {
-    let j = status_cached()?;
-    let (running, _) = parse_peers(&j);
-    if !running {
+    let s = status_cached()?;
+    if !s.running {
         return None;
     }
-    crate::friend::tailscale::self_ipv4(&j).filter(|i| bind_ok(*i))
+    s.self_ipv4.filter(|i| bind_ok(*i))
 }
 
-/// `tailscale status --json`, asked at most every 5 s (both 15 s pushes use it). Blocking.
-fn status_cached() -> Option<String> {
-    type Cache = Option<(std::time::Instant, Option<String>)>;
-    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(None);
-    let mut c = CACHE
+type StatusCache = Option<(std::time::Instant, Option<std::sync::Arc<ParsedStatus>>)>;
+static STATUS_CACHE: std::sync::Mutex<StatusCache> = std::sync::Mutex::new(None);
+
+fn store_status_cache(parsed: Option<std::sync::Arc<ParsedStatus>>) {
+    *STATUS_CACHE
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((_, j)) = c
-        .as_ref()
-        .filter(|(at, _)| at.elapsed() < Duration::from_secs(5))
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((std::time::Instant::now(), parsed));
+}
+
+/// `tailscale status --json`, asked and parsed at most every 5 s (both 15 s pushes use it). Blocking.
+fn status_cached() -> Option<std::sync::Arc<ParsedStatus>> {
     {
-        return j.clone();
+        let c = STATUS_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, parsed)) = c
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(5))
+        {
+            return parsed.clone();
+        }
     }
-    let j = crate::friend::tailscale::status_json();
-    *c = Some((std::time::Instant::now(), j.clone()));
-    j
+    let parsed = crate::friend::tailscale::status_json()
+        .as_deref()
+        .map(parse_status)
+        .map(std::sync::Arc::new);
+    store_status_cache(parsed.clone());
+    parsed
 }
 
 /// This computer's Tailscale IPv4 and the paired computers Tailscale lists as peers right now.
@@ -668,16 +705,15 @@ fn status_cached() -> Option<String> {
 /// with Tailscale off or logged out nothing is sent (a 100.x address would otherwise be tried
 /// over whatever network the computer is on). Blocking.
 fn tailnet(keys: Keys) -> Option<(Ipv4Addr, Keys)> {
-    let j = status_cached()?;
-    let me = crate::friend::tailscale::self_ipv4(&j).filter(|i| bind_ok(*i))?;
-    let (running, peers) = parse_peers(&j);
-    if !running {
+    let s = status_cached()?;
+    if !s.running {
         return None;
     }
-    let listed: std::collections::HashSet<String> = peers.into_iter().map(|p| p.ip).collect();
+    let me = s.self_ipv4.filter(|i| bind_ok(*i))?;
+    let listed: std::collections::HashSet<&str> = s.peers.iter().map(|p| p.ip.as_str()).collect();
     let keys: Keys = keys
         .into_iter()
-        .filter(|(ip, _)| listed.contains(ip))
+        .filter(|(ip, _)| listed.contains(ip.as_str()))
         .collect();
     (!keys.is_empty()).then_some((me, keys))
 }
@@ -709,8 +745,9 @@ async fn hello(c: &reqwest::Client, ip: &str, port: u16) -> Option<Hello> {
 
 /// Paired computers no longer in the tailnet: listed offline so their token can be removed.
 fn add_gone(peers: &mut Vec<Peer>, keys: &Keys) {
+    let have: std::collections::HashSet<String> = peers.iter().map(|p| p.ip.clone()).collect();
     for (ip, k) in keys {
-        if !peers.iter().any(|p| p.ip == *ip) {
+        if !have.contains(ip) {
             peers.push(Peer {
                 name: k.name.clone(),
                 os: "other".into(),
@@ -727,29 +764,30 @@ fn add_gone(peers: &mut Vec<Peer>, keys: &Keys) {
 
 #[tauri::command]
 pub async fn remote_peers(app: tauri::AppHandle) -> Result<Peers, String> {
-    let (installed, status) = tauri::async_runtime::spawn_blocking(|| {
-        (
-            crate::friend::tailscale::installed(),
-            crate::friend::tailscale::status_json(),
-        )
+    let (installed, parsed, keys) = blocking(&app, |st| {
+        let status = crate::friend::tailscale::status_json();
+        let (installed, parsed) = match status.as_deref() {
+            Some(j) => (true, Some(std::sync::Arc::new(parse_status(j)))),
+            None => (crate::friend::tailscale::installed(), None),
+        };
+        store_status_cache(parsed.clone());
+        let keys = if parsed.as_ref().is_some_and(|p| p.running) {
+            cached_keys(st)
+        } else {
+            Keys::new()
+        };
+        Ok((installed, parsed, keys))
     })
-    .await
-    .map_err(|e| e.to_string())?;
-    let (running, mut peers) = status.as_deref().map(parse_peers).unwrap_or_default();
-    if !running {
+    .await?;
+    let Some(parsed) = parsed.filter(|p| p.running) else {
         return Ok(Peers {
             installed,
-            running,
+            running: false,
             peers: Vec::new(),
         });
-    }
-    let me = status
-        .as_deref()
-        .and_then(crate::friend::tailscale::self_ipv4)
-        .filter(|i| bind_ok(*i));
-    let keys = blocking(&app, |st| Ok(cached_keys(st)))
-        .await
-        .unwrap_or_default();
+    };
+    let me = parsed.self_ipv4.filter(|i| bind_ok(*i));
+    let mut peers = parsed.peers.clone();
     let port = app.state::<AppState>().remote.port();
     let c = client_from(me)?;
     let mut set = tokio::task::JoinSet::new();
@@ -770,7 +808,7 @@ pub async fn remote_peers(app: tauri::AppHandle) -> Result<Peers, String> {
     add_gone(&mut peers, &keys);
     Ok(Peers {
         installed,
-        running,
+        running: true,
         peers,
     })
 }
@@ -1003,6 +1041,10 @@ mod tests {
         assert!(!p[0].online);
         assert_eq!(p[2].ip, "100.64.0.9");
         assert_eq!(p[1].os, "ios");
+        let parsed = parse_status(&j);
+        assert_eq!(parsed.running, running);
+        assert_eq!(parsed.peers, p);
+        assert_eq!(parsed.self_ipv4, Some(Ipv4Addr::new(100, 100, 1, 1)));
         assert_eq!(
             crate::friend::tailscale::self_ipv4(&j),
             Some(Ipv4Addr::new(100, 100, 1, 1))

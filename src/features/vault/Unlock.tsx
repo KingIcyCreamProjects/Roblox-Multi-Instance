@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from "react";
 import { LockOpen } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { shareAccountsList } from "@/features/accounts/useAccounts";
 import { call, hasCode, type VaultStatus } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { GateHead } from "./GateHead";
@@ -43,8 +44,25 @@ export function Unlock({
       setPw("");
       // Flip cached vault status immediately and warm Shell/Home queries in parallel so Shell
       // renders without waiting on a second vault_status -> accounts/recents/favorites waterfall.
-      qc.setQueryData<VaultStatus>(["vault"], (old) => (old ? { ...old, unlocked: true } : old));
-      void qc.prefetchQuery({ queryKey: ["accounts"], queryFn: () => call("accounts_list") });
+      // Rust also emits `state://changed ["vault"]`, so we only invalidate when no cached status
+      // existed yet (avoids a duplicate back-to-back `vault_status` IPC round-trip).
+      const hadStatus = !!qc.getQueryData<VaultStatus>(["vault"]);
+      qc.setQueryData<VaultStatus>(["vault"], (old) =>
+        old
+          ? {
+              ...old,
+              unlocked: true,
+              damaged: false,
+              rememberActive:
+                password !== null ? rem && old.mode === "password" : old.rememberActive,
+            }
+          : old,
+      );
+      void qc.prefetchQuery({
+        queryKey: ["accounts"],
+        queryFn: () => call("accounts_list"),
+        structuralSharing: shareAccountsList,
+      });
       void qc.prefetchQuery({
         queryKey: ["recents"],
         queryFn: () => call("recents_list"),
@@ -61,7 +79,7 @@ export function Unlock({
         staleTime: 30_000,
         meta: { silent: true },
       });
-      await qc.invalidateQueries({ queryKey: ["vault"] });
+      if (!hadStatus) await qc.invalidateQueries({ queryKey: ["vault"] });
     } catch (e) {
       // VAULT_WAS_LOCKED: a Lock (tray) cancelled this unlock. Lock wins; not an error.
       if (!silent && !hasCode(e, "VAULT_WAS_LOCKED")) {

@@ -16,6 +16,7 @@ import {
   movedOrder,
   namesHidden,
   saving,
+  shareAccountsList,
   useAccountActions,
   useAccountEvents,
   useAccounts,
@@ -208,4 +209,44 @@ test("saving a bar destination that is not a place or link says why and yields n
   expect(result.current.get()).toBeNull();
   expect(useToasts.getState().items.at(-1)?.message).toBe(t("menu.saveDestBad"));
   usePlayBar.setState({ destination: "", server: "", mode: "any" });
+});
+
+test("shareAccountsList keeps unchanged AccountView refs when only presence.updatedAt bumps", async () => {
+  resetAccountsMock(20);
+  const first = (await ipc.call("accounts_list")) as AccountsList;
+  const nextIso = new Date(Date.now() + 60_000).toISOString();
+  const next: AccountsList = {
+    ...first,
+    accounts: first.accounts.map((a, i) => ({
+      ...a,
+      presence:
+        i === 0
+          ? {
+              state: "in_game",
+              placeId: 99999,
+              universeId: 77,
+              gameName: "Changed Game",
+              jobId: "job-changed",
+              updatedAt: nextIso,
+            }
+          : a.presence
+            ? { ...a.presence, updatedAt: nextIso }
+            : null,
+    })),
+  };
+  const shared = shareAccountsList(first, next) as AccountsList;
+  expect(shared.accounts[0]).not.toBe(first.accounts[0]);
+  expect(shared.accounts[0].presence?.gameName).toBe("Changed Game");
+  for (let i = 1; i < first.accounts.length; i++) {
+    expect(shared.accounts[i]).toBe(first.accounts[i]);
+  }
+  // When nothing changed apart from updatedAt, the whole AccountsList reference stays identical.
+  const onlyTimestamp: AccountsList = {
+    ...first,
+    accounts: first.accounts.map((a) => ({
+      ...a,
+      presence: a.presence ? { ...a.presence, updatedAt: nextIso } : null,
+    })),
+  };
+  expect(shareAccountsList(first, onlyTimestamp)).toBe(first);
 });

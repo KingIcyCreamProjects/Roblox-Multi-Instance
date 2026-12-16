@@ -1137,13 +1137,19 @@ pub async fn outfits_list(state: State<'_, AppState>, username: String) -> CmdRe
     let ids: Vec<u64> = os.iter().map(|o| o.id).collect();
     // thumbnails are cosmetic: a failure leaves them empty
     let thumbs = thumbnails::outfits(c, &ids).await.unwrap_or_default();
+    let mut thumb_by_id: std::collections::HashMap<u64, String> =
+        std::collections::HashMap::with_capacity(thumbs.len());
+    for t in thumbs {
+        if t.state == "Completed" {
+            if let Some(url) = t.image_url {
+                thumb_by_id.entry(t.target_id).or_insert(url);
+            }
+        }
+    }
     let outfits: Vec<Outfit> = os
         .into_iter()
         .map(|o| Outfit {
-            thumbnail: thumbs
-                .iter()
-                .find(|t| t.target_id == o.id && t.state == "Completed")
-                .and_then(|t| t.image_url.clone()),
+            thumbnail: thumb_by_id.remove(&o.id),
             id: o.id,
             name: o.name,
         })
@@ -1177,6 +1183,7 @@ pub async fn outfit_wear(
         for size in [48, 420] {
             let _ = std::fs::remove_file(crate::accounts::cmds::thumb_file(&st, user_id, size));
         }
+        st.accounts.note_thumb_48(user_id, false);
     })
     .await;
     crate::accounts::sync::kick_headshots(&app);

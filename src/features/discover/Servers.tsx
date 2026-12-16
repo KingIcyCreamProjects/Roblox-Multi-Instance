@@ -116,23 +116,31 @@ export function Servers() {
   /** place the current rows belong to */
   const [rowsPlace, setRowsPlace] = useState<number | null>(null);
 
-  const view = useMemo(
-    () =>
-      sortRows(
-        filterRows(list.rows, { ...f, min: num(minS), max: num(maxS) }, regions),
-        sort,
-        regions,
-      ),
+  // Split filter and sort memos so loading regions doesn't refilter or resort up to 10k rows
+  // unless region filtering or region sorting is actually active.
+  const filterRegions = f.region.trim() ? regions : null;
+  const filtered = useMemo(
+    () => filterRows(list.rows, { ...f, min: num(minS), max: num(maxS) }, filterRegions ?? {}),
     // list.rows is appended in place; version marks growth
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [list.rows, list.version, f, minS, maxS, regions, sort],
+    [list.rows, list.version, f, minS, maxS, filterRegions],
+  );
+  const sortRegions = sort?.key === "region" ? regions : null;
+  const view = useMemo(
+    () => sortRows(filtered, sort, sortRegions ?? {}),
+    [filtered, sort, sortRegions],
   );
   const active = useMemo(
     () => (activeId === null ? -1 : view.findIndex((r) => r.jobId === activeId)),
     [view, activeId],
   );
+  const foundInView = useMemo(
+    () => !!find.found && view.some((r) => r.jobId === find.found),
+    [find.found, view],
+  );
 
-  const rowH = (ROW_H * (useSettings().data?.ui.scale ?? 100)) / 100;
+  const { data: uiScale } = useSettings((s) => s.ui.scale);
+  const rowH = (ROW_H * (uiScale ?? 100)) / 100;
   const v = useVirtualizer({
     count: view.length,
     getScrollElement: () => scrollRef.current,
@@ -171,9 +179,13 @@ export function Servers() {
     if (rowsPlace !== null || list.streaming) refresh(k, placeId ?? rowsPlace);
   };
   // A lookup-provider or format change makes the shown regions wrong (Rust caches by both).
-  const { data: settings } = useSettings();
-  const geo = JSON.stringify((settings as { geo?: unknown } | undefined)?.geo ?? null);
-  const geoOn = (settings as { geo?: { enabled?: boolean } } | undefined)?.geo?.enabled === true;
+  const { data: geoCfg } = useSettings(
+    (s) => (s as { geo?: { enabled?: boolean; urlTemplate?: string; format?: string } }).geo,
+  );
+  const geo = geoCfg
+    ? `${geoCfg.enabled ? 1 : 0}\0${geoCfg.urlTemplate ?? ""}\0${geoCfg.format ?? ""}`
+    : "";
+  const geoOn = geoCfg?.enabled === true;
   const geoSeen = useRef(geo);
   useEffect(() => {
     if (geo === geoSeen.current) return;
@@ -391,7 +403,7 @@ export function Servers() {
         {find.running
           ? t(slowed ? "servers.find.slowed" : "servers.find.scanned", { n: find.scanned })
           : find.found
-            ? view.some((r) => r.jobId === find.found)
+            ? foundInView
               ? t("servers.find.found", { n: find.scanned })
               : find.placeId === rowsPlace && list.has(find.found)
                 ? t("servers.find.foundHidden", { job: find.found.slice(0, 8) })

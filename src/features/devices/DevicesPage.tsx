@@ -2,12 +2,19 @@ import "@/lib/i18n/devices";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Laptop, Monitor, RotateCw, Server, Smartphone } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Sheet } from "@/components/ui/Sheet";
 import { openExternal } from "@/lib/events";
 import { reportError } from "@/lib/report";
-import { call, errMessage, type RemoteConnect, type RemotePeer, type RemotePeers } from "@/lib/ipc";
+import {
+  call,
+  errMessage,
+  type AccountView,
+  type RemoteConnect,
+  type RemotePeer,
+  type RemotePeers,
+} from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
 import { inputCls, listRowCls } from "@/features/settings/controls";
 import { OS_KEY, Step } from "@/features/settings/FriendSetup";
@@ -225,9 +232,21 @@ export function DevicesPage() {
   const where = useElsewhere();
   const { data: list } = useAccounts();
   const moving = useMoving((m) => m.ids);
-  /** This computer's accounts that run on `p` right now. */
-  const there = (p: RemotePeer) =>
-    list?.accounts.filter((a) => a.userId !== null && where.get(a.userId)?.ip === p.ip) ?? [];
+  const movingSet = useMemo(() => new Set(moving), [moving]);
+  /** This computer's accounts that run on each peer IP right now (computed once per render). */
+  const byIp = useMemo(() => {
+    const m = new Map<string, AccountView[]>();
+    if (!list) return m;
+    for (const a of list.accounts) {
+      if (a.userId === null) continue;
+      const ip = where.get(a.userId)?.ip;
+      if (!ip) continue;
+      const arr = m.get(ip);
+      if (arr) arr.push(a);
+      else m.set(ip, [a]);
+    }
+    return m;
+  }, [list, where]);
 
   const connect = (p: RemotePeer) => {
     if (connecting || conn) return;
@@ -249,10 +268,14 @@ export function DevicesPage() {
 
   const ready = data?.installed && data.running;
   // computers that can never be controlled go last
-  const peers = data?.peers
-    .map((p, i) => ({ p, i }))
-    .sort((a, b) => Number(cantHost(a.p)) - Number(cantHost(b.p)) || a.i - b.i)
-    .map((x) => x.p);
+  const peers = useMemo(
+    () =>
+      data?.peers
+        .map((p, i) => ({ p, i }))
+        .sort((a, b) => Number(cantHost(a.p)) - Number(cantHost(b.p)) || a.i - b.i)
+        .map((x) => x.p),
+    [data?.peers],
+  );
   return (
     <div className="mx-auto w-full max-w-[700px] px-10 pt-9 pb-16">
       <div className="flex items-start gap-4">
@@ -306,131 +329,135 @@ export function DevicesPage() {
       )}
       {ready && peers && peers.length > 0 && (
         <ul className="-mx-3" aria-label={t("dev.title")}>
-          {peers.map((p) => (
-            <li key={p.ip} className={clsx("flex items-center gap-3.5", listRowCls)}>
-              <span className="relative inline-grid size-9 shrink-0 place-items-center rounded-control bg-surface-3 text-text-2">
-                {osIcon(p.os)}
-                <i
-                  aria-hidden
-                  className={clsx(
-                    "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-[var(--bg)]",
-                    p.online ? "bg-online" : "bg-text-3",
-                  )}
-                />
-              </span>
-              {asking === p.ip ? (
-                <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
-                  <span role="status" className="mr-auto min-w-0 text-13 text-text-2">
-                    {t("dev.removeAsk", { name: label(p) })}
-                  </span>
-                  <Button
-                    sm
-                    variant="danger"
-                    disabled={removing === p.ip}
-                    onClick={() => {
-                      setRemoving(p.ip);
-                      // the row waits for the refetch, so focus lands on its Pair button
-                      void call("remote_forget", { ip: p.ip })
-                        .then(() => {
-                          done();
-                          return qc.refetchQueries({ queryKey: ["remotePeers"] });
-                        }, fail)
-                        .finally(() => {
-                          setRemoving(null);
-                          setAsking(null);
-                          setRefocus(p.ip);
-                        });
-                    }}
-                  >
-                    {t("dev.remove")}
-                  </Button>
-                  <Button
-                    autoFocus
-                    sm
-                    variant="ghost"
-                    disabled={removing === p.ip}
-                    onClick={() => {
-                      setAsking(null);
-                      setRefocus(p.ip);
-                    }}
-                  >
-                    {t("set.cancel")}
-                  </Button>
-                </div>
-              ) : (
-                <>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-14 text-text-1">{label(p)}</p>
-                    <p id={`peer-${p.ip}`} className="text-13 text-text-3 tabular-nums">
-                      {t(statusKey(p))}
-                      {there(p).length > 0 && (
-                        <>
-                          {" · "}
-                          {there(p).length === 1
-                            ? t("elsewhere.countOne")
-                            : t("elsewhere.count", { n: there(p).length })}
-                        </>
-                      )}
-                    </p>
+          {peers.map((p) => {
+            const onPeer = byIp.get(p.ip);
+            const onPeerCount = onPeer?.length ?? 0;
+            const peerMoving = onPeer ? onPeer.some((a) => movingSet.has(a.id)) : false;
+            return (
+              <li key={p.ip} className={clsx("flex items-center gap-3.5", listRowCls)}>
+                <span className="relative inline-grid size-9 shrink-0 place-items-center rounded-control bg-surface-3 text-text-2">
+                  {osIcon(p.os)}
+                  <i
+                    aria-hidden
+                    className={clsx(
+                      "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-[var(--bg)]",
+                      p.online ? "bg-online" : "bg-text-3",
+                    )}
+                  />
+                </span>
+                {asking === p.ip ? (
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+                    <span role="status" className="mr-auto min-w-0 text-13 text-text-2">
+                      {t("dev.removeAsk", { name: label(p) })}
+                    </span>
+                    <Button
+                      sm
+                      variant="danger"
+                      disabled={removing === p.ip}
+                      onClick={() => {
+                        setRemoving(p.ip);
+                        // the row waits for the refetch, so focus lands on its Pair button
+                        void call("remote_forget", { ip: p.ip })
+                          .then(() => {
+                            for (const k of ["elsewhere", "targets"])
+                              void qc.invalidateQueries({ queryKey: [k] });
+                            return qc.invalidateQueries({ queryKey: ["remotePeers"] });
+                          }, fail)
+                          .finally(() => {
+                            setRemoving(null);
+                            setAsking(null);
+                            setRefocus(p.ip);
+                          });
+                      }}
+                    >
+                      {t("dev.remove")}
+                    </Button>
+                    <Button
+                      autoFocus
+                      sm
+                      variant="ghost"
+                      disabled={removing === p.ip}
+                      onClick={() => {
+                        setAsking(null);
+                        setRefocus(p.ip);
+                      }}
+                    >
+                      {t("set.cancel")}
+                    </Button>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    {p.paired && (
-                      <Button
-                        sm
-                        variant="ghost"
-                        aria-label={t("dev.removeNamed", { name: label(p) })}
-                        data-row-act={p.ip}
-                        onClick={() => setAsking(p.ip)}
-                      >
-                        {t("dev.remove")}
-                      </Button>
-                    )}
-                    {/* also from the computer without the token: the ask rides its report */}
-                    {there(p).length > 0 && (
-                      <Button
-                        sm
-                        aria-describedby={`peer-${p.ip}`}
-                        // offline: it can't let go of them (the status line says Offline)
-                        disabled={!p.online || there(p).some((a) => moving.includes(a.id))}
-                        onClick={() => void runHere(there(p))}
-                      >
-                        {there(p).some((a) => moving.includes(a.id))
-                          ? t("elsewhere.moving")
-                          : t("elsewhere.runAllHere")}
-                      </Button>
-                    )}
-                    {p.paired
-                      ? p.screen !== false && (
-                          <Button
-                            sm
-                            variant="primary"
-                            aria-label={t("dev.connectNamed", { name: label(p) })}
-                            data-connect={p.ip}
-                            disabled={!p.rmi || !!connecting || !!conn}
-                            onClick={() => connect(p)}
-                          >
-                            {connecting === p.ip ? t("dev.connecting") : t("dev.connect")}
-                          </Button>
-                        )
-                      : p.rmi && (
-                          <Button
-                            sm
-                            variant="primary"
-                            aria-label={t("dev.pairTitle", { name: label(p) })}
-                            data-row-act={p.ip}
-                            onClick={() => {
-                              setMsg(null); // an old "Pair again" must not outlive the new pairing
-                              setPairing(p);
-                            }}
-                          >
-                            {t("dev.pair")}
-                          </Button>
+                ) : (
+                  <>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-14 text-text-1">{label(p)}</p>
+                      <p id={`peer-${p.ip}`} className="text-13 text-text-3 tabular-nums">
+                        {t(statusKey(p))}
+                        {onPeerCount > 0 && (
+                          <>
+                            {" · "}
+                            {onPeerCount === 1
+                              ? t("elsewhere.countOne")
+                              : t("elsewhere.count", { n: onPeerCount })}
+                          </>
                         )}
-                  </div>
-                </>
-              )}
-            </li>
-          ))}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {p.paired && (
+                        <Button
+                          sm
+                          variant="ghost"
+                          aria-label={t("dev.removeNamed", { name: label(p) })}
+                          data-row-act={p.ip}
+                          onClick={() => setAsking(p.ip)}
+                        >
+                          {t("dev.remove")}
+                        </Button>
+                      )}
+                      {/* also from the computer without the token: the ask rides its report */}
+                      {onPeer && onPeerCount > 0 && (
+                        <Button
+                          sm
+                          aria-describedby={`peer-${p.ip}`}
+                          // offline: it can't let go of them (the status line says Offline)
+                          disabled={!p.online || peerMoving}
+                          onClick={() => void runHere(onPeer)}
+                        >
+                          {peerMoving ? t("elsewhere.moving") : t("elsewhere.runAllHere")}
+                        </Button>
+                      )}
+                      {p.paired
+                        ? p.screen !== false && (
+                            <Button
+                              sm
+                              variant="primary"
+                              aria-label={t("dev.connectNamed", { name: label(p) })}
+                              data-connect={p.ip}
+                              disabled={!p.rmi || !!connecting || !!conn}
+                              onClick={() => connect(p)}
+                            >
+                              {connecting === p.ip ? t("dev.connecting") : t("dev.connect")}
+                            </Button>
+                          )
+                        : p.rmi && (
+                            <Button
+                              sm
+                              variant="primary"
+                              aria-label={t("dev.pairTitle", { name: label(p) })}
+                              data-row-act={p.ip}
+                              onClick={() => {
+                                setMsg(null); // an old "Pair again" must not outlive the new pairing
+                                setPairing(p);
+                              }}
+                            >
+                              {t("dev.pair")}
+                            </Button>
+                          )}
+                    </div>
+                  </>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       {msg && (

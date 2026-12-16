@@ -57,13 +57,11 @@ pub struct Presence {
 impl Presence {
     /// Equal apart from `updated_at`.
     pub fn same(&self, o: &Presence) -> bool {
-        Presence {
-            updated_at: String::new(),
-            ..self.clone()
-        } == Presence {
-            updated_at: String::new(),
-            ..o.clone()
-        }
+        self.state == o.state
+            && self.place_id == o.place_id
+            && self.universe_id == o.universe_id
+            && self.game_name == o.game_name
+            && self.job_id == o.job_id
     }
 }
 
@@ -130,6 +128,24 @@ pub struct Account {
     pub cookie_at: Option<i64>,
     #[serde(flatten)]
     pub other: Map<String, Value>,
+}
+
+impl Account {
+    /// New account with default generated `id`, `group`, `created_at` and `tracker_id`
+    /// without going through `serde_json::from_value(json!({}))`.
+    pub fn new_blank() -> Self {
+        Self::new_blank_at(now_iso())
+    }
+
+    pub fn new_blank_at(created_at: String) -> Self {
+        Self {
+            id: new_id(),
+            group: default_group(),
+            created_at,
+            tracker_id: new_tracker_id(),
+            ..Self::default()
+        }
+    }
 }
 
 /// Rust-only. No Debug on purpose. Empty cookie = none (pending account).
@@ -306,7 +322,7 @@ pub fn upsert(
                 user_id: Some(who.user_id),
                 order: next_order(p, DEFAULT_GROUP),
                 session: SessionState::Pending,
-                ..serde_json::from_value(json!({})).expect("defaults")
+                ..Account::new_blank()
             };
             p.accounts.push(a);
             (AddStatus::Added, p.accounts.len() - 1)
@@ -533,9 +549,10 @@ pub fn find(p: &VaultPayload, id: &str) -> Result<usize, String> {
 pub type Removed = (Account, Option<AccountSecrets>);
 
 pub fn remove(p: &mut VaultPayload, ids: &[String]) -> Vec<Removed> {
+    let want: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
     let (gone, keep) = std::mem::take(&mut p.accounts)
         .into_iter()
-        .partition(|a| ids.contains(&a.id));
+        .partition(|a| want.contains(a.id.as_str()));
     p.accounts = keep; // no target prune: Undo must bring the group's target back
     gone.into_iter()
         .map(|a: Account| {
@@ -595,20 +612,28 @@ pub fn set_groups(p: &mut VaultPayload, groups: &[String]) -> Result<(), String>
 
 /// `ids` = the full new order of `group`.
 pub fn reorder(p: &mut VaultPayload, group: &str, ids: &[String]) -> Result<(), String> {
-    let mut members: Vec<&String> = p
-        .accounts
-        .iter()
-        .filter(|a| a.group == group)
-        .map(|a| &a.id)
-        .collect();
-    let mut want: Vec<&String> = ids.iter().collect();
-    members.sort();
-    want.sort();
-    if members != want {
+    let mut by_id: HashMap<&str, usize> = HashMap::new();
+    for (i, a) in p.accounts.iter().enumerate() {
+        if a.group == group {
+            by_id.insert(a.id.as_str(), i);
+        }
+    }
+    if by_id.len() != ids.len() {
         return Err("The list changed; refresh and try again.".into());
     }
-    for (n, id) in ids.iter().enumerate() {
-        let i = find(p, id)?;
+    let mut slots: Vec<usize> = Vec::with_capacity(ids.len());
+    let mut seen: std::collections::HashSet<&str> =
+        std::collections::HashSet::with_capacity(ids.len());
+    for id in ids {
+        let Some(&idx) = by_id.get(id.as_str()) else {
+            return Err("The list changed; refresh and try again.".into());
+        };
+        if !seen.insert(id.as_str()) {
+            return Err("The list changed; refresh and try again.".into());
+        }
+        slots.push(idx);
+    }
+    for (n, i) in slots.into_iter().enumerate() {
         p.accounts[i].order = n as i64;
     }
     Ok(())
@@ -729,6 +754,84 @@ pub fn groups_view(p: &VaultPayload) -> Vec<String> {
     out
 }
 
+/// Typed serialization of contract `AccountView` without round-tripping through `Value`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountViewRow {
+    pub id: String,
+    pub user_id: Option<u64>,
+    pub username: String,
+    pub display_name: String,
+    pub alias: Option<String>,
+    pub note: Option<String>,
+    pub group: String,
+    pub color: Option<u8>,
+    pub pinned: bool,
+    pub order: i64,
+    pub created_at: String,
+    pub last_launched_at: Option<String>,
+    pub last_validated_at: Option<String>,
+    pub session: SessionState,
+    pub launch_target: Option<LaunchTarget>,
+    pub fps_cap: Option<u32>,
+    pub graphics: Option<u8>,
+    pub window_rect: Option<Rect>,
+    pub tracker_id: String,
+    pub friend_allowed: bool,
+    pub friend_paused: bool,
+    pub friend_last_place: Option<u64>,
+    pub friend_added: bool,
+    pub extra: BTreeMap<String, String>,
+    pub updated_at: Option<i64>,
+    pub cookie_at: Option<i64>,
+    pub presence: Option<Presence>,
+    pub has_password: bool,
+    pub has_cookie: bool,
+    pub headshot: Option<String>,
+}
+
+impl AccountViewRow {
+    pub fn from_account(
+        a: &Account,
+        s: Option<&AccountSecrets>,
+        presence: Option<&Presence>,
+        headshot: Option<String>,
+    ) -> Self {
+        Self {
+            id: a.id.clone(),
+            user_id: a.user_id,
+            username: a.username.clone(),
+            display_name: a.display_name.clone(),
+            alias: a.alias.clone(),
+            note: a.note.clone(),
+            group: a.group.clone(),
+            color: a.color,
+            pinned: a.pinned,
+            order: a.order,
+            created_at: a.created_at.clone(),
+            last_launched_at: a.last_launched_at.clone(),
+            last_validated_at: a.last_validated_at.clone(),
+            session: a.session,
+            launch_target: a.launch_target.clone(),
+            fps_cap: a.fps_cap,
+            graphics: a.graphics,
+            window_rect: a.window_rect,
+            tracker_id: a.tracker_id.clone(),
+            friend_allowed: a.friend_allowed,
+            friend_paused: a.friend_paused,
+            friend_last_place: a.friend_last_place,
+            friend_added: a.friend_added,
+            extra: a.extra.clone(),
+            updated_at: a.updated_at,
+            cookie_at: a.cookie_at,
+            presence: presence.cloned(),
+            has_password: s.is_some_and(|s| s.password.is_some()),
+            has_cookie: s.is_some_and(|s| !s.cookie.is_empty()),
+            headshot,
+        }
+    }
+}
+
 /// Contract `AccountView`: the account minus unknown keys, plus runtime fields.
 pub fn view(
     a: &Account,
@@ -736,22 +839,8 @@ pub fn view(
     presence: Option<&Presence>,
     headshot: Option<String>,
 ) -> Value {
-    let mut v = serde_json::to_value(a).expect("account serializes");
-    let o = v.as_object_mut().expect("object");
-    for k in a.other.keys() {
-        o.remove(k);
-    }
-    o.insert("presence".into(), json!(presence));
-    o.insert(
-        "hasPassword".into(),
-        json!(s.is_some_and(|s| s.password.is_some())),
-    );
-    o.insert(
-        "hasCookie".into(),
-        json!(s.is_some_and(|s| !s.cookie.is_empty())),
-    );
-    o.insert("headshot".into(), json!(headshot));
-    v
+    serde_json::to_value(AccountViewRow::from_account(a, s, presence, headshot))
+        .expect("account view serializes")
 }
 
 pub fn map_presence(
@@ -831,11 +920,28 @@ pub struct Runtime {
     pub import: Mutex<Option<crate::import::cmds::Preview>>,
     /// Wakes `presence_loop` and `validate_loop` on unlock or `/presence` / `/session` settings edits.
     pub sync_wake: std::sync::Arc<tokio::sync::Notify>,
+    /// Cached set of `user_id`s that have `<uid>-48.png` in `cache/thumbs` (refreshed at most
+    /// every 30 s, updated immediately on thumbnail save/delete).
+    pub thumbs_48: Mutex<Option<(std::time::Instant, std::collections::HashSet<u64>)>>,
 }
 
 impl Runtime {
     pub fn wake_sync(&self) {
         self.sync_wake.notify_waiters();
+    }
+    /// Keep the cached `thumbs_48` index in sync when a 48 px headshot is written or removed.
+    pub fn note_thumb_48(&self, user_id: u64, present: bool) {
+        let mut g = self
+            .thumbs_48
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, set)) = g.as_mut() {
+            if present {
+                set.insert(user_id);
+            } else {
+                set.remove(&user_id);
+            }
+        }
     }
     /// Clears all in-memory state (safe to run while holding `st.vault`: no OS/blocking I/O).
     /// Returns the bumped `clip_seq` so the caller can clear the OS clipboard right after

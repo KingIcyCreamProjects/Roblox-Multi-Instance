@@ -320,24 +320,36 @@ test("a build without the viewer says so", async () => {
 
 test("remove asks first, says a new code is needed, then forgets the pairing", async () => {
   const user = userEvent.setup();
-  setup();
-  const remove = () =>
-    user.click(
-      screen.getByRole("button", {
-        name: t("dev.removeNamed", { name: "Den PC" }),
-      }),
-    );
-  await row("Den PC");
-  await remove();
-  expect(screen.getByText(t("dev.removeAsk", { name: "Den PC" }))).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: t("set.cancel") }));
-  expect(mockVault.lastArgs.remote_forget).toBeUndefined();
-  await remove();
-  await user.click(screen.getByRole("button", { name: t("dev.remove") }));
-  expect(
-    await within(await row("Den PC")).findByRole("button", pairBtn("Den PC")),
-  ).toBeInTheDocument();
-  expect(mockVault.lastArgs.remote_forget).toEqual({ ip: "100.64.0.11" });
+  const orig = ipc.call;
+  const calls: string[] = [];
+  const spy = vi.spyOn(ipc, "call").mockImplementation((cmd, args) => {
+    calls.push(cmd);
+    return orig(cmd, args as never);
+  });
+  try {
+    setup();
+    const remove = () =>
+      user.click(
+        screen.getByRole("button", {
+          name: t("dev.removeNamed", { name: "Den PC" }),
+        }),
+      );
+    await row("Den PC");
+    await remove();
+    expect(screen.getByText(t("dev.removeAsk", { name: "Den PC" }))).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: t("set.cancel") }));
+    expect(mockVault.lastArgs.remote_forget).toBeUndefined();
+    calls.length = 0;
+    await remove();
+    await user.click(screen.getByRole("button", { name: t("dev.remove") }));
+    expect(
+      await within(await row("Den PC")).findByRole("button", pairBtn("Den PC")),
+    ).toBeInTheDocument();
+    expect(mockVault.lastArgs.remote_forget).toEqual({ ip: "100.64.0.11" });
+    expect(calls.filter((c) => c === "remote_peers")).toHaveLength(1);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test("no other computers: explains what to do", async () => {

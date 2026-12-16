@@ -1,6 +1,7 @@
 import "@/lib/i18n/discover";
 import * as Tabs from "@radix-ui/react-tabs";
 import { Hourglass } from "lucide-react";
+import { useEffect, useState } from "react";
 import { t, type MsgKey } from "@/lib/i18n";
 import { Favorites } from "./Favorites";
 import { Games } from "./Games";
@@ -25,6 +26,13 @@ export function Discover() {
   const tab = useDiscover((d) => d.tab);
   const setTab = useDiscover((d) => d.setTab);
   const limited = useRateLimited();
+  // Mount stateful tabs lazily on first visit, then keep them mounted so running streams,
+  // loaded rows and typed drafts survive tab switches without fetching hidden tabs on entry.
+  const [visited, setVisited] = useState<Set<DiscoverTab>>(() => new Set([tab]));
+  const has = (k: DiscoverTab) => tab === k || visited.has(k);
+  useEffect(() => {
+    setVisited((s) => (s.has(tab) ? s : new Set(s).add(tab)));
+  }, [tab]);
   return (
     <Tabs.Root
       value={tab}
@@ -55,21 +63,21 @@ export function Discover() {
           )}
         </p>
       </div>
-      {/* Servers, Games, Outfits and Universe stay mounted so a running stream, rows and typed drafts survive tab switches. */}
+      {/* Servers, Games, Outfits and Universe mount on first visit and stay mounted so a running stream, rows and typed drafts survive tab switches. */}
       <Tabs.Content value="servers" forceMount tabIndex={-1} className={content}>
-        <Servers />
+        {has("servers") && <Servers />}
       </Tabs.Content>
       <Tabs.Content value="games" forceMount tabIndex={-1} className={content}>
-        <Games />
+        {has("games") && <Games />}
       </Tabs.Content>
       <Tabs.Content value="favorites" tabIndex={-1} className={content}>
         <Favorites />
       </Tabs.Content>
       <Tabs.Content value="outfits" forceMount tabIndex={-1} className={content}>
-        <Outfits />
+        {has("outfits") && <Outfits />}
       </Tabs.Content>
       <Tabs.Content value="universe" forceMount tabIndex={-1} className={content}>
-        <Universe />
+        {has("universe") && <Universe />}
       </Tabs.Content>
     </Tabs.Root>
   );

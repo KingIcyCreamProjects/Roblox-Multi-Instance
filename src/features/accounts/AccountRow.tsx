@@ -223,9 +223,10 @@ const Row = memo(function Row({
   const [menu, setMenu] = useState(false);
   // always controlled: switching `open` between undefined and false makes Radix warn
   const [tip, setTip] = useState(false);
-  const moving = useMoving((m) => m.ids.includes(a.id));
+  const moving = useMoving((m) => m.ids.length > 0 && m.ids.includes(a.id));
+  const tipOpen = !menu && tip;
   return (
-    <Tooltip.Root delayDuration={700} open={!menu && tip} onOpenChange={setTip}>
+    <Tooltip.Root delayDuration={700} open={tipOpen} onOpenChange={setTip}>
       <RowMenu a={a} selected={selected} onOpenChange={setMenu}>
         <Tooltip.Trigger asChild>
           <div
@@ -282,18 +283,20 @@ const Row = memo(function Row({
           </div>
         </Tooltip.Trigger>
       </RowMenu>
-      <Tooltip.Portal>
-        <Tooltip.Content
-          side="top"
-          align="end"
-          sideOffset={-6}
-          className="glass z-50 rounded-chip px-2 py-1 text-12 text-text-1 tnum"
-        >
-          {a.lastLaunchedAt
-            ? t("accounts.lastPlayed", { when: ago(a.lastLaunchedAt) })
-            : t("accounts.neverPlayed")}
-        </Tooltip.Content>
-      </Tooltip.Portal>
+      {tipOpen && (
+        <Tooltip.Portal>
+          <Tooltip.Content
+            side="top"
+            align="end"
+            sideOffset={-6}
+            className="glass z-50 rounded-chip px-2 py-1 text-12 text-text-1 tnum"
+          >
+            {a.lastLaunchedAt
+              ? t("accounts.lastPlayed", { when: ago(a.lastLaunchedAt) })
+              : t("accounts.neverPlayed")}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      )}
     </Tooltip.Root>
   );
 });

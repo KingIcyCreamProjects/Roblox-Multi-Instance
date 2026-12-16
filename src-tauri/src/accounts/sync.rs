@@ -597,7 +597,11 @@ pub async fn headshots(app: &AppHandle) {
             if !start.current(&st.lock_gen) {
                 return false;
             }
-            save_image(st, &url, thumb_file(st, uid, 48)).await
+            let ok = save_image(st, &url, thumb_file(st, uid, 48)).await;
+            if ok {
+                st.accounts.note_thumb_48(uid, true);
+            }
+            ok
         })
         .buffer_unordered(8);
     while let Some(ok) = s.next().await {
@@ -626,17 +630,21 @@ pub async fn avatar_full(app: &AppHandle, user_id: u64) -> Option<String> {
     let is_fresh = tokio::task::spawn_blocking(move || fresh(&f_check))
         .await
         .unwrap_or(false);
+    let mut saved = false;
     if !is_fresh && images_on(app) && start.current(&st.lock_gen) {
         if let Ok(Some(t)) = thumbnails::avatar(&st.roblox, user_id, "420x420").await {
             if start.current(&st.lock_gen) {
                 if let (true, Some(url)) = (t.state == "Completed", t.image_url.as_deref()) {
-                    save_image(st, url, f.clone()).await;
+                    saved = save_image(st, url, f.clone()).await;
                 }
             }
         }
     }
     if !start.current(&st.lock_gen) {
         return None;
+    }
+    if is_fresh || saved {
+        return Some(f.display().to_string());
     }
     let f_out = f.clone();
     let exists = tokio::task::spawn_blocking(move || f_out.is_file())

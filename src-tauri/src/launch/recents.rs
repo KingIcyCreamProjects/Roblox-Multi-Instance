@@ -3,7 +3,7 @@
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{path::Path, sync::Mutex};
+use std::{collections::HashSet, path::Path, sync::Mutex};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -110,19 +110,58 @@ pub fn clear(path: &Path) -> std::io::Result<()> {
     edit_key(path, "recents", Vec::<Recent>::clear)
 }
 
+fn import_into(v: &mut Vec<Recent>, recents: Vec<Recent>, max: usize) -> usize {
+    let had = v.len();
+    let mut seen: HashSet<u64> = v.iter().map(|x| x.place_id).collect();
+    for r in recents {
+        if v.len() >= max {
+            break;
+        }
+        if seen.insert(r.place_id) {
+            v.push(r);
+        }
+    }
+    v.truncate(max);
+    v.len().saturating_sub(had)
+}
+
 /// Import old-manager recents after existing ones (deduped, capped at `max`).
 /// Returns how many survived the cap. Favorites: discover::favorites::add_all.
 pub fn import(path: &Path, recents: Vec<Recent>, max: usize) -> std::io::Result<usize> {
     edit_key(path, "recents", |v: &mut Vec<Recent>| {
-        let had = v.len();
-        for r in recents {
-            if !v.iter().any(|x| x.place_id == r.place_id) {
-                v.push(r);
-            }
-        }
-        v.truncate(max);
-        v.len().saturating_sub(had)
+        import_into(v, recents, max)
     })
+}
+
+/// Import recents and/or favorites in a single `library.json` read-modify-write-fsync cycle.
+pub(crate) fn import_library(
+    path: &Path,
+    recents: Vec<Recent>,
+    max: usize,
+    favorites: Vec<crate::discover::favorites::Favorite>,
+) -> std::io::Result<(usize, usize)> {
+    let _g = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut m = read(path)?;
+    let nr = if recents.is_empty() {
+        0
+    } else {
+        let mut v: Vec<Recent> = list_of(&m, "recents")?;
+        let n = import_into(&mut v, recents, max);
+        m.insert("recents".into(), serde_json::to_value(v)?);
+        n
+    };
+    let nf = if favorites.is_empty() {
+        0
+    } else {
+        let mut v: Vec<crate::discover::favorites::Favorite> = list_of(&m, "favorites")?;
+        let n = crate::discover::favorites::add_all_into(&mut v, favorites);
+        m.insert("favorites".into(), serde_json::to_value(v)?);
+        n
+    };
+    crate::settings::save(path, &Value::Object(m))?;
+    Ok((nr, nf))
 }
 
 #[cfg(test)]
@@ -239,5 +278,36 @@ mod tests {
         let mut v = vec![r(1, "c"), r(2, "a")];
         push_into(&mut v, r(3, "b"), 5);
         assert_eq!(v, vec![r(1, "c"), r(3, "b"), r(2, "a")]);
+    }
+
+    #[test]
+    fn import_library_writes_recents_and_favorites_together_and_dedupes() {
+        use crate::discover::favorites::{self, Favorite};
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("library.json");
+        std::fs::write(&p, r#"{"extra":123}"#).unwrap();
+        let fav = |id: &str, place: u64| Favorite {
+            id: id.into(),
+            place_id: place,
+            name: format!("F{place}"),
+            private_link: None,
+            thumbnail: None,
+            order: 0,
+        };
+        let (nr, nf) = import_library(
+            &p,
+            vec![r(1, "t"), r(1, "t"), r(2, "t"), r(3, "t")],
+            2,
+            vec![fav("a", 10), fav("b", 10), fav("c", 20)],
+        )
+        .unwrap();
+        assert_eq!((nr, nf), (2, 2));
+        assert_eq!(list(&p, 10), vec![r(1, "t"), r(2, "t")]);
+        let fs = favorites::list(&p).unwrap();
+        assert_eq!(fs.len(), 2);
+        assert_eq!((fs[0].place_id, fs[0].order), (10, 0));
+        assert_eq!((fs[1].place_id, fs[1].order), (20, 1));
+        let raw: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(raw["extra"], 123);
     }
 }

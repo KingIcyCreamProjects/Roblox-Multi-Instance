@@ -46,31 +46,48 @@ export function filterRows(rows: ServerRow[], f: Filters, regions: Regions): Ser
   );
 }
 
-const value = (r: ServerRow, key: SortKey, regions: Regions): number | string | null =>
-  key === "players"
-    ? r.playing
-    : key === "ping"
-      ? r.ping
-      : key === "fps"
-        ? r.fps
-        : key === "region"
-          ? (regions[r.jobId]?.label ?? null)
-          : key === "kind"
-            ? r.kind
-            : r.jobId;
-
 /** Stable sort; unknown values (no ping, region not loaded) always sort last. */
 export function sortRows(rows: ServerRow[], s: Sort, regions: Regions): ServerRow[] {
   if (!s) return rows;
   const m = s.dir === "asc" ? 1 : -1;
-  return [...rows].sort((a, b) => {
-    const x = value(a, s.key, regions);
-    const y = value(b, s.key, regions);
-    if (x === y) return 0;
-    if (x === null) return 1;
-    if (y === null) return -1;
-    return (x < y ? -1 : 1) * m;
-  });
+  switch (s.key) {
+    case "players":
+      return [...rows].sort((a, b) => (a.playing - b.playing) * m);
+    case "ping":
+      return [...rows].sort((a, b) => {
+        const x = a.ping;
+        const y = b.ping;
+        if (x === y) return 0;
+        if (x === null) return 1;
+        if (y === null) return -1;
+        return (x - y) * m;
+      });
+    case "fps":
+      return [...rows].sort((a, b) => {
+        const x = a.fps;
+        const y = b.fps;
+        if (x === y) return 0;
+        if (x === null) return 1;
+        if (y === null) return -1;
+        return (x - y) * m;
+      });
+    case "kind":
+      return [...rows].sort((a, b) => (a.kind === b.kind ? 0 : a.kind < b.kind ? -m : m));
+    case "jobId":
+      return [...rows].sort((a, b) => (a.jobId === b.jobId ? 0 : a.jobId < b.jobId ? -m : m));
+    case "region": {
+      const keyed = rows.map((r) => [r, regions[r.jobId]?.label ?? null] as const);
+      keyed.sort((a, b) => {
+        const x = a[1];
+        const y = b[1];
+        if (x === y) return 0;
+        if (x === null) return 1;
+        if (y === null) return -1;
+        return x < y ? -m : m;
+      });
+      return keyed.map((k) => k[0]);
+    }
+  }
 }
 
 /** Next sort when a header is clicked: desc → asc → off for numbers, asc → desc → off for text. */

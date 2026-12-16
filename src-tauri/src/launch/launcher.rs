@@ -224,13 +224,10 @@ fn emit<H: Host>(h: &H, event: &str, p: impl Serialize) {
 
 /// Last progress per batch (and its Done), for the API's `GET /v1/launches/{id}`.
 static STATUS: LazyLock<Mutex<VecDeque<(String, Value)>>> = LazyLock::new(Default::default);
+static STATUS_DONE: LazyLock<std::sync::Condvar> = LazyLock::new(std::sync::Condvar::new);
 const STATUS_MAX: usize = 200;
 
-fn record(done: bool, v: &Value) {
-    let Some(id) = v["batchId"].as_str() else {
-        return;
-    };
-    let mut g = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
+fn status_slot<'a>(g: &'a mut VecDeque<(String, Value)>, id: &str) -> &'a mut Value {
     let i = match g.iter().position(|(b, _)| b == id) {
         Some(i) => i,
         None => {
@@ -246,12 +243,49 @@ fn record(done: bool, v: &Value) {
             g.len() - 1
         }
     };
-    let e = &mut g[i].1;
+    &mut g[i].1
+}
+
+/// Record initial `"queued"` state for all accounts in a batch under one lock acquisition.
+fn record_queued_batch(batch_id: &str, account_ids: &[String]) {
+    if account_ids.is_empty() {
+        return;
+    }
+    let mut g = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
+    let e = status_slot(&mut g, batch_id);
+    if let Some(last) = account_ids.last() {
+        e["accountId"] = last.clone().into();
+        e["state"] = "queued".into();
+        e["message"] = Value::Null;
+        e["gameName"] = Value::Null;
+    }
+    let accs = e
+        .as_object_mut()
+        .expect("object")
+        .entry("accounts")
+        .or_insert_with(|| Value::Object(Default::default()))
+        .as_object_mut()
+        .expect("object");
+    for id in account_ids {
+        accs.insert(
+            id.clone(),
+            serde_json::json!({ "state": "queued", "message": null, "gameName": null }),
+        );
+    }
+}
+
+fn record(done: bool, v: &Value) {
+    let Some(id) = v["batchId"].as_str() else {
+        return;
+    };
+    let mut g = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
+    let e = status_slot(&mut g, id);
     if done {
         e["done"] = true.into();
         for k in ["launched", "failed", "cancelled"] {
             e[k] = v[k].clone();
         }
+        STATUS_DONE.notify_all();
     } else {
         for k in ["accountId", "state", "message", "gameName"] {
             e[k] = v[k].clone();
@@ -350,6 +384,9 @@ async fn expire<H: Host>(h: &H, id: &str, cookie: &Secret) -> Fail {
 struct BatchCtx {
     /// Cached once per batch (global client settings + GPU preference applied with it).
     install_done: bool,
+    /// Cached `platform.capabilities().multi_instance` from batch start (avoids re-probing
+    /// Windows registry/filesystem install state on every account).
+    multi_instance: Option<bool>,
     /// Pending `(account_id, iso_timestamp)` `lastLaunchedAt` updates flushed once per batch.
     launched_at: Vec<(String, String)>,
     /// Start lock generation for flushing `launched_at`.
@@ -429,85 +466,110 @@ async fn launch_one_in<H: Host>(
     } else {
         Vec::new()
     };
-    let (req, place) = match cancellable(
-        cancel,
-        join_request_checked(&st.roblox, &bar, &cookie, &recents, pages),
-    )
-    .await?
-    {
-        Ok(v) => v,
-        Err(ResolveError::Unauthorized) => return Err(expire(h, id, &cookie).await),
-        Err(ResolveError::Message(m)) => return Err(m.into()),
-    };
+    // Overlap `auth::ticket` with network-bound destination resolution (server scan, follow,
+    // share) once local validation has passed; locally invalid bars still reject before ticket.
     // `auth::ticket` validates the cookie directly (catching 401), saving a redundant
     // `users/authenticated` round-trip per account.
-    let ticket = match cancellable(cancel, auth::ticket(&st.roblox, &cookie)).await? {
-        Ok(t) => Zeroizing::new(t),
-        Err(RobloxError::Unauthorized) => return Err(expire(h, id, &cookie).await),
-        Err(e) => return Err(user_err(e).into()),
+    let ((req, place), ticket) = if super::resolve::can_parallel_ticket(&bar, &recents) {
+        let (jr, tr) = cancellable(cancel, async {
+            tokio::join!(
+                join_request_checked(&st.roblox, &bar, &cookie, &recents, pages),
+                auth::ticket(&st.roblox, &cookie),
+            )
+        })
+        .await?;
+        let jp = match jr {
+            Ok(v) => v,
+            Err(ResolveError::Unauthorized) => return Err(expire(h, id, &cookie).await),
+            Err(ResolveError::Message(m)) => return Err(m.into()),
+        };
+        let t = match tr {
+            Ok(t) => Zeroizing::new(t),
+            Err(RobloxError::Unauthorized) => return Err(expire(h, id, &cookie).await),
+            Err(e) => return Err(user_err(e).into()),
+        };
+        (jp, t)
+    } else {
+        let jp = match cancellable(
+            cancel,
+            join_request_checked(&st.roblox, &bar, &cookie, &recents, pages),
+        )
+        .await?
+        {
+            Ok(v) => v,
+            Err(ResolveError::Unauthorized) => return Err(expire(h, id, &cookie).await),
+            Err(ResolveError::Message(m)) => return Err(m.into()),
+        };
+        let t = match cancellable(cancel, auth::ticket(&st.roblox, &cookie)).await? {
+            Ok(t) => Zeroizing::new(t),
+            Err(RobloxError::Unauthorized) => return Err(expire(h, id, &cookie).await),
+            Err(e) => return Err(user_err(e).into()),
+        };
+        (jp, t)
     };
     // Commit point: past here cancel is ignored, so a closed previous client is always
     // replaced (cancel never leaves the account with no client). Only a lock still stops it.
     // A friend Disconnect after start_batch cleared the pause still stops this launch, and so
     // does another computer taking the account (Run here there, Run on).
-    let paused = || {
-        st.automation.handed_over(id)
+    let paused_in = |st: &AppState, aid: &str| {
+        st.automation.handed_over(aid)
             || guard(&st.vault)
                 .as_ref()
-                .is_some_and(|v| crate::accounts::friend_paused(v.payload(), id))
+                .is_some_and(|v| crate::accounts::friend_paused(v.payload(), aid))
     };
-    if cancel.is_cancelled() || paused() {
+    if cancel.is_cancelled() || paused_in(st, id) {
         return Err(Fail::Cancelled);
     }
     start.check(&st.lock_gen)?;
 
     step("launching");
-    let first_in_batch = batch_ctx.is_none_or(|c| {
-        !c.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .install_done
-    });
-    let install = if first_in_batch {
-        let install = blocking(h, |st| st.platform.roblox_install()).await?;
-        if crate::commands::install_changed(install.as_ref()) {
-            h.emit_json("state://changed", serde_json::json!(["roblox"])); // Roblox updated or bootstrapper changed
+    let (first_in_batch, known_multi) = match batch_ctx {
+        Some(c) => {
+            let g = c.lock().unwrap_or_else(PoisonError::into_inner);
+            (!g.install_done, g.multi_instance)
         }
-        Some(install)
-    } else {
-        None
+        None => (true, None),
     };
-    // Again right before the close: a lock or pause landing now must not leave the account
-    // with its client closed and nothing opened.
-    start.check(&st.lock_gen)?;
-    if paused() {
-        return Err(Fail::Cancelled);
-    }
-    if flag(&s, "/launch/replacePrevious") {
-        let t = tracker.clone();
-        match blocking(h, move |st| st.platform.close_tracked(&t)).await? {
-            Ok(0) => {}
-            Ok(n) => log::info!("closed {n} previous client(s) of account {id}"),
-            Err(e) => log::warn!("closing the previous client failed: {e}"),
+    let replace_prev = flag(&s, "/launch/replacePrevious");
+    let (fps, quality) = start_caps(acc.fps_cap, acc.graphics, &s);
+    let me = id.to_owned();
+    let t = tracker.clone();
+    let s2 = s.clone();
+    // Run the pre-open platform steps in one blocking hop while preserving the exact order
+    // and lock/pause checks before closing previous clients and before opening the URI.
+    let (install_changed, before, closing) = blocking(h, move |st| -> Result<_, Fail> {
+        let install = if first_in_batch {
+            Some(st.platform.roblox_install())
+        } else {
+            None
+        };
+        let changed = install
+            .as_ref()
+            .is_some_and(|i| crate::commands::install_changed(i.as_ref()));
+        // Again right before the close: a lock or pause landing now must not leave the account
+        // with its client closed and nothing opened.
+        start.check(&st.lock_gen)?;
+        if paused_in(st, &me) {
+            return Err(Fail::Cancelled);
         }
-    }
-    // After the close (the old client may have owned the mutex / cookie file). Logged inside;
-    // without the mutex sequential launches still work. Idle tray players own the mutex:
-    // closed once per batch (before the holder tries to take it).
-    blocking(h, move |st| {
+        if replace_prev {
+            match st.platform.close_tracked(&t) {
+                Ok(0) => {}
+                Ok(n) => log::info!("closed {n} previous client(s) of account {me}"),
+                Err(e) => log::warn!("closing the previous client failed: {e}"),
+            }
+        }
+        // After the close (the old client may have owned the mutex / cookie file). Logged inside;
+        // without the mutex sequential launches still work. Idle tray players own the mutex:
+        // closed once per batch (before the holder tries to take it).
         if first_in_batch {
             st.platform.close_idle_trays();
         }
-        drop(ensure_multi(st))
-    })
-    .await?;
-    let dir = install.as_ref().and_then(|i| settings_dir(i.as_ref()));
-    let (fps, quality) = start_caps(acc.fps_cap, acc.graphics, &s);
-    let s2 = s.clone();
-    blocking(h, move |st| {
+        drop(ensure_multi(st));
         // Global per-install settings (`ClientAppSettings.json` and Windows GPU preference)
         // only need to be applied once per batch.
         if first_in_batch {
-            if let Some(dir) = dir {
+            if let Some(dir) = install.as_ref().and_then(|i| settings_dir(i.as_ref())) {
                 if let Err(e) = write_fps(&dir, None, custom_settings(&s2, st).as_ref()) {
                     log::warn!("client settings not written: {e}");
                 }
@@ -520,20 +582,51 @@ async fn launch_one_in<H: Host>(
         if let Err(e) = super::basicsettings::write(&st.paths.root, quality, fps) {
             log::warn!("graphics and FPS not written: {e}");
         }
+        // `None`: process list unreadable, so a running client can't be told from the new one.
+        let before = st.platform.tracked_pids(&t);
+        // Locked or paused meanwhile: nothing more opens with this vault's session.
+        start.check(&st.lock_gen)?;
+        if paused_in(st, &me) {
+            return Err(Fail::Cancelled);
+        }
+        // One client at a time (Linux without pasta: `flatpak kill` before the start): every
+        // other account's running client (all, if unknown) closes with this open. RMI's own
+        // close, never a relaunch.
+        let multi = known_multi.unwrap_or_else(|| st.platform.capabilities().multi_instance);
+        let closing = if multi {
+            vec![]
+        } else {
+            let accs: Vec<(String, String)> =
+                guard(&st.vault).as_ref().map_or_else(Vec::new, |v| {
+                    let p = v.payload();
+                    p.accounts
+                        .iter()
+                        .filter(|a| a.id != me)
+                        .map(|a| (a.id.clone(), a.tracker_id.clone()))
+                        .collect()
+                });
+            let trackers: Vec<String> = accs.iter().map(|a| a.1.clone()).collect();
+            let running = st.platform.tracked_clients(&trackers);
+            let live: Option<HashSet<&str>> = running
+                .as_ref()
+                .map(|r| r.iter().map(|(_, x)| x.as_str()).collect());
+            // again right before the open: the scan above may have taken a while
+            start.check(&st.lock_gen)?;
+            accs.into_iter()
+                .filter(|(_, tr)| live.as_ref().is_none_or(|l| l.contains(tr.as_str())))
+                .map(|a| a.0)
+                .collect()
+        };
+        Ok((changed, before, closing))
     })
-    .await?;
+    .await??;
+    if install_changed {
+        h.emit_json("state://changed", serde_json::json!(["roblox"])); // Roblox updated or bootstrapper changed
+    }
     if let Some(c) = batch_ctx {
         c.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .install_done = true;
-    }
-    let t = tracker.clone();
-    // `None`: process list unreadable, so a running client can't be told from the new one.
-    let before = blocking(h, move |st| st.platform.tracked_pids(&t)).await?;
-    // Locked meanwhile: nothing more opens with this vault's session.
-    start.check(&st.lock_gen)?;
-    if paused() {
-        return Err(Fail::Cancelled);
     }
     let url = req.map(|r| build_place_launcher_url(&r, &tracker, &new_id()));
     let ms = std::time::SystemTime::now()
@@ -541,35 +634,6 @@ async fn launch_one_in<H: Host>(
         .map_or(0, |d| d.as_millis() as u64);
     let uri = Zeroizing::new(build_launch_uri(&ticket, ms, &tracker, url.as_deref()));
     drop(ticket);
-    // One client at a time (Linux without pasta: `flatpak kill` before the start): every
-    // other account's running client (all, if unknown) closes with this open. RMI's own
-    // close, never a relaunch. One process scan, off the async worker.
-    let me = id.to_owned();
-    let closing = blocking(h, move |st| {
-        if st.platform.capabilities().multi_instance {
-            return vec![];
-        }
-        let accs: Vec<(String, String)> = guard(&st.vault).as_ref().map_or_else(Vec::new, |v| {
-            let p = v.payload();
-            p.accounts
-                .iter()
-                .filter(|a| a.id != me)
-                .map(|a| (a.id.clone(), a.tracker_id.clone()))
-                .collect()
-        });
-        let trackers: Vec<String> = accs.iter().map(|a| a.1.clone()).collect();
-        let running = st.platform.tracked_clients(&trackers);
-        accs.into_iter()
-            .filter(|(_, t)| {
-                running
-                    .as_ref()
-                    .is_none_or(|r| r.iter().any(|(_, x)| x == t))
-            })
-            .map(|a| a.0)
-            .collect()
-    })
-    .await?;
-    // again right before the open: the scan above may have taken a while
     start.check(&st.lock_gen)?;
     st.automation.own_begin(&closing);
     let opened = blocking(h, move |st| st.platform.open_uri(&uri)).await;
@@ -819,19 +883,20 @@ pub fn start_batch_each<H: Host>(
     // Taken before the unlocked check: a lock landing before the batch is in `BATCHES`
     // (its cancel_all misses it) is caught right after the insert below.
     let gen = Gen::now(&st.lock_gen);
-    if guard(&st.vault).is_none() {
-        return Err(LOCKED.into());
-    }
+    let paused = {
+        let g = guard(&st.vault);
+        let Some(v) = g.as_ref() else {
+            return Err(LOCKED.into());
+        };
+        let p = v.payload();
+        p.accounts
+            .iter()
+            .any(|a| a.friend_paused && seen.contains(&a.id))
+    };
     let delay = {
         let s = st.settings.lock().unwrap_or_else(PoisonError::into_inner);
         Duration::from_millis(num(&s, "/launch/delayMs", 2500))
     };
-    let paused = guard(&st.vault).as_ref().is_some_and(|v| {
-        let p = v.payload();
-        account_ids
-            .iter()
-            .any(|i| crate::accounts::friend_paused(p, i))
-    });
     if paused && !clear_pause {
         return Err(FRIEND_PAUSED.into());
     }
@@ -846,7 +911,7 @@ pub fn start_batch_each<H: Host>(
     // Counted before the pause save: a second Reconnect during that save sees it running.
     st.automation.own_begin(&account_ids);
     if paused {
-        let ids = account_ids.clone();
+        let ids: HashSet<String> = seen;
         let r = mutate(st, gen, move |p| {
             for a in p.accounts.iter_mut().filter(|a| ids.contains(&a.id)) {
                 a.friend_paused = false;
@@ -877,12 +942,7 @@ pub fn start_batch_each<H: Host>(
         token.cancel(); // locked meanwhile: run_batch reports every account cancelled
     }
     // Known to `batch_status` / `launch_status` before the task runs (it may wait its turn).
-    for id in &account_ids {
-        record(
-            false,
-            &serde_json::json!({ "batchId": batch_id, "accountId": id, "state": "queued" }),
-        );
-    }
+    record_queued_batch(&batch_id, &account_ids);
     let (a, b) = (h.clone(), batch_id.clone());
     // Made before the spawn: if the task never runs, dropping it still ends the own mark.
     let own = Own {
@@ -901,6 +961,7 @@ pub fn start_batch_each<H: Host>(
         let emit_p = |p: Progress| emit(&a, PROGRESS, p);
         let batch_ctx = std::sync::Mutex::new(BatchCtx {
             defer_save: account_ids.len() > 1,
+            multi_instance: Some(multi),
             ..Default::default()
         });
         let (ar, br, barr, tr, er, ctxr) = (&a, &b, &bar, &token, &each, &batch_ctx);
@@ -917,8 +978,9 @@ pub fn start_batch_each<H: Host>(
         if let (false, Some(start)) = (launched_at.is_empty(), start_gen) {
             let saved = blocking(&a, move |st| {
                 mutate(st, start, |p| {
-                    for (id, ts) in launched_at {
-                        if let Some(acc) = p.accounts.iter_mut().find(|a| a.id == id) {
+                    let mut by_id: HashMap<String, String> = launched_at.into_iter().collect();
+                    for acc in &mut p.accounts {
+                        if let Some(ts) = by_id.remove(&acc.id) {
                             acc.last_launched_at = Some(ts);
                         }
                     }
@@ -966,12 +1028,17 @@ fn cancel(batch_id: &str) {
 /// point then (they launch anyway).
 pub fn wait_launched(id: &str, wait: Duration, settle: Duration) -> Vec<String> {
     let t0 = std::time::Instant::now();
+    let cancel_at = t0 + wait;
+    let end_at = cancel_at + settle;
+    let mut cancelled = false;
+    let mut g = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
-        let v = batch_status(id).unwrap_or_default();
-        let done = v["done"] == true;
-        if done || t0.elapsed() >= wait + settle {
+        let now = std::time::Instant::now();
+        let entry = g.iter().find(|(b, _)| b == id).map(|(_, v)| v);
+        let done = entry.is_some_and(|v| v["done"] == true);
+        if done || now >= end_at {
             let up = |s: &Value| s == "launched" || (!done && s == "launching");
-            let Some(accs) = v["accounts"].as_object() else {
+            let Some(accs) = entry.and_then(|v| v["accounts"].as_object()) else {
                 return Vec::new();
             };
             return accs
@@ -980,10 +1047,19 @@ pub fn wait_launched(id: &str, wait: Duration, settle: Duration) -> Vec<String> 
                 .map(|(k, _)| k.clone())
                 .collect();
         }
-        if t0.elapsed() >= wait {
+        if !cancelled && now >= cancel_at {
+            cancelled = true;
+            drop(g);
             cancel(id);
+            g = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
+            continue;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        let next_deadline = if cancelled { end_at } else { cancel_at };
+        let rem = next_deadline.saturating_duration_since(now);
+        let (guard_next, _) = STATUS_DONE
+            .wait_timeout(g, rem)
+            .unwrap_or_else(PoisonError::into_inner);
+        g = guard_next;
     }
 }
 
@@ -1790,5 +1866,96 @@ mod tests {
         let r = launch_one(&h, &CancellationToken::new(), "b", "FP2", &bar("5"), false).await;
         assert_eq!(r, Err(Fail::Cancelled));
         assert!(!h.1.lock().unwrap().contains(&"open".to_string()));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn batch_hoists_multi_capability_and_flushes_all_last_launched_at() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let _g = LIVE_BATCHES.lock().await;
+        struct CountingPlat {
+            caps: Arc<AtomicUsize>,
+            install: RobloxInstall,
+        }
+        impl Platform for CountingPlat {
+            fn capabilities(&self) -> Capabilities {
+                self.caps.fetch_add(1, SeqCst);
+                Capabilities {
+                    launch: true,
+                    multi_instance: true,
+                    ..Default::default()
+                }
+            }
+            fn roblox_install(&self) -> Option<RobloxInstall> {
+                Some(self.install.clone())
+            }
+            fn open_uri(&self, _: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn tracked_pids(&self, _: &str) -> Option<Vec<u32>> {
+                Some(vec![])
+            }
+            fn close_tracked(&self, _: &str) -> std::io::Result<usize> {
+                Ok(0)
+            }
+            fn close_idle_trays(&self) {}
+            fn hold_multi(&self) -> std::io::Result<crate::platform::Guard> {
+                Err(std::io::ErrorKind::Unsupported.into())
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let calls: Calls = Arc::default();
+        let url = server(calls.clone()).await;
+        let caps = Arc::new(AtomicUsize::new(0));
+        let plat = CountingPlat {
+            caps: caps.clone(),
+            install: RobloxInstall {
+                version_dir: Some(d.path().join("ver")),
+                bootstrapper: None,
+            },
+        };
+        let s = crate::settings::apply_patch(
+            &crate::settings::defaults(),
+            &serde_json::json!({"launch": {"delayMs": 0}}),
+        )
+        .unwrap();
+        let st = AppState::for_test(&d.path().join("data"), Box::new(plat), &url, s);
+        let mut v = Vault::create(&st.paths.vault(), CreateMode::Os, Arc::new(FakeOsWrap)).unwrap();
+        for id in ["M1", "M2", "M3"] {
+            v.payload_mut().accounts.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "username": id, "trackerId": "123456789012", "session": "ok"
+                }))
+                .unwrap(),
+            );
+            v.payload_mut().secrets.insert(
+                id.into(),
+                serde_json::from_value(serde_json::json!({ "cookie": "good" })).unwrap(),
+            );
+        }
+        *st.vault.lock().unwrap() = Some(v);
+        let h = TestHost(Arc::new(st), calls);
+        let bid = start_batch(
+            &h,
+            vec!["M1".into(), "M2".into(), "M3".into()],
+            bar("5"),
+            false,
+            true,
+        )
+        .unwrap();
+        let bid2 = bid.clone();
+        let up = tokio::task::spawn_blocking(move || {
+            wait_launched(&bid2, Duration::from_secs(5), Duration::from_secs(1))
+        })
+        .await
+        .unwrap();
+        assert_eq!(up.len(), 3);
+        assert_eq!(
+            caps.load(SeqCst),
+            1,
+            "capabilities() should be probed once per batch, not per account"
+        );
+        for id in ["M1", "M2", "M3"] {
+            assert!(account(&h, id).last_launched_at.is_some());
+        }
     }
 }

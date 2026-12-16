@@ -1000,7 +1000,7 @@ pub async fn games_search(
 }
 
 /// Tiles for places (input order; places that fail to resolve are skipped). 10 min cache.
-async fn details(c: &RobloxClient, place_ids: &[u64]) -> CmdResult<Vec<Tile>> {
+pub(crate) async fn details(c: &RobloxClient, place_ids: &[u64]) -> CmdResult<Vec<Tile>> {
     let mut to_lookup: Vec<u64> = vec![];
     let mut seen: HashSet<u64> = HashSet::new();
     let mut have_cached = false;
@@ -1022,7 +1022,7 @@ async fn details(c: &RobloxClient, place_ids: &[u64]) -> CmdResult<Vec<Tile>> {
                 if rl.load(Relaxed) {
                     return (p, None);
                 }
-                match games::universe_of(c, p).await {
+                match crate::launch::resolve::universe_of_cached(c, p).await {
                     Ok(u) => (p, Some(u)),
                     Err(RobloxError::RateLimited) => {
                         rl.store(true, Relaxed);
@@ -1049,8 +1049,12 @@ async fn details(c: &RobloxClient, place_ids: &[u64]) -> CmdResult<Vec<Tile>> {
     }
     if !missing.is_empty() {
         let unis: Vec<u64> = missing.iter().map(|m| m.1).collect();
-        let (info_res, votes_res) =
-            tokio::join!(games::by_universe(c, &unis), games::votes(c, &unis));
+        let (info_res, votes_res, thumbs_res, icons_res) = tokio::join!(
+            games::by_universe(c, &unis),
+            games::votes(c, &unis),
+            thumbnails::game_thumbs(c, &unis),
+            thumbnails::game_icons(c, &unis),
+        );
         let info: HashMap<u64, games::Game> = info_res
             .map_err(err_text)?
             .into_iter()
@@ -1060,36 +1064,33 @@ async fn details(c: &RobloxClient, place_ids: &[u64]) -> CmdResult<Vec<Tile>> {
             log::debug!("votes: {e}");
             HashMap::new()
         });
-        let mut tiles: Vec<(u64, Tile)> = missing
-            .iter()
-            .filter_map(|&(p, u)| {
-                let g = info.get(&u)?;
-                let (up, down) = votes.get(&u).copied().unwrap_or((0, 0));
-                Some((
-                    p,
-                    Tile {
-                        universe_id: u,
-                        place_id: g.root_place_id.unwrap_or(p),
-                        name: g.name.clone(),
-                        creator: g.creator.as_ref().map(|c| c.name.clone()),
-                        playing: g.playing,
-                        like_ratio: like_ratio(up, down),
-                        thumbnail: None,
-                        icon: None,
-                    },
-                ))
-            })
-            .collect();
-        let mut only: Vec<Tile> = tiles.iter().map(|t| t.1.clone()).collect();
-        let ok = decorate(c, &mut only).await;
-        for ((p, t), d) in tiles.iter_mut().zip(only) {
-            *t = d;
-            store(
-                &TILES,
-                p.to_string(),
-                t.clone(),
-                if ok { TTL } else { BROKEN_TTL },
-            );
+        let thumbs_ok = thumbs_res.is_ok();
+        let thumbs = thumbs_res.unwrap_or_else(|e| {
+            log::debug!("game thumbs: {e}");
+            HashMap::new()
+        });
+        let icons_ok = icons_res.is_ok();
+        let icons = icons_res.unwrap_or_else(|e| {
+            log::debug!("game icons: {e}");
+            HashMap::new()
+        });
+        let ok = thumbs_ok && icons_ok;
+        for &(p, u) in &missing {
+            let Some(g) = info.get(&u) else {
+                continue;
+            };
+            let (up, down) = votes.get(&u).copied().unwrap_or((0, 0));
+            let t = Tile {
+                universe_id: u,
+                place_id: g.root_place_id.unwrap_or(p),
+                name: g.name.clone(),
+                creator: g.creator.as_ref().map(|c| c.name.clone()),
+                playing: g.playing,
+                like_ratio: like_ratio(up, down),
+                thumbnail: thumbs.get(&u).cloned(),
+                icon: icons.get(&u).cloned(),
+            };
+            store(&TILES, p.to_string(), t, if ok { TTL } else { BROKEN_TTL });
         }
     }
     Ok(place_ids
@@ -1118,7 +1119,7 @@ pub struct UniverseId {
 #[tauri::command]
 pub async fn universe_of(state: State<'_, AppState>, place_id: u64) -> CmdResult<UniverseId> {
     Ok(UniverseId {
-        universe_id: games::universe_of(&state.roblox, place_id)
+        universe_id: crate::launch::resolve::universe_of_cached(&state.roblox, place_id)
             .await
             .map_err(err_text)?,
     })
@@ -1949,5 +1950,67 @@ mod tests {
             Ok("https://tr.rbxcdn.com/bob".to_string())
         );
         assert_eq!(hits.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn details_fetches_info_votes_and_media_together_and_reuses_universe_cache() {
+        let u_hits = Arc::new(AtomicU32::new(0));
+        let uh = u_hits.clone();
+        let app = Router::new()
+            .route(
+                "/universes/v1/places/555999/universe",
+                get(move || {
+                    let uh = uh.clone();
+                    async move {
+                        uh.fetch_add(1, SeqCst);
+                        Json(json!({"universeId": 666999}))
+                    }
+                }),
+            )
+            .route(
+                "/v1/games",
+                get(|| async {
+                    Json(json!({"data": [{"id": 666999, "rootPlaceId": 555999, "name": "Joined", "playing": 50, "creator": {"name": "Dev"}}]}))
+                }),
+            )
+            .route(
+                "/v1/games/votes",
+                get(|| async {
+                    Json(json!({"data": [{"id": 666999, "upVotes": 80, "downVotes": 20}]}))
+                }),
+            )
+            .route(
+                "/v1/games/multiget/thumbnails",
+                get(|| async {
+                    Json(json!({"data": [{"universeId": 666999, "thumbnails": [{"targetId": 666999, "state": "Completed", "imageUrl": "https://tr.rbxcdn.com/t.png"}]}]}))
+                }),
+            )
+            .route(
+                "/v1/games/icons",
+                get(|| async {
+                    Json(json!({"data": [{"targetId": 666999, "state": "Completed", "imageUrl": "https://tr.rbxcdn.com/i.png"}]}))
+                }),
+            );
+        let c = crate::roblox::mock(app).await;
+        // Pre-warm universe cache as destination_resolve / place_info would
+        assert_eq!(
+            crate::launch::resolve::universe_of_cached(&c, 555999)
+                .await
+                .unwrap(),
+            666999
+        );
+        let tiles = details(&c, &[555999]).await.unwrap();
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].name, "Joined");
+        assert_eq!(
+            tiles[0].thumbnail.as_deref(),
+            Some("https://tr.rbxcdn.com/t.png")
+        );
+        assert_eq!(
+            tiles[0].icon.as_deref(),
+            Some("https://tr.rbxcdn.com/i.png")
+        );
+        assert_eq!(tiles[0].like_ratio, Some(0.8));
+        assert_eq!(u_hits.load(SeqCst), 1, "details reused cached universe id");
     }
 }

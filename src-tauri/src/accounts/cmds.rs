@@ -82,68 +82,98 @@ pub(crate) fn thumb_file(st: &AppState, user_id: u64, size: u32) -> std::path::P
 
 #[derive(Serialize)]
 pub struct AccountsList {
-    accounts: Vec<Value>,
-    groups: Vec<String>,
+    pub(crate) accounts: Vec<AccountViewRow>,
+    pub(crate) groups: Vec<String>,
     #[serde(rename = "groupTargets")]
-    group_targets: BTreeMap<String, LaunchTarget>,
+    pub(crate) group_targets: BTreeMap<String, LaunchTarget>,
 }
 
-#[tauri::command]
-pub async fn accounts_list(state: State<'_, AppState>) -> CmdResult<AccountsList> {
-    let presence = state
-        .accounts
-        .presence
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let (rows, groups, group_targets) = with_vault(&state.vault, |v| {
-        let p = v.payload();
-        let rows: Vec<(Option<u64>, Value)> = p
-            .accounts
-            .iter()
-            .map(|a| {
-                (
-                    a.user_id,
-                    view(a, p.secrets.get(&a.id), presence.get(&a.id), None),
-                )
-            })
-            .collect();
-        Ok((rows, groups_view(p), group_targets_view(p)))
-    })?;
-    let accounts = if rows.iter().all(|(uid, _)| uid.is_none()) {
-        rows.into_iter().map(|(_, v)| v).collect()
-    } else {
-        let thumbs_dir = state.paths.cache.join("thumbs");
-        tauri::async_runtime::spawn_blocking(move || {
-            let have: HashSet<std::ffi::OsString> = std::fs::read_dir(&thumbs_dir)
-                .ok()
-                .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
-                .unwrap_or_default();
-            rows.into_iter()
-                .map(|(uid, mut v)| {
-                    if let Some(u) = uid {
-                        let name = format!("{u}-48.png");
-                        if have.contains(std::ffi::OsStr::new(&name)) {
-                            if let Some(o) = v.as_object_mut() {
-                                o.insert(
-                                    "headshot".into(),
-                                    json!(thumbs_dir.join(name).display().to_string()),
-                                );
-                            }
-                        }
-                    }
-                    v
+const THUMBS_CACHE_TTL: Duration = Duration::from_secs(30);
+
+fn scan_thumbs_48(dir: &std::path::Path) -> HashSet<u64> {
+    std::fs::read_dir(dir)
+        .ok()
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let s = e.file_name().into_string().ok()?;
+                    s.strip_suffix("-48.png")?.parse::<u64>().ok()
                 })
                 .collect()
         })
-        .await
-        .map_err(|e| e.to_string())?
+        .unwrap_or_default()
+}
+
+pub(crate) async fn accounts_list_for(state: &AppState) -> CmdResult<AccountsList> {
+    let thumbs_dir = state.paths.cache.join("thumbs");
+    let thumbs_prefix = format!("{}{}", thumbs_dir.display(), std::path::MAIN_SEPARATOR);
+    let cached_thumbs: Option<HashSet<u64>> = {
+        let g = state
+            .accounts
+            .thumbs_48
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.as_ref()
+            .filter(|(at, _)| at.elapsed() < THUMBS_CACHE_TTL)
+            .map(|(_, set)| set.clone())
     };
+    let (mut accounts, groups, group_targets, any_uid) = with_vault(&state.vault, |v| {
+        // Lock order matches `Runtime::on_lock_mem` (vault -> presence): avoids cloning the
+        // entire presence HashMap before looking up each account.
+        let presence = state
+            .accounts
+            .presence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let p = v.payload();
+        let mut any_uid = false;
+        let mut accounts = Vec::with_capacity(p.accounts.len());
+        for a in &p.accounts {
+            if a.user_id.is_some() {
+                any_uid = true;
+            }
+            let headshot = match (a.user_id, cached_thumbs.as_ref()) {
+                (Some(u), Some(set)) if set.contains(&u) => {
+                    Some(format!("{thumbs_prefix}{u}-48.png"))
+                }
+                _ => None,
+            };
+            accounts.push(AccountViewRow::from_account(
+                a,
+                p.secrets.get(&a.id),
+                presence.get(&a.id),
+                headshot,
+            ));
+        }
+        Ok((accounts, groups_view(p), group_targets_view(p), any_uid))
+    })?;
+    if cached_thumbs.is_none() && any_uid {
+        let td = thumbs_dir;
+        let have = tauri::async_runtime::spawn_blocking(move || scan_thumbs_48(&td))
+            .await
+            .map_err(|e| e.to_string())?;
+        for row in &mut accounts {
+            if let Some(u) = row.user_id.filter(|u| have.contains(u)) {
+                row.headshot = Some(format!("{thumbs_prefix}{u}-48.png"));
+            }
+        }
+        *state
+            .accounts
+            .thumbs_48
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((std::time::Instant::now(), have));
+    }
     Ok(AccountsList {
         accounts,
         groups,
         group_targets,
     })
+}
+
+#[tauri::command]
+pub async fn accounts_list(state: State<'_, AppState>) -> CmdResult<AccountsList> {
+    accounts_list_for(&state).await
 }
 
 /// A line that passed validation, applied with the rest of its batch in one save.
@@ -294,12 +324,13 @@ pub async fn accounts_add_pending(
             .await
             .map_err(|e| e.to_string())?
     };
+    let by_name: HashMap<String, &_> = found
+        .iter()
+        .map(|u| (u.requested_username.to_ascii_lowercase(), u))
+        .collect();
     let mut valid = Vec::new();
     for (line, (name, pw)) in ok {
-        match found
-            .iter()
-            .find(|u| u.requested_username.eq_ignore_ascii_case(&name))
-        {
+        match by_name.get(&name.to_ascii_lowercase()).copied() {
             Some(u) => valid.push((
                 line,
                 Identity {
@@ -1104,5 +1135,52 @@ mod tests {
         let id = mutate(&st, gen(&st), |p| Ok(upsert(p, &who, c(), None).1)).unwrap();
         mutate(&st, gen(&st), |p| Ok(remove(p, &[id]))).unwrap();
         assert!(removed().contains_key(&3));
+    }
+
+    #[tokio::test]
+    async fn accounts_list_typed_view_matches_contract_and_tracks_thumb_cache() {
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::test_state(
+            d.path(),
+            crate::roblox::RobloxClient::new(crate::roblox::BaseUrls::all("http://127.0.0.1:9")),
+        );
+        let who = Identity {
+            user_id: 42,
+            username: "alpha".into(),
+            display_name: "Alpha".into(),
+        };
+        let id = mutate(&st, gen(&st), |p| {
+            let (_, id) = upsert(p, &who, Some(Zeroizing::new("ck".into())), None);
+            p.accounts[0]
+                .other
+                .insert("unknownFutureKey".into(), json!(1));
+            Ok(id)
+        })
+        .unwrap();
+        let thumbs_dir = st.paths.cache.join("thumbs");
+        std::fs::create_dir_all(&thumbs_dir).unwrap();
+        std::fs::write(thumbs_dir.join("42-48.png"), b"png").unwrap();
+
+        let list = accounts_list_for(&st).await.unwrap();
+        assert_eq!(list.accounts.len(), 1);
+        let v = serde_json::to_value(&list.accounts[0]).unwrap();
+        assert_eq!(v["id"], id);
+        assert_eq!(v["hasCookie"], true);
+        assert_eq!(v["hasPassword"], false);
+        assert!(v["headshot"]
+            .as_str()
+            .is_some_and(|s| s.ends_with("42-48.png")));
+        assert!(
+            v.get("unknownFutureKey").is_none(),
+            "other keys stay hidden"
+        );
+
+        // Cache invalidation via note_thumb_48 reflects deletions and additions immediately.
+        st.accounts.note_thumb_48(42, false);
+        let list2 = accounts_list_for(&st).await.unwrap();
+        assert_eq!(list2.accounts[0].headshot, None);
+        st.accounts.note_thumb_48(42, true);
+        let list3 = accounts_list_for(&st).await.unwrap();
+        assert!(list3.accounts[0].headshot.is_some());
     }
 }

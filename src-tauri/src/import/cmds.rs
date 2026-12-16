@@ -9,7 +9,7 @@ use crate::accounts::{
     self, cmds::emit_changed, AddStatus, Identity, Rect, SessionState, DEFAULT_GROUP,
 };
 use crate::commands::{guard, persist, verr, with_vault, CmdResult, Gen, LOCKED};
-use crate::discover::favorites::{self, Favorite};
+use crate::discover::favorites::Favorite;
 use crate::launch::recents::{self, Recent};
 use crate::vault::{model::VaultPayload, store::Vault};
 use crate::AppState;
@@ -181,44 +181,58 @@ pub async fn import_preview(
     let d = tauri::async_runtime::spawn_blocking(move || Ok::<_, String>(detect(&folder(&path)?)))
         .await
         .map_err(|_| "Could not check the folder.")??;
-    let (accounts, skipped) = match d.account_data {
-        // accounts not wanted: never decrypt, no cookies held
-        _ if !accounts => (Vec::new(), 0),
-        Some((p, Ok(_))) => {
-            // The read (up to 32 MiB) and Argon2 (256 MiB) off the async runtime; the old
-            // password drops with the closure
-            tauri::async_runtime::spawn_blocking(move || {
-                let bytes = Zeroizing::new(read_capped(&p)?);
-                decrypt(&bytes, password.as_ref().map(|s| s.as_str()))
+    let thumbs_dir = state.paths.cache.join("thumbs");
+    let files = [d.settings, d.recents, d.favorites];
+    let want_accounts = accounts && matches!(d.account_data, Some((_, Ok(_))));
+    let td = thumbs_dir.clone();
+    // Overlap settings/recents/favorites disk reads + thumbs scan with Argon2 account decrypt.
+    let read_aux = tauri::async_runtime::spawn_blocking(move || {
+        let read: Vec<Option<Result<Vec<u8>, String>>> = files
+            .into_iter()
+            .map(|p| {
+                let p = p?;
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+                Some(read_capped(&p).map_err(|e| format!("{}: {e}", name.unwrap_or_default())))
             })
-            .await
-            .map_err(|_| "Could not read the account file.")?
-            .map_err(|e| e.to_string())?
+            .collect();
+        let have_thumbs: HashSet<std::ffi::OsString> = if want_accounts {
+            std::fs::read_dir(&td)
+                .ok()
+                .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
+                .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
+        (read, have_thumbs)
+    });
+    let decrypt_acc = async {
+        match d.account_data {
+            // accounts not wanted: never decrypt, no cookies held
+            _ if !accounts => Ok((Vec::new(), 0)),
+            Some((p, Ok(_))) => {
+                // The read (up to 32 MiB) and Argon2 (256 MiB) off the async runtime; the old
+                // password drops with the closure
+                tauri::async_runtime::spawn_blocking(move || {
+                    let bytes = Zeroizing::new(read_capped(&p)?);
+                    decrypt(&bytes, password.as_ref().map(|s| s.as_str()))
+                })
+                .await
+                .map_err(|_| "Could not read the account file.".to_owned())?
+                .map_err(|e| e.to_string())
+            }
+            // unreadable/unrecognised was already shown by import_detect
+            _ => Ok((Vec::new(), 0)),
         }
-        // unreadable/unrecognised was already shown by import_detect
-        _ => (Vec::new(), 0),
     };
+    let (acc_res, aux_res) = tokio::join!(decrypt_acc, read_aux);
+    let (accounts, skipped) = acc_res?;
+    let (read, have_thumbs) = aux_res.map_err(|_| "Could not read the old files.")?;
     let mut notes = Vec::new();
     if skipped > 0 {
         notes.push(format!(
             "{skipped} account entries without a username were skipped."
         ));
     }
-    // the other old files (up to 32 MiB each) are read off the async runtime too
-    let files = [d.settings, d.recents, d.favorites];
-    let read: Vec<Option<Result<Vec<u8>, String>>> =
-        tauri::async_runtime::spawn_blocking(move || {
-            files
-                .into_iter()
-                .map(|p| {
-                    let p = p?;
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
-                    Some(read_capped(&p).map_err(|e| format!("{}: {e}", name.unwrap_or_default())))
-                })
-                .collect()
-        })
-        .await
-        .map_err(|_| "Could not read the old files.")?;
     let mut text = |r: Option<Result<Vec<u8>, String>>| match r? {
         Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
         Err(e) => {
@@ -256,18 +270,6 @@ pub async fn import_preview(
         ));
         favorites.truncate(FAVORITES_MAX);
     }
-    // Single directory scan off async workers and outside the vault lock.
-    let thumbs_dir = state.paths.cache.join("thumbs");
-    let td = thumbs_dir.clone();
-    let have_thumbs: HashSet<std::ffi::OsString> =
-        tauri::async_runtime::spawn_blocking(move || {
-            std::fs::read_dir(&td)
-                .ok()
-                .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
-                .unwrap_or_default()
-        })
-        .await
-        .unwrap_or_default();
     let id = accounts::new_id();
     // slot written under the vault guard (lock order: vault, then import), and only if no
     // lock happened since we started; on_lock clears it afterwards otherwise
@@ -406,6 +408,7 @@ fn merge(
     idx: &mut ImportIndex,
     uid: u64,
     i: &ImportedAccount,
+    now: &str,
 ) -> (AddStatus, String, Option<&'static str>) {
     let old_pos = idx.by_uid.get(&uid).copied();
     let old = old_pos.map(|pos| &p.accounts[pos]);
@@ -455,7 +458,7 @@ fn merge(
             (AddStatus::Updated, pos, id)
         }
         None => {
-            let mut a: accounts::Account = serde_json::from_value(json!({})).expect("defaults");
+            let mut a = accounts::Account::new_blank_at(now.to_owned());
             a.user_id = Some(uid);
             a.username.clone_from(&who.username);
             a.display_name.clone_from(&who.display_name);
@@ -533,6 +536,7 @@ fn merge(
 pub(crate) fn apply(p: &mut VaultPayload, picks: &[(String, &ImportedAccount)]) -> Vec<CommitRow> {
     let mut seen = HashSet::new();
     let mut idx = ImportIndex::new(p);
+    let now = accounts::now_iso();
     picks
         .iter()
         .map(|(key, i)| {
@@ -553,7 +557,7 @@ pub(crate) fn apply(p: &mut VaultPayload, picks: &[(String, &ImportedAccount)]) 
             if !seen.insert(uid) {
                 return row(None, Status::Skipped, Some("Listed twice in the old file."));
             }
-            let (st, id, msg) = merge(p, &mut idx, uid, i);
+            let (st, id, msg) = merge(p, &mut idx, uid, i, &now);
             let st = if st == AddStatus::Added {
                 Status::Added
             } else {
@@ -674,6 +678,7 @@ pub async fn import_commit(
             .filter(|_| import_prefs)
             .map(prefs_patch)
             .filter(|p| *p != json!({}));
+        let now = accounts::now_iso();
         let recents: Vec<Recent> = pv
             .recents
             .iter()
@@ -682,7 +687,7 @@ pub async fn import_commit(
                 place_id: g.place_id,
                 name: game_name(g),
                 thumbnail: cdn_only(&g.image_url),
-                last_played_at: accounts::now_iso(),
+                last_played_at: now.clone(),
             })
             .collect();
         let favs: Vec<Favorite> = pv
@@ -732,30 +737,22 @@ pub async fn import_commit(
             .and_then(Value::as_u64)
             .unwrap_or(20) as usize;
         let path = st.paths.root.join("library.json");
-        let (nr, nf) = tauri::async_runtime::spawn_blocking(move || {
-            let r = if recents.is_empty() {
-                Ok(0)
-            } else {
-                recents::import(&path, recents, max)
-            };
-            let f = if favs.is_empty() {
-                Ok(0)
-            } else {
-                favorites::add_all(&path, favs)
-            };
-            (r, f)
+        let res = tauri::async_runtime::spawn_blocking(move || {
+            recents::import_library(&path, recents, max, favs)
         })
         .await
         .map_err(|e| e.to_string())?;
-        if matches!(nr, Ok(n) if n > 0) {
-            let _ = app.emit("recents://changed", Value::Null);
+        if let Ok((nr, nf)) = res {
+            if nr > 0 {
+                let _ = app.emit("recents://changed", Value::Null);
+            }
+            if nf > 0 {
+                let _ = app.emit("favorites://changed", Value::Null);
+            }
         }
-        if matches!(nf, Ok(n) if n > 0) {
-            let _ = app.emit("favorites://changed", Value::Null);
-        }
-        notes.push(match (nr, nf) {
-            (Ok(nr), Ok(nf)) => format!("Games imported: {nr} recent, {nf} favorite."),
-            (Err(e), _) | (_, Err(e)) => {
+        notes.push(match res {
+            Ok((nr, nf)) => format!("Games imported: {nr} recent, {nf} favorite."),
+            Err(e) => {
                 retry = true;
                 format!("Could not import games: {e}")
             }

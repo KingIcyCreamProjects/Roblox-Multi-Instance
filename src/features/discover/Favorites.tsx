@@ -27,7 +27,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import clsx from "clsx";
 import { ArrowDownToLine, GripVertical, Link2, MapPin, Trash2 } from "lucide-react";
 import { useReducedMotionConfig } from "motion/react";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { memo, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
@@ -85,6 +85,8 @@ export function removedToast(qc: QueryClient, f: Favorite, at: number) {
         .finally(() => void qc.invalidateQueries({ queryKey: FAV_KEY })),
   });
 }
+
+const LOCK_X = [lockX];
 
 export function Favorites() {
   const qc = useQueryClient();
@@ -144,6 +146,7 @@ export function Favorites() {
     call("favorites_remove", { id: f.id }).then(() => removedToast(qc, f, at), resync);
   };
 
+  const favIds = useMemo(() => q.data?.map((f) => f.id) ?? [], [q.data]);
   let body;
   if (q.isPending)
     body = (
@@ -164,17 +167,17 @@ export function Favorites() {
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
-        modifiers={[lockX]}
+        modifiers={LOCK_X}
         measuring={MEASURE}
         onDragStart={({ active }) => setDragId(String(active.id))}
         onDragCancel={() => setDragId(null)}
         onDragEnd={onDragEnd}
         accessibility={accessibility}
       >
-        <SortableContext items={q.data.map((f) => f.id)} strategy={verticalListSortingStrategy}>
+        <SortableContext items={favIds} strategy={verticalListSortingStrategy}>
           <ul className="flex flex-col gap-0.5" aria-label={t("favs.title")}>
             {q.data.map((f) => (
-              <FavRow key={f.id} f={f} on={cur?.id === f.id} onPick={() => setPick(f.id)} />
+              <FavRow key={f.id} f={f} on={cur?.id === f.id} onPick={setPick} />
             ))}
           </ul>
         </SortableContext>
@@ -263,7 +266,15 @@ function FavCells({ f }: { f: Favorite }) {
   );
 }
 
-function FavRow({ f, on, onPick }: { f: Favorite; on: boolean; onPick: () => void }) {
+const FavRow = memo(function FavRow({
+  f,
+  on,
+  onPick,
+}: {
+  f: Favorite;
+  on: boolean;
+  onPick: (id: string) => void;
+}) {
   const s = useSortable({ id: f.id, transition: SORT, animateLayoutChanges: slide });
   return (
     <li
@@ -290,14 +301,14 @@ function FavRow({ f, on, onPick }: { f: Favorite; on: boolean; onPick: () => voi
       <button
         type="button"
         aria-pressed={on}
-        onClick={onPick}
+        onClick={() => onPick(f.id)}
         className="flex h-full min-w-0 flex-1 items-center gap-3 rounded-control pr-3 text-left focus-visible:shadow-[inset_0_0_0_2px_var(--accent-text)]"
       >
         <FavCells f={f} />
       </button>
     </li>
   );
-}
+});
 
 /** The favourite in the air (DragOverlay): the same cells, no handlers. */
 function FavGhost({ f }: { f: Favorite }) {

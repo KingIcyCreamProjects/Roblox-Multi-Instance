@@ -4,7 +4,16 @@ import * as Toggle from "@radix-ui/react-toggle-group";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Eye, Grid2X2, X } from "lucide-react";
-import { createContext, useContext, useState, type ReactNode, type Ref } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
@@ -27,6 +36,57 @@ const role = (i: number) => (i === 0 ? t("grid.main") : t("grid.alt", { n: i }))
 
 // ---- Step 1 ----
 
+const PickRow = memo(function PickRow({
+  a,
+  pos,
+  run,
+  onToggle,
+}: {
+  a: AccountView;
+  pos: number;
+  run: boolean;
+  onToggle: (id: string) => void;
+}) {
+  const on = pos >= 0;
+  return (
+    <li>
+      <button
+        type="button"
+        aria-pressed={on}
+        onClick={() => onToggle(a.id)}
+        className={clsx(
+          "flex h-13 w-full items-center gap-3 rounded-panel px-3.5 text-left transition-colors duration-[var(--dur-quick)]",
+          on ? "bg-surface-4" : "bg-surface-2 hover:bg-surface-3",
+        )}
+      >
+        <span className="relative shrink-0">
+          <Avatar a={a} size={30} round />
+          {run && (
+            <span
+              aria-hidden
+              className="absolute -right-px -bottom-px size-2 rounded-full bg-online ring-2 ring-surface-4"
+            />
+          )}
+          {on && (
+            <span
+              aria-hidden
+              className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-accent text-12 font-bold text-accent-ink tnum ring-2 ring-surface-4"
+            >
+              {pos + 1}
+            </span>
+          )}
+        </span>
+        <span data-pii className="min-w-0 flex-1 truncate text-13 font-medium text-text-1">
+          {label(a)}
+        </span>
+        <span className="shrink-0 text-12 text-text-3">
+          {on ? role(pos) : run ? t("grid.running") : ""}
+        </span>
+      </button>
+    </li>
+  );
+});
+
 function PickOrder({
   accounts,
   running,
@@ -44,52 +104,24 @@ function PickOrder({
   onNext: () => void;
 }) {
   // running first (sort is stable: the list order holds inside each half)
-  const list = [...accounts].sort((a, b) => Number(running.has(b.id)) - Number(running.has(a.id)));
+  const list = useMemo(
+    () => [...accounts].sort((a, b) => Number(running.has(b.id)) - Number(running.has(a.id))),
+    [accounts, running],
+  );
+  const posById = useMemo(() => new Map(order.map((id, i) => [id, i])), [order]);
+  const onToggle = useCallback((id: string) => setOrder((o) => togglePick(o, id)), [setOrder]);
   return (
     <>
       <ul className="grid max-h-[50vh] grid-cols-2 gap-x-3 gap-y-1.5 overflow-auto p-1.5 -m-1.5">
-        {list.map((a) => {
-          const i = order.indexOf(a.id);
-          const on = i >= 0;
-          const run = running.has(a.id);
-          return (
-            <li key={a.id}>
-              <button
-                type="button"
-                aria-pressed={on}
-                onClick={() => setOrder((o) => togglePick(o, a.id))}
-                className={clsx(
-                  "flex h-13 w-full items-center gap-3 rounded-panel px-3.5 text-left transition-colors duration-[var(--dur-quick)]",
-                  on ? "bg-surface-4" : "bg-surface-2 hover:bg-surface-3",
-                )}
-              >
-                <span className="relative shrink-0">
-                  <Avatar a={a} size={30} round />
-                  {run && (
-                    <span
-                      aria-hidden
-                      className="absolute -right-px -bottom-px size-2 rounded-full bg-online ring-2 ring-surface-4"
-                    />
-                  )}
-                  {on && (
-                    <span
-                      aria-hidden
-                      className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-accent text-12 font-bold text-accent-ink tnum ring-2 ring-surface-4"
-                    >
-                      {i + 1}
-                    </span>
-                  )}
-                </span>
-                <span data-pii className="min-w-0 flex-1 truncate text-13 font-medium text-text-1">
-                  {label(a)}
-                </span>
-                <span className="shrink-0 text-12 text-text-3">
-                  {on ? role(i) : run ? t("grid.running") : ""}
-                </span>
-              </button>
-            </li>
-          );
-        })}
+        {list.map((a) => (
+          <PickRow
+            key={a.id}
+            a={a}
+            pos={posById.get(a.id) ?? -1}
+            run={running.has(a.id)}
+            onToggle={onToggle}
+          />
+        ))}
       </ul>
       <div className="flex items-center gap-2.5">
         <Button variant="ghost" onClick={() => setOrder(() => [])} disabled={!order.length}>
@@ -108,15 +140,16 @@ function PickOrder({
 // ---- Step 2 ----
 
 /** Layout preview drawn as a dark monitor in both themes (its tile text is --on-image). */
-function Thumb({ layout, n }: { layout: GridLayout; n: number }) {
+const Thumb = memo(function Thumb({ layout, n }: { layout: GridLayout; n: number }) {
   const cas = layout.type === "cascade" && n > 1;
+  const rects = useMemo(() => tiles(layout, n), [layout, n]);
   return (
     <div
       aria-hidden
       className="relative h-35 overflow-hidden rounded-control bg-[rgb(40_42_50)] shadow-[inset_0_0_0_1px_rgb(255_255_255/0.08)]"
     >
       <div className="absolute inset-1.5">
-        {tiles(layout, n).map((k) => {
+        {rects.map((k) => {
           const main = k.i === 0;
           const big = main && k.w * k.h > 0.3;
           return (
@@ -170,7 +203,7 @@ function Thumb({ layout, n }: { layout: GridLayout; n: number }) {
       </div>
     </div>
   );
-}
+});
 
 function PickLayout({
   order,

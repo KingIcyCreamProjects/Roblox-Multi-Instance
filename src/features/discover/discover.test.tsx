@@ -12,9 +12,11 @@ import {
 import userEvent from "@testing-library/user-event";
 import { useToasts } from "@/components/Toasts";
 import { usePlayBar } from "@/features/playbar/store";
+import * as ipc from "@/lib/ipc";
 import { mockBus, type Favorite } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { resetDiscoverMock } from "@/lib/mockDiscover";
+import { Discover } from "./Discover";
 import { Favorites, reorderFavs, undoOrder } from "./Favorites";
 import { Games } from "./Games";
 import { Outfits } from "./Outfits";
@@ -298,4 +300,43 @@ test("Thumb: a new src after a failed one is tried again", () => {
   fireEvent.error(container.querySelector("img")!);
   rerender(<Thumb src="https://img.test/b.png" />);
   expect(container.querySelector("img")).toHaveAttribute("src", "https://img.test/b.png");
+});
+
+test("Discover mounts hidden tabs lazily on first visit and keeps them mounted after", async () => {
+  resetDiscoverMock(false);
+  usePlayBar.setState({ destination: "" });
+  useDiscover.setState({ tab: "servers", place: "74260430392611", refreshPending: false });
+  const calls: string[] = [];
+  const orig = ipc.call;
+  const spy = vi.spyOn(ipc, "call").mockImplementation((cmd, args) => {
+    calls.push(cmd);
+    return orig(cmd, args as never);
+  });
+  try {
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <Tooltip.Provider>
+          <Discover />
+        </Tooltip.Provider>
+      </QueryClientProvider>,
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    expect(calls).not.toContain("games_discover");
+    expect(calls).not.toContain("favorites_list");
+    expect(calls).not.toContain("accounts_list");
+    await user.click(screen.getByRole("tab", { name: t("discover.games") }));
+    await screen.findAllByRole("button", { name: t("games.setDest") });
+    expect(calls).toContain("games_discover");
+    // Draft typed on Games survives switching to Servers and back
+    const search = screen.getByRole("searchbox", { name: t("games.search") });
+    await user.type(search, "sky");
+    await user.click(screen.getByRole("tab", { name: t("discover.servers") }));
+    await user.click(screen.getByRole("tab", { name: t("discover.games") }));
+    expect(screen.getByRole("searchbox", { name: t("games.search") })).toHaveValue("sky");
+  } finally {
+    spy.mockRestore();
+  }
 });

@@ -181,14 +181,13 @@ pub(crate) fn launch_saved<H: Host>(h: &H, ids: &[u64], within: Duration) -> Opt
     // the server each still plays in over there (it closes there only after this launch);
     // only query valid saved accounts we are actually going to launch
     let valid_ids: Vec<u64> = accs.iter().map(|a| a.0).collect();
+    let by_uid: std::collections::HashMap<u64, &str> =
+        accs.iter().map(|a| (a.0, a.1.as_str())).collect();
     let each = tokio::runtime::Handle::try_current()
         .map(|rt| rt.block_on(spots(st, &valid_ids)))
         .unwrap_or_default()
         .iter()
-        .filter_map(|s| {
-            let a = accs.iter().find(|a| a.0 == s.user_id)?;
-            Some((a.1.clone(), s.bar()))
-        })
+        .filter_map(|s| Some(((*by_uid.get(&s.user_id)?).to_owned(), s.bar())))
         .collect();
     let within = within.saturating_sub(t0.elapsed());
     let bar = crate::launch::resolve::Bar {
@@ -202,32 +201,39 @@ pub(crate) fn launch_saved<H: Host>(h: &H, ids: &[u64], within: Duration) -> Opt
     let Some(before) = st.platform.tracked_clients(&trackers) else {
         return Some(Vec::new());
     };
+    let before_pids: std::collections::HashSet<u32> = before.iter().map(|b| b.0).collect();
     // a newer launch of these: an earlier one's late-client watch leaves them alone
     let gens: Vec<u64> = accs.iter().map(|a| launch_gen(&a.1, true)).collect();
     // The owner asked for it on the other computer: a user's launch, so a pause ends.
     match crate::launch::launcher::start_batch_each(h, accounts, bar, false, true, each) {
         Ok(b) => {
-            let up = crate::launch::launcher::wait_launched(&b, within * 2 / 3, within / 6);
+            let up: std::collections::HashSet<String> =
+                crate::launch::launcher::wait_launched(&b, within * 2 / 3, within / 6)
+                    .into_iter()
+                    .collect();
             // A started launch is not a player: count only a client that was not there before.
             loop {
                 // Unreadable: nothing counted yet (asked again until `within`).
                 let now = st.platform.tracked_clients(&trackers).unwrap_or_default();
-                let new = |a: &&(u64, String, String)| {
-                    up.contains(&a.1)
-                        && now
-                            .iter()
-                            .any(|c| c.1 == a.2 && !before.iter().any(|b| b.0 == c.0))
-                };
-                let ok: Vec<u64> = accs.iter().filter(new).map(|a| a.0).collect();
-                if ok.len() >= up.len() || t0.elapsed() >= within {
+                let new_trackers: std::collections::HashSet<&str> = now
+                    .iter()
+                    .filter(|c| !before_pids.contains(&c.0))
+                    .map(|c| c.1.as_str())
+                    .collect();
+                let ok_set: std::collections::HashSet<u64> = accs
+                    .iter()
+                    .filter(|a| up.contains(&a.1) && new_trackers.contains(a.2.as_str()))
+                    .map(|a| a.0)
+                    .collect();
+                if ok_set.len() >= up.len() || t0.elapsed() >= within {
                     let late: Vec<_> = accs
                         .iter()
                         .zip(&gens)
-                        .filter(|(a, _)| up.contains(&a.1) && !ok.contains(&a.0))
+                        .filter(|(a, _)| up.contains(&a.1) && !ok_set.contains(&a.0))
                         .map(|(a, g)| (a.clone(), *g))
                         .collect();
                     close_late(h.clone(), late, before);
-                    return Some(ids.iter().copied().filter(|i| ok.contains(i)).collect());
+                    return Some(ids.iter().copied().filter(|i| ok_set.contains(i)).collect());
                 }
                 std::thread::sleep(Duration::from_millis(200));
             }
@@ -376,6 +382,7 @@ const SPOT_WAIT: Duration = Duration::from_secs(3);
 pub(crate) async fn spots(st: &AppState, ids: &[u64]) -> Vec<Spot> {
     use crate::launch::dest::{parse_server, ServerTarget};
     use futures_util::StreamExt;
+    let want: std::collections::HashSet<u64> = ids.iter().copied().collect();
     let cookies: Vec<(u64, crate::roblox::Secret)> = {
         let g = crate::commands::guard(&st.vault);
         let Some(v) = g.as_ref() else {
@@ -385,7 +392,7 @@ pub(crate) async fn spots(st: &AppState, ids: &[u64]) -> Vec<Spot> {
         p.accounts
             .iter()
             .filter_map(|a| Some((a.user_id?, p.secrets.get(&a.id)?)))
-            .filter(|(uid, s)| ids.contains(uid) && !s.cookie.is_empty())
+            .filter(|(uid, s)| want.contains(uid) && !s.cookie.is_empty())
             .map(|(uid, s)| (uid, crate::roblox::Secret::new(s.cookie.as_str())))
             .collect()
     };
@@ -443,9 +450,10 @@ fn saved(st: &AppState) -> Option<Vec<Saved>> {
 fn live(st: &AppState, accs: &[Saved]) -> Option<Vec<u64>> {
     let trackers: Vec<String> = accs.iter().map(|a| a.2.clone()).collect();
     let live = st.platform.tracked_clients(&trackers)?;
+    let live_set: std::collections::HashSet<&str> = live.iter().map(|(_, t)| t.as_str()).collect();
     Some(
         accs.iter()
-            .filter(|a| live.iter().any(|(_, t)| *t == a.2))
+            .filter(|a| live_set.contains(a.2.as_str()))
             .map(|a| a.0)
             .collect(),
     )
@@ -459,35 +467,40 @@ pub(crate) fn running_ids(st: &AppState) -> Option<Vec<u64>> {
 
 /// `Local::release`. Blocking.
 pub(crate) fn release(st: &AppState, ids: &[u64]) -> Option<Vec<u64>> {
+    let want: std::collections::HashSet<u64> = ids.iter().copied().collect();
     let mut accs: Vec<_> = saved(st)?
         .into_iter()
-        .filter(|a| ids.contains(&a.0))
+        .filter(|a| want.contains(&a.0))
         .collect();
     // An RMI launch of it here (queued or running) would start it again after the close:
     // not released, it stays here.
-    let busy: Vec<u64> = accs
+    let busy: std::collections::HashSet<u64> = accs
         .iter()
         .filter(|a| st.automation.own_running(&a.3))
         .map(|a| a.0)
         .collect();
     accs.retain(|a| !busy.contains(&a.0));
-    let relaunch = || {
-        st.automation
-            .relaunch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
     st.automation
         .hand_over(&accs.iter().map(|a| a.3.clone()).collect::<Vec<_>>());
-    for (_, user, _, _) in &accs {
-        // Before the close: auto-relaunch must not read this exit as a crash and bring the
-        // client back here (the other computer runs it now).
-        relaunch().quiet(user);
+    {
+        let mut r = st
+            .automation
+            .relaunch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (_, user, _, _) in &accs {
+            // Before the close: auto-relaunch must not read this exit as a crash and bring the
+            // client back here (the other computer runs it now).
+            r.quiet(user);
+        }
     }
     // Only close accounts currently running here (falling back to all if snapshot is unreadable),
     // with bounded concurrency so we never spawn 256 simultaneous process-snapshot threads.
     let to_close: Vec<&Saved> = match live(st, &accs) {
-        Some(running) => accs.iter().filter(|a| running.contains(&a.0)).collect(),
+        Some(running) => {
+            let run_set: std::collections::HashSet<u64> = running.into_iter().collect();
+            accs.iter().filter(|a| run_set.contains(&a.0)).collect()
+        }
         None => accs.iter().collect(),
     };
     for chunk in to_close.chunks(8) {
@@ -506,7 +519,10 @@ pub(crate) fn release(st: &AppState, ids: &[u64]) -> Option<Vec<u64>> {
         });
     }
     // Unreadable process list: every one counts as a survivor, never as handed over.
-    let still = live(st, &accs).unwrap_or_else(|| accs.iter().map(|a| a.0).collect());
+    let still: std::collections::HashSet<u64> = live(st, &accs)
+        .unwrap_or_else(|| accs.iter().map(|a| a.0).collect())
+        .into_iter()
+        .collect();
     let unlocked = crate::commands::guard(&st.vault).is_some();
     let handed: Vec<&Saved> = accs.iter().filter(|a| !still.contains(&a.0)).collect();
     if unlocked {
@@ -517,9 +533,16 @@ pub(crate) fn release(st: &AppState, ids: &[u64]) -> Option<Vec<u64>> {
         log::info!("remote: handed {} account(s) over", handed.len());
     }
     // Survivors still run here: watched by auto-relaunch again, like a failed helper close.
-    for (_, user, _, id) in accs.iter().filter(|a| still.contains(&a.0)) {
-        relaunch().unquiet(user);
-        st.automation.take_back(std::slice::from_ref(id));
+    {
+        let mut r = st
+            .automation
+            .relaunch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (_, user, _, id) in accs.iter().filter(|a| still.contains(&a.0)) {
+            r.unquiet(user);
+            st.automation.take_back(std::slice::from_ref(id));
+        }
     }
     let kept = |i: &&u64| !still.contains(i) && !busy.contains(i);
     Some(ids.iter().filter(kept).copied().collect())

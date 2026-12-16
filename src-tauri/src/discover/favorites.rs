@@ -2,7 +2,11 @@
 
 use crate::launch::recents::{edit_key, read_key};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, io, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::Path,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -47,11 +51,34 @@ pub fn add(path: &Path, new: Favorite) -> io::Result<Favorite> {
     edit_key(path, KEY, |v| push(v, new).0)
 }
 
+/// Append deduped `new` favorites into `v` in O(N), preserving existing order semantics.
+pub(crate) fn add_all_into(v: &mut Vec<Favorite>, new: Vec<Favorite>) -> usize {
+    let mut seen: HashSet<(u64, Option<String>)> = v
+        .iter()
+        .map(|f| (f.place_id, f.private_link.clone()))
+        .collect();
+    let mut next_order = v
+        .iter()
+        .map(|f| f.order.saturating_add(1))
+        .max()
+        .unwrap_or(0);
+    let mut added = 0;
+    for f in new {
+        if seen.insert((f.place_id, f.private_link.clone())) {
+            v.push(Favorite {
+                order: next_order,
+                ..f
+            });
+            next_order = next_order.saturating_add(1);
+            added += 1;
+        }
+    }
+    added
+}
+
 /// [`add`] for many in one write (import). Returns how many were new.
 pub fn add_all(path: &Path, new: Vec<Favorite>) -> io::Result<usize> {
-    edit_key(path, KEY, |v| {
-        new.into_iter().filter(|f| push(v, f.clone()).1).count()
-    })
+    edit_key(path, KEY, |v| add_all_into(v, new))
 }
 
 /// `private_link`: None = keep, Some(None) = clear. Ok(None) = no such id. A link that
@@ -109,8 +136,16 @@ pub fn remove(path: &Path, id: &str) -> io::Result<()> {
 /// `ids` first in that order, unlisted ones after, keeping their relative order.
 pub fn reorder(path: &Path, ids: &[String]) -> io::Result<()> {
     edit_key(path, KEY, |v: &mut Vec<Favorite>| {
-        let rank = |f: &Favorite| ids.iter().position(|i| *i == f.id).unwrap_or(usize::MAX);
-        v.sort_by_key(|f| (rank(f), f.order));
+        let mut pos: HashMap<&str, usize> = HashMap::with_capacity(ids.len());
+        for (i, id) in ids.iter().enumerate() {
+            pos.entry(id.as_str()).or_insert(i);
+        }
+        v.sort_by_key(|f| {
+            (
+                pos.get(f.id.as_str()).copied().unwrap_or(usize::MAX),
+                f.order,
+            )
+        });
         for (i, f) in v.iter_mut().enumerate() {
             f.order = i as u32;
         }

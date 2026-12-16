@@ -102,3 +102,30 @@ test("a damaged vault at startup shows the recovery screen, not the password for
   ).toBeInTheDocument();
   expect(screen.queryByLabelText(t("vault.password"))).toBeNull();
 });
+
+test("successful unlock updates cached vault status without a duplicate vault_status fetch", async () => {
+  const user = userEvent.setup();
+  await lockedPasswordVault();
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc.setQueryData(["vault"], status);
+  const orig = ipc.call;
+  const calls: string[] = [];
+  vi.spyOn(ipc, "call").mockImplementation((cmd, args) => {
+    calls.push(cmd);
+    return orig(cmd, args as never);
+  });
+  render(
+    <QueryClientProvider client={qc}>
+      <Tooltip.Provider>
+        <Unlock status={status} auto={false} onAutoDone={() => {}} />
+      </Tooltip.Provider>
+    </QueryClientProvider>,
+  );
+  await user.type(await screen.findByLabelText(t("vault.password")), PW);
+  await user.click(screen.getByRole("checkbox"));
+  await user.click(screen.getByRole("button", { name: t("vault.unlock") }));
+  await vi.waitFor(() =>
+    expect(qc.getQueryData(["vault"])).toMatchObject({ unlocked: true, rememberActive: true }),
+  );
+  expect(calls.filter((c) => c === "vault_status")).toHaveLength(0);
+});

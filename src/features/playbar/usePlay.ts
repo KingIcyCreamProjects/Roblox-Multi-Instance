@@ -180,8 +180,11 @@ export const play: Play = (ids, opts) => {
   if (launchBusy()) return void toast(t("launch.busy"));
   // only "not signed in yet" accounts: Rust would fail each one (same words as the Play bar)
   const known = queryClient.getQueryData<AccountsList>(KEY)?.accounts;
-  if (known && ids.every((id) => known.find((a) => a.id === id)?.session === "pending"))
-    return void toast(t("session.pendingLong"));
+  if (known) {
+    const byId = new Map(known.map((a) => [a.id, a]));
+    if (ids.every((id) => byId.get(id)?.session === "pending"))
+      return void toast(t("session.pendingLong"));
+  }
   // the bar values this play uses; written to the bar (and the last set) only once Rust
   // accepts the batch, so a refused start changes nothing
   const cur = usePlayBar.getState();
@@ -234,8 +237,15 @@ export function usePlay(): { play: Play; cancel: () => void } {
 export function useLaunchEvents() {
   const qc = useQueryClient();
   useEffect(() => {
+    let cachedList: AccountsList | undefined;
+    let cachedMap = new Map<string, AccountsList["accounts"][number]>();
     const nameOf = (id: string) => {
-      const a = qc.getQueryData<AccountsList>(KEY)?.accounts.find((x) => x.id === id);
+      const list = qc.getQueryData<AccountsList>(KEY);
+      if (list !== cachedList) {
+        cachedList = list;
+        cachedMap = new Map(list?.accounts.map((x) => [x.id, x]));
+      }
+      const a = cachedMap.get(id);
       return a && !namesHidden(qc) ? label(a) : t("launch.anAccount");
     };
     const offP = onEvent<LaunchProgress>(LAUNCH_PROGRESS, (p) => {

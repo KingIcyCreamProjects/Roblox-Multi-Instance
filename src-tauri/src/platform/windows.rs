@@ -375,6 +375,15 @@ const GAME_CLASS_UTF16: &[u16] = &[
     b'T' as u16,
 ];
 
+/// Current title of `hw` without sending a cross-process message (GetWindowTextW reads the
+/// window struct directly for other processes).
+fn window_text(hw: HWND) -> Option<String> {
+    let mut buf = [0u16; 256];
+    // SAFETY: hw is a top-level window handle; buf is valid writable memory.
+    let n = unsafe { GetWindowTextW(hw, buf.as_mut_ptr(), buf.len() as i32) };
+    (n > 0 && (n as usize) < buf.len() - 1).then(|| String::from_utf16_lossy(&buf[..n as usize]))
+}
+
 /// Retitle another process's window; gives up after 1 s if it hangs (WM_SETTEXT is a send).
 /// False when the send timed out or failed (title not applied).
 pub fn set_title(hw: HWND, title: &str) -> bool {
@@ -461,7 +470,9 @@ pub fn arrange_grid(
     let mut failed = 0;
     for (&(rank, _, hw), t) in wins.iter().zip(&plan) {
         if let Some((_, name)) = order.get(rank) {
-            set_title(hw, name);
+            if window_text(hw).as_deref() != Some(name.as_str()) {
+                set_title(hw, name);
+            }
         }
         if t.minimize {
             // SAFETY: ShowWindowAsync tolerates stale handles and never blocks on hung windows.
@@ -542,6 +553,10 @@ pub fn arrange_grid(
 /// Roblox game windows in slot order (see `grid::slots`), ranked by `order`. Skipped: hung
 /// windows (moving them would block) and accounts ranked `keep` or later (not picked).
 pub fn ordered_windows(order: &[(String, String)], keep: usize) -> Vec<(usize, u32, HWND)> {
+    let mut rank_by_tracker: HashMap<&str, usize> = HashMap::with_capacity(order.len());
+    for (i, (t, _)) in order.iter().enumerate() {
+        rank_by_tracker.entry(t.as_str()).or_insert(i);
+    }
     crate::grid::slots(
         game_windows(&process_ids(PLAYER_EXE).unwrap_or_default())
             .into_iter()
@@ -550,7 +565,7 @@ pub fn ordered_windows(order: &[(String, String)], keep: usize) -> Vec<(usize, u
             .map(|(pid, hw)| {
                 let rank = cmdline(pid)
                     .and_then(|c| crate::watcher::tracker_from_cmdline(&c))
-                    .and_then(|tr| order.iter().position(|(t, _)| t == &tr))
+                    .and_then(|tr| rank_by_tracker.get(tr.as_str()).copied())
                     .unwrap_or(usize::MAX);
                 (rank, pid, hw)
             })
