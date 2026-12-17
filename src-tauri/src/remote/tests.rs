@@ -1321,6 +1321,17 @@ fn other_device(r: &Remote, name: &str) -> String {
     token
 }
 
+/// The input thread runs behind the socket, and the end of a session drops what it has not
+/// typed yet: wait for `n` inputs before closing.
+async fn typed(fake: &Fake, n: usize) {
+    for _ in 0..500 {
+        if lock(&fake.rec).len() >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn wait_free(r: &Remote) {
     for _ in 0..100 {
         if r.live().is_none() {
@@ -2084,14 +2095,9 @@ async fn releases_pass_in_view_only_and_screen_change_keeps_session() {
     send(&mut ws, json!({"t": "mm", "x": 1, "y": 0})).await;
     send(&mut ws, json!({"t": "ping", "n": 2})).await;
     while next_ctl(&mut ws).await != json!({"t": "pong", "n": 2}) {}
+    typed(&fake, 6).await;
     ws.close(None).await.unwrap();
     wait_free(&r).await;
-    for _ in 0..100 {
-        if lock(&fake.rec).len() >= 6 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
     assert_eq!(
         *lock(&fake.rec),
         [
@@ -2209,6 +2215,7 @@ async fn session_streams_with_backpressure_and_releases_input() {
             break;
         }
     }
+    typed(&fake, 8).await;
     ws.close(None).await.unwrap();
 
     // input thread: in order, then everything held is released

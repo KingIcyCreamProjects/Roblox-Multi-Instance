@@ -15,7 +15,8 @@ static BEARER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)(\bBearer\s+)[^\s"',\\}]+"#).unwrap());
 static SECRETS: RwLock<Vec<Zeroizing<String>>> = RwLock::new(Vec::new());
 static EPHEMERAL_SECRETS: RwLock<Vec<Zeroizing<String>>> = RwLock::new(Vec::new());
-const MAX_SECRETS: usize = 64;
+/// Tests share the list across hundreds of fake apps: there nothing may push another one's out.
+const MAX_SECRETS: usize = if cfg!(test) { 1 << 20 } else { 64 };
 const MAX_EPHEMERAL: usize = 32;
 /// The home folder holds the Windows user name; logs may be attached to bug reports.
 // ponytail: the plain and `{:?}`-escaped forms only (any case on Windows).
