@@ -2063,6 +2063,20 @@ mod tests {
             .unwrap()
     }
 
+    /// Launches run on the real clock: hold the paused one until bob's has ended (RMI leaves
+    /// a client alone during its own launch), then wait for the failed launch's re-arm.
+    async fn launch_over(h: &TH) {
+        while h.0.automation.own_running("B") {
+            // A blocking task in flight keeps the paused clock still.
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(1)))
+                .await
+                .unwrap();
+        }
+        while pending(h, "bob").is_null() {
+            secs(1).await;
+        }
+    }
+
     /// Process poll (5 s) + `arm`'s delay + spacing and tick slack, under one re-arm.
     const DELAY: u64 = 20;
     const ACTED: u64 = 5 + DELAY + 3;
@@ -2105,10 +2119,7 @@ mod tests {
             assert_eq!(count(&h), i as u64, "not before its delay");
             secs(ACTED - DELAY + 1).await;
             assert_eq!(count(&h), i as u64 + 1, "after {quiet_min} min");
-            // The failed launch re-arms; the client coming back then cancels that.
-            while pending(&h, "bob").is_null() {
-                secs(1).await;
-            }
+            launch_over(&h).await; // the client coming back then cancels the re-arm
         }
         h.0.automation.stop().await;
     }
@@ -2133,6 +2144,7 @@ mod tests {
         h.0.automation.wake_relaunch();
         secs(ACTED).await;
         assert_eq!(count(&h), 1);
+        launch_over(&h).await;
         h.0.automation.stop().await;
     }
 
@@ -2152,6 +2164,7 @@ mod tests {
             a.ctx.hub.fake_disconnect(c);
             secs(ACTED).await;
             assert_eq!(count(&h), i + 1);
+            launch_over(&h).await;
             set(&h, "/automation/enabled", json!(false));
             a.reconcile().await.unwrap();
             secs(5).await;
