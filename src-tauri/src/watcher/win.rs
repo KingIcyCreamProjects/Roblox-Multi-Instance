@@ -536,6 +536,30 @@ struct CmdInfo {
     start_ms: i64,
 }
 
+/// `key`'s `CmdInfo`, read once per client. A failed read (it may still be starting) counts for
+/// this scan only: kept, the client would be no game for as long as it runs.
+fn cmd_info(
+    cache: &mut HashMap<(u32, i64), CmdInfo>,
+    key: (u32, i64),
+    read: impl FnOnce() -> Option<zeroize::Zeroizing<String>>,
+) -> CmdInfo {
+    if let Some(i) = cache.get(&key) {
+        return i.clone();
+    }
+    let cmd = read();
+    let c = cmd.as_deref().map_or("", |c| c.as_str());
+    let info = CmdInfo {
+        tracker: tracker_from_cmdline(c),
+        game: is_game_client(c),
+        home: super::is_home_launch(c),
+        start_ms: start_ms_or(key.0, key.1),
+    };
+    if cmd.is_some() {
+        cache.insert(key, info.clone());
+    }
+    info
+}
+
 struct Scanner {
     sys: System,
     /// Keyed by (pid, start time) so a reused pid is a new client.
@@ -736,19 +760,7 @@ impl Scanner {
                 let p = self.sys.process(*pid)?;
                 let pid_u = pid.as_u32();
                 let started = p.start_time() as i64;
-                let info = self
-                    .cmd_cache
-                    .entry((pid_u, started))
-                    .or_insert_with(|| {
-                        let cmd = cmdline(pid_u).unwrap_or_default();
-                        CmdInfo {
-                            tracker: tracker_from_cmdline(&cmd),
-                            game: is_game_client(&cmd),
-                            home: super::is_home_launch(&cmd),
-                            start_ms: start_ms_or(pid_u, started),
-                        }
-                    })
-                    .clone();
+                let info = cmd_info(&mut self.cmd_cache, (pid_u, started), || cmdline(pid_u));
                 Some((
                     pid_u,
                     started,
@@ -1295,6 +1307,18 @@ pub async fn run(app: AppHandle, epoch: Arc<AtomicU64>, my: u64, wake: Arc<tokio
 mod tests {
     use super::read_new;
     use std::io::Write;
+
+    /// One failed read must not make a client "no game" for good; a good one is read once.
+    #[test]
+    fn cmd_info_reads_again_after_a_failed_read() {
+        let mut cache = std::collections::HashMap::new();
+        let k = (u32::MAX, 5);
+        assert!(!super::cmd_info(&mut cache, k, || None).game);
+        let cmd = "x.exe roblox-player:1+launchmode:play+browsertrackerid:42";
+        let i = super::cmd_info(&mut cache, k, || Some(cmd.to_owned().into()));
+        assert!(i.game && i.tracker.as_deref() == Some("42"));
+        assert!(super::cmd_info(&mut cache, k, || panic!("read twice")).game);
+    }
 
     #[test]
     fn read_new_only_new_complete_lines() {

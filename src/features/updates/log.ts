@@ -24,9 +24,10 @@ export const UPDATES: Update[] = [
     date: "2026-12-16",
     title: "Quieter in the background, faster launches and lists",
     summary:
-      "RMI does far less while it sits idle, and launching, importing and browsing servers wait on fewer steps.",
+      "RMI does far less while it sits idle, and launching, importing and browsing servers wait on fewer steps. Coming from 1.2.0 you also get everything in 1.2.1, which is listed under All updates.",
     improved: [
       "Idle: presence checks, anti-AFK, auto-relaunch, auto-lock and the client watcher mostly sleep until there is something to do, and skip the heavy process scans when no Roblox is open.",
+      "They still wake up for a launch, a crash, an unlock or a settings change, also after hours asleep: auto-relaunch and the watcher look again when a check lands at a bad moment, so a closed client is not forgotten.",
       "Launches: the sign-in ticket is fetched while RMI picks the server, with a fresh one if that search takes long, and each account needs fewer Windows checks.",
       "Accounts: a status change only redraws the accounts that changed.",
       "Discover: tabs load on first visit instead of all at once, and long server lists only re-sort when they need to.",

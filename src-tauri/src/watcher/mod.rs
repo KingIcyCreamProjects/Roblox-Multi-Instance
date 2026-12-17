@@ -450,9 +450,10 @@ fn log_who<'a>(st: &crate::AppState, id: &'a str, name: &'a str) -> &'a str {
 enum RejoinOutcome {
     /// Client already running/launched, or moved to another device: no hand-back.
     Done,
-    /// Stood down because watcher stopped/disabled or friend paused: stay quiet.
+    /// A friend paused it: stay quiet.
     KeepQuiet,
-    /// Transient give-up or failed launch: hand back to auto-relaunch unless `elsewhere`.
+    /// Gave up, the launch failed, or the watcher went off: auto-relaunch (its own switch)
+    /// takes over, unless `elsewhere`.
     Handback,
 }
 
@@ -462,8 +463,8 @@ fn should_handback(elsewhere: bool, outcome: RejoinOutcome) -> bool {
 
 /// Wait out the delay (and for the network, up to 10 min), then relaunch through the
 /// launcher (TURN serializes it with every other batch); target per `reconnect_bar`.
-/// Stands down if the account already has a client or an RMI launch. Transient give-ups
-/// hand the account back to auto-relaunch unless it was quieted for `joined_elsewhere`.
+/// Stands down if the account already has a client or an RMI launch. Every give-up hands the
+/// account back to auto-relaunch, unless a friend paused it or it joined elsewhere.
 async fn rejoin(app: tauri::AppHandle, r: RejoinReq) {
     use tauri::Manager;
     let name = r.name.clone();
@@ -486,7 +487,7 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
     let still_live = || r.epoch.load(Ordering::SeqCst) == r.my_epoch;
     tokio::time::sleep(Duration::from_secs(r.delay_s)).await;
     if !still_live() {
-        return RejoinOutcome::KeepQuiet;
+        return RejoinOutcome::Handback;
     }
     // watcher.waitForGame: no launch while a fullscreen app (a game) is in front; every
     // check below runs fresh once it is gone. Stop waiting immediately on lock/pause/stop.
@@ -525,12 +526,12 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
         }
     }
     if !still_live() {
-        return RejoinOutcome::KeepQuiet;
+        return RejoinOutcome::Handback;
     }
     let mut tries = 0;
     while !crate::automation::relaunch::online().await {
         if !still_live() {
-            return RejoinOutcome::KeepQuiet;
+            return RejoinOutcome::Handback;
         }
         tries += 1;
         if tries > 60 {
@@ -540,7 +541,7 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
     if !still_live() {
-        return RejoinOutcome::KeepQuiet;
+        return RejoinOutcome::Handback;
     }
     let st = app.state::<crate::AppState>();
     // Turned off during the wait (the watcher itself too: its stop does not end this task).
@@ -550,7 +551,7 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
         b("/watcher/enabled") && b("/watcher/reconnect")
     };
     if !on {
-        return RejoinOutcome::KeepQuiet;
+        return RejoinOutcome::Handback;
     }
     if friend_paused(&st, &r.id) {
         log::info!("watcher: {} is friend-paused; not reconnecting", r.id);
@@ -579,7 +580,7 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
     .await
     .unwrap_or((None, None));
     if !still_live() {
-        return RejoinOutcome::KeepQuiet;
+        return RejoinOutcome::Handback;
     }
     let Some(pids) = pids else {
         // Unknown is not "none run": no launch over a client that may still be there.

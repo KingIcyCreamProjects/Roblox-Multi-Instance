@@ -132,6 +132,17 @@ test("useWhatsNew waits while remote session is open; UpdateLog is mutually excl
   expect(useUi.getState().add.open).toBe(false);
 });
 
+test("coming from 1.2.0: the 1.2.2 notes open and 1.2.1 is listed right below", async () => {
+  await seed({ tourDone: true, tourSeen: ALL_STEPS }, "1.2.0");
+  mountAt("1.2.2");
+  render(<UpdateLog />);
+  expect(await screen.findByText(/everything in 1\.2\.1/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "All updates" }));
+  const rows = screen.getAllByRole("listitem").map((r) => r.textContent);
+  expect(rows[0]).toContain("1.2.2");
+  expect(rows[1]).toContain("1.2.1");
+});
+
 test("release with speed metrics renders before/now comparison table", () => {
   useUpdateLog.setState({ open: true, pick: "1.2.1" });
   render(<UpdateLog />);
