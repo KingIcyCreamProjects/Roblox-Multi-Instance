@@ -3453,7 +3453,7 @@ pub fn remote_status(state: tauri::State<'_, AppState>) -> RemoteStatus {
     state.remote.status()
 }
 
-#[tauri::command]
+#[tauri::command(async)] // waits for a vault save: never on the main thread
 pub fn remote_pair_code(state: tauri::State<'_, AppState>) -> Result<PairCode, String> {
     // a code lets a device in: only from behind the vault
     if crate::commands::guard(&state.vault).is_none() {

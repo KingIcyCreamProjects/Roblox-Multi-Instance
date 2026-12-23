@@ -553,7 +553,7 @@ pub(crate) fn release(st: &AppState, ids: &[u64]) -> Option<Vec<u64>> {
 }
 
 /// Every account a paired computer runs. Empty while locked.
-#[tauri::command]
+#[tauri::command(async)] // waits for a vault save: never on the main thread
 pub fn remote_elsewhere(state: tauri::State<'_, AppState>) -> Vec<Elsewhere> {
     if crate::commands::guard(&state.vault).is_none() {
         return Vec::new();
@@ -600,7 +600,7 @@ fn unlocked(st: &AppState) -> Result<crate::commands::Gen, String> {
 
 /// Paired computers that can take accounts right now (a report or answer within PEER_TTL
 /// that said so). Empty while locked.
-#[tauri::command]
+#[tauri::command(async)] // waits for a vault save: never on the main thread
 pub fn remote_targets(state: tauri::State<'_, AppState>) -> Vec<Target> {
     if crate::commands::guard(&state.vault).is_none() {
         return Vec::new();

@@ -2072,7 +2072,7 @@ pub async fn vault_import_file(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)] // waits for a vault save: never on the main thread
 pub fn vault_touch(state: State<'_, AppState>) {
     Ctx::of(&state).touch();
 }
