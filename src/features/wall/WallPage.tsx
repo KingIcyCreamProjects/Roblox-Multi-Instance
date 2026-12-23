@@ -299,9 +299,14 @@ function Behind({
   useLayoutEffect(() => {
     if (!win) return;
     const [o, b] = [win.getBoundingClientRect(), box.current!.getBoundingClientRect()];
-    const moved = rects.map((r) => ({ ...r, x: r.x + b.x - o.x, y: r.y + b.y - o.y }));
-    setAt({ w: o.width, h: o.height, rects: moved });
     const k = window.devicePixelRatio;
+    // on whole pixels of the screen, as the browser draws the tiles: no blurred edge
+    const snap = (v: number) => Math.round(v * k) / k;
+    const moved = rects.map((r) => {
+      const [x, y] = [snap(r.x + b.x - o.x), snap(r.y + b.y - o.y)];
+      return { x, y, w: snap(r.x + b.x - o.x + r.w) - x, h: snap(r.y + b.y - o.y + r.h) - y };
+    });
+    setAt({ w: o.width, h: o.height, rects: moved });
     const tiles = pids.split(",").flatMap((pid, i) => {
       const r = moved[i];
       return r ? { pid: +pid, x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k, r: R * k } : [];
