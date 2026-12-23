@@ -4,6 +4,7 @@ import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
 import { IconButton } from "@/components/ui/IconButton";
 import { Avatar } from "@/features/accounts/Avatar";
+import { played } from "@/features/accounts/History";
 import { label } from "@/features/accounts/model";
 import { useAccounts } from "@/features/accounts/useAccounts";
 import { t } from "@/lib/i18n";
@@ -12,13 +13,6 @@ import { MotionFeatures, usePop } from "@/lib/motion";
 import { reportError } from "@/lib/report";
 
 const KEY = ["farm"];
-
-function ran(sec: number) {
-  const min = Math.floor(sec / 60);
-  return min < 60
-    ? t("farm.min", { m: min })
-    : t("farm.hour", { h: Math.floor(min / 60), m: min % 60 });
-}
 
 /** "While you were away": how long each account ran, dropped and came back. Rust decides when there is
  * something to say (watcher/farm.rs) and sends the rows in order, trouble first. */
@@ -78,7 +72,7 @@ function Card({ rows, close }: { rows: (FarmRow & { a: AccountView })[]; close: 
               )}
             </span>
             <span className="shrink-0 text-right text-13 text-text-1 tnum">
-              {ran(ranSec)}
+              {played(ranSec)}
               {down && (
                 <span className="block text-12 font-semibold text-error">{t("farm.down")}</span>
               )}

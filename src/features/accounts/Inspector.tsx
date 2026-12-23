@@ -39,6 +39,7 @@ import { useBloom } from "./bloom";
 export { useBloom };
 import { TAGS, content as menuContent, item as menuItem } from "./AccountMenu";
 import { DestLabel, useDestName } from "./DestLabel";
+import { History } from "./History";
 import { ago, destText, label } from "./model";
 import { openSite } from "./openSite";
 import { namesHidden, useAccountActions } from "./useAccounts";
@@ -897,6 +898,7 @@ function Single({
         onClear={own ? () => apply(null) : undefined}
       />
       {divider}
+      <History key={`h-${a.id}`} id={a.id} />
       <button
         type="button"
         aria-expanded={more}

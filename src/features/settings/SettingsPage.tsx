@@ -501,7 +501,7 @@ export function SettingsPage() {
   const item = (it: Item) => {
     const reason = reasonFor(it, caps, rbx);
     // parent switch off: the value does nothing yet, so the row dims (it stays editable)
-    const idle = !reason && it.dep?.some((d) => !value(d));
+    const idle = !reason && it.dep?.some((d) => (d[0] === "!" ? value(d.slice(1)) : !value(d)));
     const isFile = it.path === "client.customSettingsPath";
     return (
       <div key={it.path} data-path={it.path} className={lineCls}>

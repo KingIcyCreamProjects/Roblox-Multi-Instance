@@ -14,6 +14,7 @@ const status = {
   mode: "password",
   rememberActive: false,
   damaged: false,
+  kept: 0,
 } as const;
 
 function setup() {
@@ -92,6 +93,11 @@ test("an unlock that finds the file damaged opens the recovery panel", async () 
   expect(
     await screen.findByRole("button", { name: t("vault.damaged.restore") }),
   ).toBeInTheDocument();
+});
+
+test("a locked vault says that running accounts still rejoin", () => {
+  mount(<Unlock status={{ ...status, kept: 2 }} auto={false} onAutoDone={() => {}} />);
+  expect(screen.getByRole("status")).toHaveTextContent(t("vault.kept", { n: 2 }));
 });
 
 test("a damaged vault at startup shows the recovery screen, not the password form", async () => {
