@@ -547,6 +547,7 @@ async fn tick(app: &AppHandle) {
         presets.into_iter().filter_map(act).collect()
     });
     for (p, act) in acts {
+        let name = if hidden { "A preset" } else { &p.name };
         match act {
             Act::Stop => {
                 log::info!("preset: its stop time is here");
@@ -554,7 +555,6 @@ async fn tick(app: &AppHandle) {
                 let _ = tauri::async_runtime::spawn_blocking(move || stop(&h, &p.id)).await;
             }
             Act::Warn(at) => {
-                let name = if hidden { "A preset" } else { &p.name };
                 let late = now_wall() >= at;
                 let what = if late { "is due" } else { "starts" };
                 let text = format!(
@@ -563,7 +563,12 @@ async fn tick(app: &AppHandle) {
                 );
                 crate::watcher::alert::say(app, text);
             }
-            Act::Start(w) => by_clock(app, p, w).await,
+            Act::Start(w) => {
+                if let Some(e) = by_clock(app, &p, w).await {
+                    let text = format!("{name} did not start at {}. {e}", time(w.at));
+                    crate::watcher::alert::say(app, text);
+                }
+            }
         }
     }
     if *runs() != before {
@@ -571,16 +576,17 @@ async fn tick(app: &AppHandle) {
     }
 }
 
-async fn by_clock(app: &AppHandle, p: Preset, w: Win) {
+/// Returns why it will not start at all.
+async fn by_clock(app: &AppHandle, p: &Preset, w: Win) -> Option<String> {
     // The same as a login start: not before the start-up work, not into an update.
     if !crate::shell::may_launch() {
-        return;
+        return None;
     }
     if !crate::automation::relaunch::online().await {
         if let Some(r) = runs().get_mut(&p.id) {
             r.waiting = Some(Why::Offline);
         }
-        return;
+        return None;
     }
     let (h, p2) = (app.clone(), p.clone());
     let done = tauri::async_runtime::spawn_blocking(move || start(&h, &p2, Some(w))).await;
@@ -592,16 +598,18 @@ async fn by_clock(app: &AppHandle, p: Preset, w: Win) {
             log::warn!("preset not started by its clock: {e}");
             update(&app.state::<AppState>(), |g| {
                 let r = g.entry(p.id.clone()).or_default();
-                r.seen = Some(w.at);
+                (r.seen, r.waiting) = (Some(w.at), None);
                 r.miss = Some(Miss {
                     at: w.at,
                     why: Why::Refused,
-                    text: Some(e),
+                    text: Some(e.clone()),
                 });
             });
+            return Some(e);
         }
         Err(e) => log::error!("preset start: {e}"),
     }
+    None
 }
 
 #[derive(Serialize)]

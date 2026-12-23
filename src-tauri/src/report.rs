@@ -82,8 +82,12 @@ fn names_re(names: &[String]) -> Option<Regex> {
         .flatten()
 }
 
+/// Cookies, tokens and the saved secrets first, by the same rules as the log.
 fn scrub(text: &str, names: Option<&Regex>) -> String {
-    let mut s = crate::logging::redact(text);
+    strip(crate::logging::redact(text), names)
+}
+
+fn strip(mut s: String, names: Option<&Regex>) -> String {
     if let Some(r) = names {
         s = r.replace_all(&s, "[name]").into_owned();
     }
@@ -333,24 +337,28 @@ mod tests {
             ("account 5f0c1c9e-1111-2222-3333-444455556666 gone", "5f0c"),
             ("user 1234567890 left", "1234567"),
             ("token abcdefghijklmnopqrstuvwxyz0123456789 bad", "qrst"),
-            ("Cookie: .ROBLOSECURITY=_|WARNING:-DO-NOT-SHARE", "SHARE"),
         ] {
-            let r = scrub(given, n.as_ref());
+            let r = strip(given.into(), n.as_ref());
             assert!(!r.contains(gone), "{given} -> {r}");
         }
+        assert!(!scrub("Cookie: .ROBLOSECURITY=_|WARNING:-DO-NOT-SHARE", None).contains("SHARE"));
     }
 
     #[test]
     fn what_helps_stays() {
         let keep = "2026-12-23 21:04:05.123 [WARN] rmi_lib::launch::launcher: the previous client did not close: timed out (os error 10060) at src/launch/launcher.rs:601:9";
-        assert_eq!(scrub(keep, None), keep);
+        // not `scrub`: other tests save single letters as secrets
+        assert_eq!(strip(keep.into(), None), keep);
         assert_eq!(
-            scrub("GET https://api.github.com/repos/x failed", None),
+            strip("GET https://api.github.com/repos/x failed".into(), None),
             "GET https://api.github.com/... failed"
         );
         // a name inside another word is not that name
         let n = names_re(&["an".into()]);
-        assert_eq!(scrub("the plan can fail", n.as_ref()), "the plan can fail");
+        assert_eq!(
+            strip("the plan can fail".into(), n.as_ref()),
+            "the plan can fail"
+        );
         assert!(names_re(&["".into(), " ".into()]).is_none());
     }
 

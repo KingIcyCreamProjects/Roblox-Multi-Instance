@@ -55,7 +55,7 @@ Download the `.deb` (Debian, Ubuntu, Mint), the `.rpm` (Fedora, openSUSE) or the
 ## First run
 
 1. Pick how the vault is protected: your operating system alone, or a master password on top.
-2. A short tour points out the main screens. You can replay it from Settings, About, Show tutorial again.
+2. A short tour asks how you use RMI, fills in the switches that fit, and shows each one so you can change it. You can replay it from Settings, About, Show tutorial again.
 3. Add your accounts with the Roblox sign-in window, a pasted cookie, or an import from another account manager, then put them in a group.
 
 ## What it does
@@ -63,6 +63,7 @@ Download the `.deb` (Debian, Ubuntu, Mint), the `.rpm` (Fedora, openSUSE) or the
 - Keeps accounts in one encrypted file. Lock it with Windows itself or a master password. It auto-locks, keeps backups and can export.
 - Adds accounts through a Roblox sign-in window, a pasted cookie, or an import from another account manager. Groups keep them sorted.
 - Launches several accounts at once into a game or private server. Groups and accounts each get a saved destination (the account's wins) and a server choice: Any, Smallest, Random or a specific one. Clients start one after another, cancellable.
+- Presets: a saved set of accounts with a place and a graphics level. Start it with one click from its tab, the tray or Ctrl K, or let it start and stop by itself on the days and times you pick. For the clock RMI has to be open, the vault unlocked and the computer awake; the Presets tab says when one of those is in the way.
 - Holds Roblox's singleton mutex so more than one client can run. Since 0.2.0 a small helper process holds it, so open clients survive RMI closing or crashing.
 - Auto-reconnect, off by default. It watches the Roblox client log for disconnects (Wi-Fi drops, error 277, idle kicks) and relaunches that account into the game without touching your mouse or keyboard. Relaunches are rate limited.
 - Discover: game search, a server browser with players, ping and region, favorites, recents and outfits. Anything there can become a destination.
@@ -86,6 +87,10 @@ The Devices tab lists your other computers on your own Tailscale network. Pair o
 ## Updates
 
 RMI checks GitHub for new versions quietly in the background so startup stays instant. When you open RMI and a new version is out, it installs it and restarts. Switch that off with "Install updates automatically" in Settings; a version found later, while RMI is open, only shows a bar at the top with "Restart to update". Updates are signed, and RMI refuses one that doesn't verify against the public key built into the app. To turn the check off, clear "Check for updates automatically" in Settings. Your vault and settings stay across updates. Updates work on Windows, macOS and Linux. On Linux the AppImage replaces itself, and a `.deb` or `.rpm` install asks for your admin password to update.
+
+"Get updates first" in Settings also takes versions that are still being tried out (pre-releases on GitHub). Before each update RMI keeps a copy of the version you have. If the new one fails to open twice in a row, the third start puts the old one back and skips that version. This works for the Windows installer, the macOS app and the AppImage. Your vault file is not part of it.
+
+Something broken? Settings, About, Send a problem makes a report without names, cookies or folders, shows it to you, and opens a filled-in GitHub issue that you post yourself.
 
 ## Using it
 
@@ -163,7 +168,7 @@ Checks: `pnpm lint`, `pnpm typecheck`, `pnpm test`, and in `src-tauri/` `cargo f
 
 ## Publishing
 
-Pushing a `v` tag runs `.github/workflows/release.yml`, which builds the bundles, makes a draft release and uploads `latest.json` for the updater. Review the draft, then publish it. You can also start it from the Actions tab.
+Pushing a `v` tag runs `.github/workflows/release.yml`, which builds the bundles, makes a draft release and uploads `latest.json` for the updater. Review the draft, then publish it in two steps (below). You can also start it from the Actions tab.
 
 ```bash
 git tag v1.3.1
@@ -171,6 +176,9 @@ git push origin v1.3.1
 ```
 
 The tag has to match `version` in `src-tauri/tauri.conf.json` (`0.2.1-rc.1` for `v0.2.1-rc.1`), and `src-tauri/Cargo.toml` and `package.json` must carry the same version, or the run stops.
+
+1. `gh release edit v1.3.1 --draft=false --prerelease`: only computers with "Get updates first" on get it.
+2. When it holds up: `gh release edit v1.3.1 --prerelease=false --latest`, and everyone gets the same files.
 
 The updater public key is in `tauri.conf.json`; the private key and its password are the repo secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Never commit them. Lose the key and existing installs can't verify updates. To rotate, run `corepack pnpm tauri signer generate -w <path outside the repo>/rmi.key` and paste the new `.pub` contents into `plugins.updater.pubkey`.
 
