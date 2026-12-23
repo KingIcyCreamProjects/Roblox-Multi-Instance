@@ -51,7 +51,7 @@ pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// One warning per run for a list that does not fit a swap (it would repeat every round).
+/// One warning per run for a cause that lasts (it would repeat every round).
 fn warn_once(flag: &std::sync::atomic::AtomicBool, msg: &str) {
     if !flag.swap(true, std::sync::atomic::Ordering::Relaxed) {
         log::warn!("account sync: {msg}");
@@ -250,8 +250,9 @@ fn later(prev: Option<i64>, now: i64) -> Option<i64> {
 
 /// Before a local change is saved (`cmds::mutate`, Restore, imports): an account whose synced
 /// fields changed gets a new `updated_at`, a changed cookie a new `cookie_at`, a new or
-/// restored account both; group order or targets changed: a new `sync_groups_at`. With
-/// `removals` (sync is on here), a removed account is remembered so the removal spreads.
+/// restored account both (past its removal, if one is remembered); group order or targets
+/// changed: a new `sync_groups_at`. With `removals` (sync is on here), a removed account is
+/// remembered so the removal spreads.
 /// Changes that came from a paired computer are saved by `merge_into` and never stamped here.
 pub fn stamp(before: &VaultPayload, after: &mut VaultPayload, now: i64, removals: bool) {
     let old: HashMap<&str, &Account> = before.accounts.iter().map(|a| (a.id.as_str(), a)).collect();
@@ -274,11 +275,13 @@ pub fn stamp(before: &VaultPayload, after: &mut VaultPayload, now: i64, removals
     }
     for (i, f, k) in marks {
         let a = &mut after.accounts[i];
+        // a removal from a computer whose clock is ahead would else undo the add
+        let gone = a.user_id.and_then(|u| before.sync_removed.get(&u)).copied();
         if f {
-            a.updated_at = later(a.updated_at, now);
+            a.updated_at = later(a.updated_at.max(gone), now);
         }
         if k {
-            a.cookie_at = later(a.cookie_at, now);
+            a.cookie_at = later(a.cookie_at.max(gone), now);
         }
     }
     if removals {
@@ -557,9 +560,13 @@ fn merge_at(p: &mut VaultPayload, w: &Wire, now: i64) -> Changes {
     }
     ch.removals = p.sync_removed != removals_before;
     if skipped > 0 {
-        log::warn!(
-            "account sync: {skipped} change(s) dated over 10 minutes ahead of this computer's \
-             clock were ignored; check the clock on both computers"
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        warn_once(
+            &WARNED,
+            &format!(
+                "{skipped} change(s) dated over 10 minutes ahead of this computer's clock were \
+                 ignored; check the clock on both computers"
+            ),
         );
     }
     ch
@@ -1072,6 +1079,21 @@ mod tests {
             "the restore spread instead of being undone"
         );
         assert_eq!(digest(&a), digest(&b));
+    }
+
+    #[test]
+    fn an_account_added_again_beats_a_removal_from_a_clock_ahead() {
+        let mut p = VaultPayload::default();
+        p.sync_removed.insert(1, 5_000);
+        let before = p.clone();
+        acct(&mut p, 1, "one", &ck("a1"));
+        stamp(&before, &mut p, 1_000, true);
+        assert_eq!(p.accounts[0].updated_at, Some(5_001));
+        assert_eq!(p.accounts[0].cookie_at, Some(5_001));
+        // the other computer still sends its removal: the account stays
+        p.sync_removed.insert(1, 5_000);
+        assert_eq!(settle(&mut p), 0);
+        assert_eq!(p.accounts.len(), 1);
     }
 
     #[test]

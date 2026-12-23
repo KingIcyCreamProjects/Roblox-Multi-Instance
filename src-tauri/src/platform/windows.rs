@@ -10,7 +10,7 @@ use std::{
     },
 };
 use windows_sys::Wdk::System::Threading::{
-    NtQueryInformationProcess, ProcessCommandLineInformation,
+    NtQueryInformationProcess, ProcessCommandLineInformation, ProcessVmCounters,
 };
 use windows_sys::Win32::{
     Foundation::{
@@ -303,18 +303,22 @@ mod nudge {
             && r.bottom >= mi.rcMonitor.bottom
     }
 
-    pub unsafe fn run(wins: &[HWND]) -> usize {
+    /// `wins`: `(pid, window)`. See `Platform::nudge`.
+    pub unsafe fn run(wins: &[(u32, HWND)]) -> (Vec<u32>, bool) {
         let prev = GetForegroundWindow();
         // `fullscreen` also rules out a maximized captioned window, which covers its monitor
         // when the taskbar auto-hides or sits on another screen.
-        if wins.is_empty() || (!wins.contains(&prev) && super::fullscreen(prev as isize)) {
-            return 0;
+        if wins.is_empty() {
+            return (vec![], false);
+        }
+        if !super::is_game_window(prev) && super::fullscreen(prev as isize) {
+            return (vec![], true);
         }
         let mut cur: POINT = std::mem::zeroed();
         let had_cur = GetCursorPos(&mut cur) != 0;
-        let mut n = 0;
+        let mut done = vec![];
         let t0 = GetTickCount64();
-        for &w in wins {
+        for &(pid, w) in wins {
             // The user is back (key, click): stop; cursor and focus still go back below.
             if PRESS.load(Relaxed) > t0 {
                 break;
@@ -324,7 +328,7 @@ mod nudge {
                 ShowWindow(w, SW_SHOWNOACTIVATE);
             }
             if focus(w) && click_chat(w, t0) {
-                n += 1;
+                done.push(pid);
             }
             if min {
                 let flag = if GetForegroundWindow() == w {
@@ -341,7 +345,8 @@ mod nudge {
         if IsWindow(prev) != 0 {
             focus(prev);
         }
-        n
+        let left = PRESS.load(Relaxed) > t0 && done.len() < wins.len();
+        (done, left)
     }
 }
 
@@ -848,14 +853,13 @@ impl Platform for Windows {
         nudge::idle_ms()
     }
 
-    fn nudge(&self) -> usize {
+    fn nudge(&self, skip: &[u32]) -> (Vec<u32>, bool) {
         // Hung windows skipped (as Grid Arrange does): a sync ShowWindow on one would block
         // the anti-AFK thread for every client.
-        let wins: Vec<HWND> = game_windows(&process_ids(PLAYER_EXE).unwrap_or_default())
+        let wins: Vec<(u32, HWND)> = game_windows(&process_ids(PLAYER_EXE).unwrap_or_default())
             .into_iter()
-            .map(|(_, w)| w)
             // SAFETY: plain query on a window handle from EnumWindows.
-            .filter(|&w| unsafe { IsHungAppWindow(w) } == 0)
+            .filter(|&(pid, w)| !skip.contains(&pid) && unsafe { IsHungAppWindow(w) } == 0)
             .collect();
         // SAFETY: handles from EnumWindows / GetForegroundWindow; every call tolerates a
         // window that closed meanwhile.
@@ -1169,6 +1173,16 @@ fn in_process_fallback(kind: io::ErrorKind) -> bool {
 /// still come up and take the mutex).
 const HOLDER_PENDING: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// `copy` already is `src`: same size and time (a Windows file copy keeps the time), so the
+/// 20 MB are not written, and scanned by the virus scanner, on every start.
+fn same_file(src: &Path, copy: &Path) -> bool {
+    let id = |p: &Path| {
+        let m = std::fs::metadata(p).ok()?;
+        Some((m.len(), m.modified().ok()?))
+    };
+    id(src).is_some_and(|s| id(copy) == Some(s))
+}
+
 /// Make sure a holder process owns the Roblox mutex, spawning one if none runs.
 /// `AlreadyExists` = someone else (a Roblox client) has it. `TimedOut` = a holder was
 /// started but has not answered yet.
@@ -1203,7 +1217,12 @@ fn ensure_holder() -> io::Result<()> {
     // Next to RMI, not in %TEMP%: an exe copied to TEMP and run hidden is what Defender's
     // heuristics flag, and the install folder is the one users exclude.
     let copy = cur.with_file_name("rmi-mutex-holder.exe");
-    let exe = match std::fs::copy(&cur, &copy) {
+    let made = if same_file(&cur, &copy) {
+        Ok(0)
+    } else {
+        std::fs::copy(&cur, &copy)
+    };
+    let exe = match made {
         Ok(_) => copy,
         Err(e) => {
             log::warn!("holder copy failed ({e}); running RMI's own exe as the holder");
@@ -1488,6 +1507,29 @@ pub(crate) fn process_ids(exe: &str) -> Option<Vec<u32>> {
         CloseHandle(snap);
     }
     seen_me.then_some(out)
+}
+
+/// A process's private bytes; 0 = unknown. sysinfo takes a snapshot of every process to
+/// read this for a few.
+pub(crate) fn private_bytes(pid: u32) -> u64 {
+    // VM_COUNTERS_EX: 12 pointer-sized fields, the last one is PrivateUsage.
+    let mut c = [0usize; 12];
+    // SAFETY: handle checked and closed once; the buffer is as long as the size given.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return 0;
+        }
+        NtQueryInformationProcess(
+            h,
+            ProcessVmCounters,
+            c.as_mut_ptr().cast(),
+            std::mem::size_of_val(&c) as u32,
+            std::ptr::null_mut(),
+        );
+        CloseHandle(h);
+    }
+    c[11] as u64
 }
 
 /// Another process's command line (`ProcessCommandLineInformation`, Win 8.1+).
@@ -1989,6 +2031,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn private_bytes_of_this_process_and_of_none() {
+        let kept = vec![1u8; 32 << 20];
+        assert!(private_bytes(std::process::id()) >= kept.len() as u64);
+        assert_eq!(private_bytes(0), 0, "unknown");
+    }
+
+    #[test]
     fn poll_interval_fast_then_slow() {
         use std::time::Duration as D;
         assert_eq!(poll_interval(D::from_secs(0)), D::from_millis(100));
@@ -2176,6 +2225,22 @@ mod tests {
     fn saved_rect_off_every_monitor_is_rejected() {
         assert!(!on_a_monitor((-1_000_000, -1_000_000, 800, 600)));
         assert!(!on_a_monitor((i32::MAX - 10, 0, 800, 600)));
+    }
+
+    #[test]
+    fn the_holder_copy_is_made_again_only_after_an_update() {
+        let d = tempfile::tempdir().unwrap();
+        let (exe, copy) = (d.path().join("rmi.exe"), d.path().join("holder.exe"));
+        std::fs::write(&exe, "v1").unwrap();
+        assert!(!same_file(&exe, &copy), "no copy yet");
+        std::fs::copy(&exe, &copy).unwrap();
+        assert!(same_file(&exe, &copy));
+        // an update of the same size
+        std::fs::write(&exe, "v2").unwrap();
+        let t = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        let f = std::fs::File::options().write(true).open(&exe).unwrap();
+        f.set_modified(t).unwrap();
+        assert!(!same_file(&exe, &copy));
     }
 
     #[test]

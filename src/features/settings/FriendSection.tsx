@@ -5,13 +5,14 @@ import { Copy, Eye, EyeOff } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useSetSettings, useSettings } from "@/app/useSettings";
 import { Button } from "@/components/ui/Button";
+import { Glider } from "@/components/ui/Glider";
 import { IconButton } from "@/components/ui/IconButton";
 import { useAccountActions, useAccounts } from "@/features/accounts/useAccounts";
 import { label } from "@/features/accounts/model";
 import { openExternal } from "@/lib/events";
 import { call, errMessage, hasCode } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
-import { listRowCls, SubHeading, Toggle } from "./controls";
+import { Confirm, listRowCls, SubHeading, Toggle } from "./controls";
 import { useDraft } from "./draft";
 import { FriendSetup } from "./FriendSetup";
 
@@ -39,7 +40,7 @@ export const ownerNameClash = (owner: unknown, friend: unknown) => {
 /** One "what to send" line: label, value, then its buttons. */
 function Row({ name, pii, children }: { name: string; pii?: boolean; children: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5">
       <span
         data-pii={pii || undefined}
         title={name}
@@ -80,7 +81,7 @@ function PwLine({
         );
   return (
     <>
-      <code data-pii className="min-w-[24ch] font-mono text-13 text-text-1 select-text">
+      <code data-pii className="min-w-0 flex-1 truncate font-mono text-13 text-text-1 select-text">
         {show && pw ? pw : DOTS}
       </code>
       {/* the vault password field's reveal pattern: the tooltip is its name */}
@@ -177,10 +178,7 @@ export function FriendExtras() {
 
   return (
     <div
-      className={clsx(
-        "border-b border-hairline py-3.5 transition-opacity duration-[var(--dur-base)]",
-        !on && "opacity-60",
-      )}
+      className={clsx("pt-3.5 transition-opacity duration-[var(--dur-base)]", !on && "opacity-70")}
     >
       <p role="status" className="text-13 text-text-2">
         {st?.running ? t("friend.running") : t("friend.off")}
@@ -188,7 +186,10 @@ export function FriendExtras() {
       <SubHeading>{t("friend.send")}</SubHeading>
       <p className="mb-1.5 text-13 text-text-2">{t("friend.send.d")}</p>
       <Row name={t("friend.link")}>
-        <code data-pii className="min-w-[30ch] font-mono text-13 break-all text-text-1 select-text">
+        <code
+          data-pii
+          className="min-w-0 flex-1 font-mono text-13 break-all text-text-1 select-text"
+        >
           {link ?? "…"}
         </code>
         <Button
@@ -212,7 +213,10 @@ export function FriendExtras() {
         )}
       </Row>
       <Row name={t("friend.user")}>
-        <code data-pii className="min-w-[30ch] font-mono text-13 text-text-1 select-text">
+        <code
+          data-pii
+          className="min-w-0 flex-1 truncate font-mono text-13 text-text-1 select-text"
+        >
           {user}
         </code>
         <Button
@@ -235,32 +239,26 @@ export function FriendExtras() {
       </Row>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {asking ? (
-          <>
-            <span role="status" className="text-13 text-text-2">
-              {t("friend.newPwAsk")}
-            </span>
-            <Button
-              sm
-              variant="danger"
-              disabled={pwBusy}
-              onClick={() => {
-                if (pwBusy) return;
-                setPwBusy(true);
-                setAsking(false);
-                void call("friend_new_password")
-                  .then(() => {
-                    setRev((r) => r + 1);
-                    setMsg({ text: t("friend.pwNew"), err: false });
-                  }, fail)
-                  .finally(() => setPwBusy(false));
-              }}
-            >
-              {t("friend.newPw")}
-            </Button>
-            <Button sm variant="ghost" disabled={pwBusy} onClick={() => setAsking(false)}>
-              {t("set.cancel")}
-            </Button>
-          </>
+          <Confirm
+            ask={t("friend.newPwAsk")}
+            yes={t("friend.newPw")}
+            busy={pwBusy}
+            back="friend-new-pw"
+            onYes={() => {
+              if (pwBusy) return;
+              setPwBusy(true);
+              void call("friend_new_password")
+                .then(() => {
+                  setRev((r) => r + 1);
+                  setMsg({ text: t("friend.pwNew"), err: false });
+                }, fail)
+                .finally(() => {
+                  setPwBusy(false);
+                  setAsking(false);
+                });
+            }}
+            onNo={() => setAsking(false)}
+          />
         ) : (
           <>
             <Button
@@ -281,7 +279,7 @@ export function FriendExtras() {
               {t("friend.open")}
             </Button>
             {/* signs the friend out: asks first, like Regenerate token */}
-            <Button sm disabled={pwBusy} onClick={() => setAsking(true)}>
+            <Button sm id="friend-new-pw" onClick={() => setAsking(true)}>
               {t("friend.newPw")}
             </Button>
             {tsMade && (
@@ -342,8 +340,13 @@ export function FriendExtras() {
       )}
       {/* the heading says what the switches do; no repeated line under every name */}
       <ul className="-mx-3">
+        <Glider hoverOnly />
         {list?.accounts.map((a) => (
-          <li key={a.id} className={clsx("flex items-center justify-between gap-6", listRowCls)}>
+          <li
+            key={a.id}
+            data-hov
+            className={clsx("flex items-center justify-between gap-6", listRowCls)}
+          >
             <div className="min-w-0">
               <p id={`fa-${a.id}-l`} data-pii className="truncate text-14 text-text-1">
                 {label(a)}
@@ -367,7 +370,9 @@ export function FriendExtras() {
 export function FriendGate({ children }: { children: ReactNode }) {
   const { data: s } = useSettings();
   const [manual, setManual] = useState(false);
-  if (s && !s.friend.publicUrl.trim() && !manual)
+  // an address typed but not saved yet: the fields stay, or it would hide behind the setup
+  const typed = useDraft((d) => "friend.publicUrl" in d.edits);
+  if (s && !s.friend.publicUrl.trim() && !manual && !typed)
     return <FriendSetup onManual={() => setManual(true)} />;
   return <>{children}</>;
 }

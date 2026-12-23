@@ -248,9 +248,17 @@ pub fn run() {
             tauri::WindowEvent::Destroyed => discover::cancel_streams(|l| l == w.label()),
             // Focusing any app window (sign-in and site windows too, which can't call
             // vault_touch) counts as activity for the idle auto-lock.
-            tauri::WindowEvent::Focused(true) => tauri::Manager::state::<AppState>(w)
-                .last_activity
-                .store(vault::mono_now(), std::sync::atomic::Ordering::Relaxed),
+            tauri::WindowEvent::Focused(on) => {
+                let st = tauri::Manager::state::<AppState>(w);
+                if *on {
+                    st.last_activity
+                        .store(vault::mono_now(), std::sync::atomic::Ordering::Relaxed);
+                }
+                // back after a while: the farm summary
+                if w.label() == "main" && st.watcher.focus(*on) && *on {
+                    commands::state_changed(tauri::Manager::app_handle(w), &["farm"]);
+                }
+            }
             tauri::WindowEvent::CloseRequested { api, .. } if w.label() == "main" => {
                 shell::on_close(w, api)
             }
@@ -352,6 +360,8 @@ pub fn run() {
             commands::vault_touch,
             commands::watcher_status,
             commands::watcher_kill,
+            commands::farm_summary,
+            commands::farm_clear,
             accounts::cmds::accounts_list,
             accounts::cmds::accounts_add_cookies,
             accounts::cmds::accounts_add_pending,

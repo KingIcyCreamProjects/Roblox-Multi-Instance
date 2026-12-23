@@ -482,6 +482,7 @@ impl<H: Host> Backend for AppBackend<H> {
             if guard(&st.vault).is_some() {
                 log::info!("friend: disconnect {username}");
             }
+            st.watcher.closing(&id_owned);
             Ok(st.platform.close_tracked(&tracker))
         })
         .await
@@ -498,6 +499,8 @@ impl<H: Host> Backend for AppBackend<H> {
                 Ok(())
             }
             Err(e) => {
+                // the pause is saved: the account list shows it
+                h.emit_json("state://changed", json!(["accounts"]));
                 if guard(&st.vault).is_some() {
                     log::warn!("friend: close failed for {id_log}: {e}");
                 }

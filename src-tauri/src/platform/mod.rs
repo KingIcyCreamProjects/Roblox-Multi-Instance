@@ -115,9 +115,11 @@ pub trait Platform: Send + Sync {
     /// Anti-AFK: input to every running Roblox player (Windows: chat button clicked twice;
     /// macOS: Space). Roblox only counts input sent to the focused window, so each is
     /// focused briefly and the user's window gets the focus back. No vault needed, so it
-    /// keeps going while the vault is locked. Returns windows nudged. Blocking.
-    fn nudge(&self) -> usize {
-        0
+    /// keeps going while the vault is locked. `skip`: pids that had theirs this round.
+    /// Returns the pids nudged, and whether some still wait for theirs (the user came back in
+    /// the middle, or a fullscreen game is in front). Blocking.
+    fn nudge(&self, _skip: &[u32]) -> (Vec<u32>, bool) {
+        (vec![], false)
     }
     /// Graphics cards to pick from (Windows only). Blocking.
     fn gpus(&self) -> Vec<Gpu> {

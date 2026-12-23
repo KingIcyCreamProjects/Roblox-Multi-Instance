@@ -1,6 +1,7 @@
 import "@/lib/i18n/accounts";
 import * as Toggle from "@radix-ui/react-toggle-group";
 import * as Tooltip from "@radix-ui/react-tooltip";
+import { Glider } from "@/components/ui/Glider";
 import type { LaunchMode } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
 
@@ -32,15 +33,17 @@ export function ServerPick({
         value={mode}
         onValueChange={(v) => v && onMode(v as LaunchMode)}
         aria-label={t("mode.label")}
-        className="flex h-8 items-center self-start rounded-control bg-surface-3 p-0.5"
+        className="relative flex h-8 items-center rounded-control bg-surface-3 p-0.5"
       >
+        <Glider />
         {SERVER_MODES.map((m) => (
-          // the app's styled tooltip (as IconButton), not a bare title
+          // the app's styled tooltip (as IconButton), not a bare title. It owns data-state on the
+          // shared button, so the picked look reads aria-checked
           <Tooltip.Root key={m.v}>
             <Tooltip.Trigger asChild>
               <Toggle.Item
                 value={m.v}
-                className="h-7 rounded-[calc(var(--radius-control)-2px)] px-2.5 text-12 font-medium text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 data-[state=on]:bg-surface-4 data-[state=on]:text-text-1"
+                className="relative h-7 min-w-0 flex-1 truncate rounded-[calc(var(--radius-control)-2px)] px-1.5 text-12 font-medium text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 aria-checked:text-text-1"
               >
                 {t(m.label)}
               </Toggle.Item>
@@ -63,7 +66,11 @@ export function ServerPick({
           value={job}
           spellCheck={false}
           onChange={(e) => onJob(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && onEnter()}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault(); // as in PlayOnce: focus may move to Cancel during this key press
+            onEnter();
+          }}
           className="h-8 rounded-control bg-field px-3 font-mono text-12 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] placeholder:font-sans placeholder:text-text-3 focus:shadow-[var(--focus-ring)] focus:outline-none"
         />
       )}

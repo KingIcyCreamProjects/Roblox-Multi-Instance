@@ -32,9 +32,7 @@ const stopStream = async (user: ReturnType<typeof userEvent.setup>) => {
 };
 
 const page = () =>
-  Number(
-    screen.queryByText(/servers, loading page \d+/)?.textContent?.match(/page (\d+)/)?.[1] ?? 0,
-  );
+  Number(screen.queryByText(/loading page \d+/)?.textContent?.match(/page (\d+)/)?.[1] ?? 0);
 const active = () => screen.getByRole("grid").getAttribute("aria-activedescendant");
 
 beforeEach(() => {
@@ -67,6 +65,51 @@ test("the active JobId survives new pages and a sort", async () => {
   expect(picked!.endsWith(server)).toBe(true);
   expect(usePlayBar.getState().mode).toBe("specific");
   await stopStream(user);
+});
+
+test("the public list, the picked row and the filters are still there after leaving the page", async () => {
+  const user = userEvent.setup();
+  const qc = new QueryClient();
+  const ui = (
+    <QueryClientProvider client={qc}>
+      <Tooltip.Provider>
+        <Servers />
+      </Tooltip.Provider>
+    </QueryClientProvider>
+  );
+  const first = render(ui);
+  await user.click(screen.getByRole("button", { name: t("servers.refresh") }));
+  await waitFor(() => expect(page()).toBeGreaterThan(1));
+  await stopStream(user);
+  await user.click(screen.getByLabelText(t("servers.hideFull")));
+  const grid = screen.getByRole("grid");
+  act(() => grid.focus());
+  fireEvent.keyDown(grid, { key: "ArrowDown" });
+  const picked = active()!.slice(-36); // the JobId; the rest is this mount's own id
+  const rows = grid.getAttribute("aria-rowcount");
+  first.unmount();
+  render(ui);
+  expect(active()!.slice(-36)).toBe(picked);
+  expect(screen.getByRole("grid")).toHaveAttribute("aria-rowcount", rows!);
+  expect(screen.getByLabelText(t("servers.hideFull"))).toBeChecked();
+});
+
+test("a place without servers says so instead of asking for the place again", async () => {
+  const orig = ipc.call;
+  const spy = vi
+    .spyOn(ipc, "call")
+    .mockImplementation(((cmd: string, args: never) =>
+      cmd === "servers_stream"
+        ? Promise.resolve({ streamId: "s1" })
+        : orig(cmd as never, args)) as typeof ipc.call);
+  const user = userEvent.setup();
+  wrap();
+  expect(screen.getByText(t("servers.empty"))).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: t("servers.refresh") }));
+  const detail = { streamId: "s1", rows: [], page: 1, done: true, error: null, stopped: false };
+  act(() => void ipc.mockBus.dispatchEvent(new CustomEvent("servers://page", { detail })));
+  expect(await screen.findByText(t("servers.none"))).toBeInTheDocument();
+  spy.mockRestore();
 });
 
 test("Use this server sends the place the search ran in", async () => {

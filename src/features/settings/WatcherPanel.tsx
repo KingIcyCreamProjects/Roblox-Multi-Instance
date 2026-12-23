@@ -22,13 +22,13 @@ export function WatcherPanel() {
     refetchInterval: en === "1" ? Math.max(2, scan) * 1000 : false,
   });
   return (
-    <div className="pb-3.5">
+    <div>
       <SubHeading>{t("watcher.panel")}</SubHeading>
       {data && !data.running && <p className="py-2 text-13 text-text-3">{t("watcher.off")}</p>}
       {data?.running && data.clients.length === 0 && (
         <p className="py-2 text-13 text-text-3">{t("watcher.noClients")}</p>
       )}
-      {data && data.clients.length > 0 && (
+      {data?.running && data.clients.length > 0 && (
         <table className="my-2 w-full text-left text-13 text-text-1">
           <thead className="text-text-3">
             <tr>

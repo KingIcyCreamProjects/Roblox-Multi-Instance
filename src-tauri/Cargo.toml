@@ -67,6 +67,13 @@ opt-level = 3
 panic = "abort"
 strip = true
 
+# Local builds only (`pnpm build:fast`): seconds instead of minutes. Releases never use it.
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 256
+incremental = true
+
 [target."cfg(not(windows))".dependencies]
 keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust"] }
 

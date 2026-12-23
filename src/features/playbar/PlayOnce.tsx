@@ -49,8 +49,13 @@ export function PlayOnce({
         spellCheck={false}
         placeholder={t("playbar.placeholder")}
         onChange={(e) => setBar({ ...bar, destination: e.target.value })}
-        onKeyDown={(e) => e.key === "Enter" && go()}
-        className="h-9 rounded-control bg-field px-3 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] placeholder:text-text-3 focus:shadow-[var(--focus-ring)] focus:outline-none"
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          // Play moves focus to Cancel: the rest of this key press must not click it
+          e.preventDefault();
+          go();
+        }}
+        className="h-9 rounded-control bg-field px-3 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] placeholder:text-text-3 focus:shadow-[var(--focus-ring)] focus:outline-none [&::-webkit-calendar-picker-indicator]:opacity-40"
       />
       <datalist id={`${id}-recents`}>
         {recents.map((r) => (

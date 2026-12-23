@@ -80,7 +80,8 @@ export function Controls({ account, controls }: { account: string; controls: Con
         const name = String(c.name ?? "");
         switch (c.kind) {
           case "break":
-            return <div key={i} className="h-0 basis-full" />;
+            // -mt: the empty flex row brings its own gap
+            return <div key={i} className="-mt-3 h-0 basis-full" />;
           case "button":
             return (
               <Button key={name} onClick={() => fire(name, true)}>

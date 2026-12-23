@@ -208,7 +208,10 @@ function Defender({ dir }: { dir: string }) {
                     setCopied(true);
                     setCopyFail(false);
                   },
-                  () => setCopyFail(true),
+                  () => {
+                    setCopied(false);
+                    setCopyFail(true);
+                  },
                 )
               }
             >
@@ -392,7 +395,7 @@ export function Tour({ caps }: { caps: Capabilities }) {
           onCloseAutoFocus={(e) => e.preventDefault()}
           // centred below the title bar, and one height for every step: Next, Back and the header
           // stay where they are from step to step
-          className="sheet-pop fixed top-[calc(50%+var(--titlebar-h)/2)] left-1/2 glass z-50 flex h-[min(38rem,calc(100vh-var(--titlebar-h)-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-panel"
+          className="sheet-pop fixed top-[calc(50%+var(--titlebar-h)/2)] left-1/2 glass z-50 flex h-[min(39rem,calc(100vh-var(--titlebar-h)-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-panel"
           style={{ width: "min(36.25rem, calc(100vw - 48px))" }}
         >
           {/* header and footer stay put; only the middle scrolls when the window is short */}
@@ -421,7 +424,10 @@ export function Tour({ caps }: { caps: Capabilities }) {
             </div>
           </div>
           {/* keyed: each step starts scrolled to its top */}
-          <div key={step} className="flex min-h-0 flex-1 flex-col gap-5 overflow-auto px-7 py-5">
+          <div
+            key={step}
+            className="flex min-h-0 flex-1 flex-col gap-5 overflow-auto fade-b px-7 pt-5 pb-6"
+          >
             <div>
               <Dialog.Title className="text-28 font-semibold tracking-[-0.02em] text-text-1">
                 {t(title)}
@@ -561,35 +567,35 @@ export function Tour({ caps }: { caps: Capabilities }) {
 
           {/* the same footer on every step (Back and Skip keep their place when hidden): a second
               click where Next was never lands on a button that just appeared */}
-          <div className="flex flex-col gap-2.5 px-7 pb-5">
-            <div className="flex gap-2.5">
-              <Button
-                className={clsx("h-10 flex-1", i === 0 && "invisible")}
-                disabled={i === 0}
-                onClick={() => setI(i - 1)}
-              >
-                {t("tour.back")}
-              </Button>
-              <Button
-                variant="primary"
-                autoFocus
-                className={clsx("h-10 flex-[2]", white)}
-                onClick={() => (last ? done() : setI(i + 1))}
-              >
-                {t(last ? "tour.start" : "tour.next")}
-              </Button>
-            </div>
-            <button
-              type="button"
+          <div className="flex items-center gap-2.5 px-7 pt-1 pb-6">
+            <Button
+              variant="ghost"
+              className={clsx("-ml-3.5 h-10", last && "invisible")}
               disabled={last}
-              className={clsx(
-                "self-center rounded-control px-2 py-1 text-13 text-text-2 underline-offset-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 hover:underline",
-                last && "invisible",
-              )}
               onClick={done}
             >
               {t("tour.skip")}
-            </button>
+            </Button>
+            <Button
+              className={clsx("ml-auto h-10 min-w-24", i === 0 && "invisible")}
+              disabled={i === 0}
+              onClick={() => {
+                // Back leaves on step 1: the focus goes to Next instead of nowhere
+                if (i === 1) document.getElementById("tour-next")?.focus();
+                setI(i - 1);
+              }}
+            >
+              {t("tour.back")}
+            </Button>
+            <Button
+              id="tour-next"
+              variant="primary"
+              autoFocus
+              className={clsx("h-10 min-w-40", white)}
+              onClick={() => (last ? done() : setI(i + 1))}
+            >
+              {t(last ? "tour.start" : "tour.next")}
+            </Button>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

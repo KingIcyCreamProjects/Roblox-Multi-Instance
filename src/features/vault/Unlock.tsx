@@ -1,15 +1,21 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { LockOpen } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { shareAccountsList } from "@/features/accounts/useAccounts";
 import { call, hasCode, type VaultStatus } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
+import { lazyReady } from "@/lib/lazyReady";
 import { GateHead } from "./GateHead";
 import { PasswordField } from "./PasswordField";
 import { vaultError } from "./useVault";
 
-const Recovery = lazy(() => import("./Recovery").then((m) => ({ default: m.Recovery })));
+// anchored from the top, not centred (like FirstRun): "Wrong password." or the backup list makes the
+// form taller, and a centred one would move the field and the button away from the pointer
+const mainCls =
+  "grid min-h-full content-start justify-items-center p-6 pt-[clamp(1.5rem,22vh,15rem)]";
+
+const Recovery = lazyReady(() => import("./Recovery").then((m) => m.Recovery));
 
 /**
  * `auto`: app-startup only. One passwordless attempt (OS-wrapped or remembered vault);
@@ -114,26 +120,24 @@ export function Unlock({
 
   if (status.damaged)
     return (
-      <main className="grid min-h-full place-items-center p-6">
+      <main className={mainCls}>
         <div className="flex w-full max-w-[20rem] flex-col gap-4">
           <GateHead title={t("vault.damaged.title")}>
             <p role="alert" className="-mt-1 text-13 text-text-2">
               {t("vault.damaged.body")}
             </p>
           </GateHead>
-          <Suspense fallback={null}>
-            <Recovery />
-          </Suspense>
+          <Recovery />
         </div>
       </main>
     );
 
   return (
-    <main className="grid min-h-full place-items-center p-6">
+    <main className={mainCls}>
       <div className="flex w-full max-w-[20rem] flex-col gap-4">
         <form onSubmit={submit} className="flex flex-col gap-3.5" noValidate>
           <GateHead title={os ? t("vault.unlock.osTitle") : t("vault.unlock.title")}>
-            <p className="-mt-1.5 mb-1.5 text-12 text-text-3">
+            <p className="-mt-1.5 mb-1.5 text-13 text-balance text-text-2">
               {os ? t("vault.unlock.osBody") : t("vault.unlock.body")}
             </p>
           </GateHead>
@@ -177,14 +181,12 @@ export function Unlock({
           </Button>
         </form>
         {damaged && (
-          <Suspense fallback={null}>
-            <Recovery
-              onRestored={() => {
-                setError(null);
-                setDamaged(false);
-              }}
-            />
-          </Suspense>
+          <Recovery
+            onRestored={() => {
+              setError(null);
+              setDamaged(false);
+            }}
+          />
         )}
       </div>
     </main>

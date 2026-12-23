@@ -25,14 +25,16 @@ import {
 } from "@dnd-kit/sortable";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { ArrowDownToLine, GripVertical, Link2, MapPin, Trash2 } from "lucide-react";
+import { GripVertical, Link2, MapPin, Trash2 } from "lucide-react";
 import { useReducedMotionConfig } from "motion/react";
 import { memo, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
+import { Glider } from "@/components/ui/Glider";
 import { IconButton } from "@/components/ui/IconButton";
 import { ago } from "@/features/accounts/model";
 import { call, type Favorite, type Recent } from "@/lib/ipc";
+import { flow } from "@/lib/flow";
 import { t } from "@/lib/i18n";
 import { reportError } from "@/lib/report";
 import { DROP, lockX, SORT } from "@/lib/sort";
@@ -43,12 +45,13 @@ import {
   inputCls,
   PanelEmpty,
   PanelTitle,
-  pickedCls,
+  pickRowCls,
   Quiet,
   RECENTS_KEY,
   sendToBar,
   Split,
   Thumb,
+  useKept,
 } from "./shared";
 
 const GRAB = { activationConstraint: { distance: 4 } };
@@ -90,7 +93,8 @@ const LOCK_X = [lockX];
 
 export function Favorites() {
   const qc = useQueryClient();
-  const [pick, setPick] = useState<string | null>(null);
+  const [pick, setPick] = useKept<string | null>("favs.pick", null);
+  const rows = useRef<HTMLUListElement>(null);
   /** favourite being dragged: the ghost in the overlay */
   const [dragId, setDragId] = useState<string | null>(null);
   const reduced = !!useReducedMotionConfig();
@@ -141,7 +145,14 @@ export function Favorites() {
     call("favorites_update", { id: f.id, patch }).catch(resync);
   };
   const remove = (f: Favorite) => {
-    const at = (q.data ?? []).findIndex((x) => x.id === f.id);
+    const all = q.data ?? [];
+    const at = all.findIndex((x) => x.id === f.id);
+    // on to its neighbour, not back to the top; Remove goes away with it, so focus moves there too
+    const next = all[at + 1] ?? all[at - 1];
+    if (next) {
+      setPick(next.id);
+      rows.current?.querySelector<HTMLElement>(`[data-fav="${CSS.escape(next.id)}"]`)?.focus();
+    }
     optimistic((l) => l?.filter((x) => x.id !== f.id));
     call("favorites_remove", { id: f.id }).then(() => removedToast(qc, f, at), resync);
   };
@@ -160,7 +171,9 @@ export function Favorites() {
       </div>
     );
   else if (q.isError)
-    body = <ErrorLine message={t("favs.loadErr")} retry={() => void q.refetch()} />;
+    body = (
+      <ErrorLine message={t("favs.loadErr")} busy={q.isFetching} retry={() => void q.refetch()} />
+    );
   else if (!q.data.length) body = <Quiet>{t("favs.empty")}</Quiet>;
   else
     body = (
@@ -175,7 +188,9 @@ export function Favorites() {
         accessibility={accessibility}
       >
         <SortableContext items={favIds} strategy={verticalListSortingStrategy}>
-          <ul className="flex flex-col gap-0.5" aria-label={t("favs.title")}>
+          <ul ref={rows} className="flex flex-col gap-0.5" aria-label={t("favs.title")}>
+            {/* not while dragging: the rows move out from under it */}
+            {!dragId && <Glider className="pill-soft" on="[data-picked]" />}
             {q.data.map((f) => (
               <FavRow key={f.id} f={f} on={cur?.id === f.id} onPick={setPick} />
             ))}
@@ -188,9 +203,9 @@ export function Favorites() {
     );
 
   const list = (
-    <div className="min-h-0 flex-1 overflow-auto pb-2">
+    <div className="fade-b min-h-0 flex-1 overflow-auto pb-6">
       <section aria-labelledby="favs-h">
-        <h2 id="favs-h" className="mb-2 px-1 text-12 font-medium text-text-3">
+        <h2 id="favs-h" className="mb-2 text-12 font-medium text-text-3">
           {t("favs.title")}
         </h2>
         {body}
@@ -205,7 +220,7 @@ export function Favorites() {
       panel={
         cur ? (
           <div key={cur.id} className="flex flex-1 flex-col gap-4">
-            <PanelTitle title={cur.name} sub={t("favs.title")} />
+            <PanelTitle title={cur.name} />
             <label className="flex flex-col gap-1.5">
               <FieldLabel>{t("favs.name")}</FieldLabel>
               <InlineText
@@ -220,6 +235,7 @@ export function Favorites() {
               <InlineText
                 label={t("favs.link")}
                 placeholder={t("favs.linkPlaceholder")}
+                pii={!!cur.privateLink}
                 value={cur.privateLink ?? ""}
                 onCommit={(v) => update(cur, { privateLink: v.trim() || null })}
               />
@@ -235,8 +251,9 @@ export function Favorites() {
             </div>
             <Button
               variant="ghost"
-              className="mt-auto self-start text-text-2 hover:text-error!"
-              onClick={() => remove(cur)}
+              className="mt-auto -ml-3.5 self-start text-text-2 hover:text-error!"
+              // the second click of a double-click lands on the next favourite's Remove
+              onClick={(e) => e.detail < 2 && remove(cur)}
             >
               <Trash2 size={14} strokeWidth={1.75} />
               {t("favs.remove")}
@@ -284,28 +301,34 @@ const FavRow = memo(function FavRow({
         transition: s.transition,
       }}
       className={clsx(
-        "relative flex h-14 items-center gap-1 pl-1 [--slot-inset:0]",
+        "relative h-14 [--slot-inset:0]",
         // dragged: the row is in the overlay, this node is the slot it lands in
-        s.isDragging ? "drag-slot" : pickedCls(on),
+        s.isDragging ? "drag-slot" : pickRowCls,
       )}
+      data-hov
+      data-picked={on || undefined}
     >
-      <button
-        type="button"
-        aria-label={t("favs.drag", { name: f.name })}
-        className="inline-grid size-7 shrink-0 cursor-grab touch-none place-items-center rounded-chip text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 hover:text-text-1"
-        {...s.attributes}
-        {...s.listeners}
-      >
-        <GripVertical size={14} strokeWidth={1.75} />
-      </button>
-      <button
-        type="button"
-        aria-pressed={on}
-        onClick={() => onPick(f.id)}
-        className="flex h-full min-w-0 flex-1 items-center gap-3 rounded-control pr-3 text-left focus-visible:shadow-[inset_0_0_0_2px_var(--accent-text)]"
-      >
-        <FavCells f={f} />
-      </button>
+      {/* its own box: dnd-kit measures the outer one */}
+      <div ref={flow} className="flex h-full items-center gap-1 pl-1">
+        <button
+          type="button"
+          aria-label={t("favs.drag", { name: f.name })}
+          className="inline-grid size-7 shrink-0 cursor-grab touch-none place-items-center rounded-chip text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 hover:text-text-1"
+          {...s.attributes}
+          {...s.listeners}
+        >
+          <GripVertical size={14} strokeWidth={1.75} />
+        </button>
+        <button
+          type="button"
+          data-fav={f.id}
+          aria-pressed={on}
+          onClick={() => onPick(f.id)}
+          className="flex h-full min-w-0 flex-1 items-center gap-3 rounded-control pr-3 text-left focus-visible:shadow-[inset_0_0_0_2px_var(--accent-text)]"
+        >
+          <FavCells f={f} />
+        </button>
+      </div>
     </li>
   );
 });
@@ -332,14 +355,14 @@ function InlineText({
   label,
   value,
   placeholder,
-  className,
+  pii,
   maxLength = 200,
   onCommit,
 }: {
   label: string;
   value: string;
   placeholder?: string;
-  className?: string;
+  pii?: boolean;
   maxLength?: number;
   onCommit: (v: string) => void;
 }) {
@@ -371,7 +394,8 @@ function InlineText({
       }}
       onBlur={commit}
       onKeyDown={onKey}
-      className={clsx(inputCls, "w-full", className)}
+      data-pii={pii || undefined}
+      className={clsx(inputCls, "w-full")}
     />
   );
 }
@@ -410,15 +434,24 @@ function Recents() {
       </div>
     );
   else if (q.isError)
-    body = <ErrorLine message={t("recents.loadErr")} retry={() => void q.refetch()} />;
+    body = (
+      <ErrorLine
+        message={t("recents.loadErr")}
+        busy={q.isFetching}
+        retry={() => void q.refetch()}
+      />
+    );
   else if (!q.data.length) body = <Quiet>{t("recents.empty")}</Quiet>;
   else
     body = (
       <ul className="flex flex-col gap-0.5" aria-label={t("recents.title")}>
+        <Glider hoverOnly />
         {q.data.map((r) => (
           <li
             key={`${r.placeId}-${r.lastPlayedAt}`}
-            className="flex h-14 items-center gap-3 rounded-control pr-2 pl-9 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3/60"
+            ref={flow}
+            className="flex h-14 items-center gap-3 rounded-control pr-2 pl-9"
+            data-hov
           >
             <Thumb src={r.thumbnail} className="size-9 shrink-0 rounded-chip" />
             <span className="min-w-0 flex-1 truncate text-14 text-text-1">{r.name}</span>
@@ -427,7 +460,7 @@ function Recents() {
               label={t("games.setDest")}
               onClick={() => sendToBar(String(r.placeId), r.name)}
             >
-              <ArrowDownToLine size={15} strokeWidth={1.75} />
+              <MapPin size={15} strokeWidth={1.75} />
             </IconButton>
           </li>
         ))}
@@ -436,7 +469,7 @@ function Recents() {
 
   return (
     <section aria-labelledby="recents-h" className="mt-6">
-      <div className="mb-2 flex items-center gap-3 px-1">
+      <div className="mb-2 flex items-center gap-3">
         <h2 id="recents-h" className="flex-1 text-12 font-medium text-text-3">
           {t("recents.title")}
         </h2>

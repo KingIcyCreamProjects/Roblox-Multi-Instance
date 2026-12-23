@@ -37,6 +37,8 @@ struct Dup {
     dup: IDXGIOutputDuplication,
     stage: Option<ID3D11Texture2D>,
     img: Option<Arc<RgbaImage>>,
+    /// The picture before `img`, written over once nobody holds it any more.
+    spare: Option<Arc<RgbaImage>>,
     /// True when `unchanged()` already acquired and swizzled a new frame so the immediate
     /// `grab()` can return `img` with zero second AcquireNextFrame / copy / compare.
     fresh: bool,
@@ -164,12 +166,32 @@ fn open(at: (i32, i32)) -> Result<Dup> {
                     dup,
                     stage: None,
                     img: None,
+                    spare: None,
                     fresh: false,
                 });
             }
         }
         Err(DXGI_ERROR_NOT_FOUND.into())
     }
+}
+
+/// The buffer for the next picture, left in `img`: `img`'s own if nobody else holds it, else
+/// the `spare` one (the capture loop keeps the newest picture to compare with, so two take
+/// turns), else a new one while the encoder still has both. Never a copy of the pixels.
+fn free_buf<'a>(
+    img: &'a mut Arc<RgbaImage>,
+    spare: &mut Option<Arc<RgbaImage>>,
+    w: u32,
+    h: u32,
+) -> &'a mut RgbaImage {
+    if Arc::get_mut(img).is_none() {
+        let next = spare
+            .take()
+            .filter(|s| Arc::strong_count(s) == 1 && s.dimensions() == (w, h))
+            .unwrap_or_else(|| Arc::new(RgbaImage::new(w, h)));
+        *spare = Some(std::mem::replace(img, next));
+    }
+    Arc::get_mut(img).expect("only holder")
 }
 
 impl Dup {
@@ -231,6 +253,7 @@ impl Dup {
             unsafe { self.dev.CreateTexture2D(&sd, None, Some(&mut t)) }?;
             self.stage = Some(t.ok_or(E_FAIL)?);
             self.img = Some(Arc::new(RgbaImage::new(w, h)));
+            self.spare = None;
         }
         let Some(stage) = &self.stage else {
             return Err(E_FAIL.into());
@@ -257,14 +280,7 @@ impl Dup {
             unsafe { self.ctx.Unmap(stage, 0) };
             return Err(E_FAIL.into());
         }
-        // Reuse the existing pixel buffer in place when the encoder is done with it; allocate
-        // a fresh buffer only if the encoder still holds a reference (no full-frame clone).
-        let img = if Arc::strong_count(img_arc) == 1 {
-            Arc::make_mut(img_arc)
-        } else {
-            *img_arc = Arc::new(RgbaImage::new(w, h));
-            Arc::get_mut(img_arc).expect("fresh Arc is unique")
-        };
+        let img = free_buf(img_arc, &mut self.spare, w, h);
         // SAFETY: a mapped BGRA texture: `h` rows `pitch` bytes apart, `row` bytes each.
         let src = unsafe {
             std::slice::from_raw_parts(m.pData as *const u8, pitch * (h as usize - 1) + row)
@@ -282,5 +298,38 @@ impl Dup {
         // SAFETY: mapped above.
         unsafe { self.ctx.Unmap(stage, 0) };
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_buffers_take_turns_and_a_held_one_is_never_written() {
+        let mut img = Arc::new(RgbaImage::new(2, 2));
+        let mut spare = None;
+        let first = Arc::as_ptr(&img);
+        // the capture loop holds the newest picture: a second buffer
+        let held = img.clone();
+        free_buf(&mut img, &mut spare, 2, 2).fill(7);
+        assert!(held.iter().all(|&b| b == 0));
+        let second = Arc::as_ptr(&img);
+        assert_ne!(first, second);
+        // it moved on to the second: the first is free again
+        drop(held);
+        let newest = img.clone();
+        free_buf(&mut img, &mut spare, 2, 2).fill(8);
+        assert_eq!(Arc::as_ptr(&img), first);
+        assert!(newest.iter().all(|&b| b == 7));
+        // the encoder still has the older one: a third, neither is touched
+        let encoding = img.clone();
+        free_buf(&mut img, &mut spare, 2, 2).fill(9);
+        assert!(newest.iter().all(|&b| b == 7) && encoding.iter().all(|&b| b == 8));
+        // nobody holds it: written in place
+        drop((newest, encoding));
+        let same = Arc::as_ptr(&img);
+        free_buf(&mut img, &mut spare, 2, 2);
+        assert_eq!(Arc::as_ptr(&img), same);
     }
 }

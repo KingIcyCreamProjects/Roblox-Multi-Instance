@@ -5,6 +5,7 @@ import {
   type AccountView,
   type AddResult,
   type Elsewhere,
+  type FarmRow,
   type GameTile,
   type LaunchTarget,
   type PresenceState,
@@ -42,6 +43,8 @@ const DEFAULTS: Record<string, unknown> = {
     density: "comfortable",
     scale: 100,
     reducedMotion: "system",
+    christmas: "auto",
+    snow: true,
     tabOrder: ["home", "accounts", "discover", "automation", "devices", "settings"],
   },
   vault: { autoLockMin: 15, lockOnSleep: true },
@@ -169,6 +172,8 @@ export const mockImport = {
   /** commit reports a settings/games failure (Rust keeps the preview) */
   retry: false,
 };
+/** Farm summary (or `?farm=<accounts>` in the dev browser). */
+export const mockFarm = { rows: [] as FarmRow[] };
 export const mockRoblox = { bootstrapper: null as string | null };
 /** Test knobs (or `?ts=` / `?hl=` in the dev browser): Tailscale state and what Funnel does. */
 const TS = { installed: false, running: false, dnsName: null, funnelPort: null };
@@ -454,6 +459,13 @@ if (import.meta.env.MODE !== "test") {
     vault = { ...FRESH, mode: "password", password: "password", damaged: true };
   const q = Number(params.get("accounts"));
   resetAccountsMock(params.has("accounts") && Number.isFinite(q) && q >= 0 ? q : 14);
+  mockFarm.rows = accounts.slice(0, Number(params.get("farm"))).map((a, i) => ({
+    accountId: a.id,
+    ranSec: 28_740 - 1_900 * i,
+    drops: Math.max(0, 3 - i),
+    rejoins: Math.max(0, 2 - i),
+    down: i === 0,
+  }));
   // a last-used set (Orbit, Kestrel) so Home's Play is live in browser dev
   if (!lastLaunchSet().length) saveLaunchSet(["acc-0", "acc-1"]);
   // ?route=discover&tab=servers&place=123 opens a screen directly in browser dev
@@ -912,6 +924,11 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
       return { running: false, clients: [], rules: [] };
     case "watcher_kill":
       return;
+    case "farm_summary":
+      return mockFarm.rows;
+    case "farm_clear":
+      mockFarm.rows = [];
+      return;
     case "update_check":
       return mockUpdate.version;
     case "update_install":
@@ -1016,7 +1033,11 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
       const ts = q === "missing" || q === "signedout" ? q : mockRemote.ts;
       if (ts === "missing") return { installed: false, running: false, peers: [] };
       if (ts === "signedout") return { installed: true, running: false, peers: [] };
-      return { installed: true, running: true, peers: q === "empty" ? [] : mockRemote.peers };
+      const peers = q === "empty" ? [] : mockRemote.peers;
+      if (!(args as { quick?: boolean } | undefined)?.quick)
+        return { installed: true, running: true, checking: false, peers };
+      const unasked = peers.map((p) => ({ ...p, rmi: null, busy: false, screen: false }));
+      return { installed: true, running: true, checking: true, peers: unasked };
     }
     case "remote_pair": {
       const a = args as { ip: string; code: string };

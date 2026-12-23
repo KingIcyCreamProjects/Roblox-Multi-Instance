@@ -249,7 +249,7 @@ test("relaunch toggle and delay call automation_relaunch_set", async () => {
     placeId: 5,
     jobId: null,
   });
-  const d = screen.getByLabelText("Delay (s)");
+  const d = screen.getByLabelText("Relaunch delay (s)");
   await u.clear(d);
   await u.type(d, "90{Enter}");
   expect(spy).toHaveBeenCalledWith(
@@ -317,7 +317,7 @@ test("relaunch delay clamps to 0..86400 before it is sent", async () => {
   const spy = vi.spyOn(ipc, "call").mockResolvedValue(null);
   const u = userEvent.setup();
   wrap(<RelaunchDelay a={acct({ relaunch: { enabled: false, seconds: 30 } })} />);
-  const d = screen.getByLabelText("Delay (s)");
+  const d = screen.getByLabelText("Relaunch delay (s)");
   await u.clear(d);
   await u.type(d, "99999{Enter}");
   expect(spy).toHaveBeenLastCalledWith(
@@ -337,7 +337,7 @@ test("relaunch delay sends nothing for a blank or unchanged value", async () => 
   const spy = vi.spyOn(ipc, "call").mockResolvedValue(null);
   const u = userEvent.setup();
   wrap(<RelaunchDelay a={acct({ relaunch: { enabled: false, seconds: 30 } })} />);
-  const d = screen.getByLabelText("Delay (s)");
+  const d = screen.getByLabelText("Relaunch delay (s)");
   await u.clear(d);
   await u.tab(); // blur on blank
   await u.click(d);
@@ -595,4 +595,29 @@ test("the control-server example copies the real token too", async () => {
   expect(await navigator.clipboard.readText()).toBe(
     `ws://127.0.0.1:7810/control?token=${TOKEN}&account=<name>`,
   );
+});
+
+test("text typed while a message is on its way stays in the box", async () => {
+  const u = userEvent.setup();
+  const orig = ipc.call;
+  let answer = () => {};
+  const spy = vi.spyOn(ipc, "call").mockImplementation((cmd, args) => {
+    if (cmd === "automation_send")
+      return new Promise((ok) => (answer = () => ok(null as never))) as never;
+    return orig(cmd, args as never);
+  });
+  wrap(
+    <Tooltip.Provider>
+      <AutomationPage />
+    </Tooltip.Provider>,
+  );
+  const box = await screen.findByRole("textbox", { name: "Message to the script" });
+  await u.type(box, "one");
+  await u.click(screen.getByRole("button", { name: "Send message" }));
+  await u.clear(box);
+  await u.type(box, "two");
+  answer();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
+  expect(box).toHaveValue("two");
+  spy.mockRestore();
 });

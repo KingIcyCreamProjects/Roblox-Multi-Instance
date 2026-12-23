@@ -46,7 +46,10 @@ pub(crate) fn mutate<T>(
             return Ok(t);
         }
         super::mirror::stamp(&before, v.payload_mut(), super::mirror::now_ms(), removals);
-        v.save().map(|_| t).map_err(verr)
+        // Undo only lasts `UNDO_SECS`: the newest backup must still hold a removed account
+        let lost = v.payload().accounts.len() < before.accounts.len();
+        let saved = if lost { v.save_backed() } else { v.save() };
+        saved.map(|_| t).map_err(verr)
     });
     if r.is_err() {
         *v.payload_mut() = before;
@@ -1094,6 +1097,40 @@ mod tests {
             .payload()
             .accounts
             .is_empty());
+    }
+
+    #[test]
+    fn removing_an_account_leaves_a_backup_that_has_it() {
+        use crate::vault::store::{backup_dir, parse_backup_name};
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::test_state(
+            d.path(),
+            crate::roblox::RobloxClient::new(crate::roblox::BaseUrls::all("http://127.0.0.1:9")),
+        );
+        let who = Identity {
+            user_id: 3,
+            username: "u".into(),
+            display_name: "U".into(),
+        };
+        // both within the 5 minutes in which a routine save makes no second backup
+        let id = mutate(&st, gen(&st), |p| Ok(upsert(p, &who, None, None).1)).unwrap();
+        mutate(&st, gen(&st), |p| Ok(remove(p, &[id]))).unwrap();
+        let dir = backup_dir(&st.paths.vault());
+        let (_, newest) = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                Some((
+                    parse_backup_name(&e.file_name().to_string_lossy())?,
+                    e.path(),
+                ))
+            })
+            .max()
+            .unwrap();
+        let g = guard(&st.vault);
+        let v = g.as_ref().unwrap();
+        assert!(v.payload().accounts.is_empty());
+        assert_eq!(v.backup_payload(&newest).unwrap().accounts.len(), 1);
     }
 
     #[test]

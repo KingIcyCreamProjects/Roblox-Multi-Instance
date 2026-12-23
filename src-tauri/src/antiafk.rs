@@ -88,6 +88,9 @@ pub fn spawn(app: tauri::AppHandle) {
 async fn run<H: Host>(h: H, wake: &Notify) {
     let mut last = None;
     let mut retry_at = None;
+    // A round the user cut short: the clients that had their input, and when the first got it.
+    let mut had: Vec<u32> = vec![];
+    let mut began = None;
     loop {
         let notified = wake.notified();
         tokio::pin!(notified);
@@ -132,18 +135,25 @@ async fn run<H: Host>(h: H, wake: &Notify) {
                         .ok()
                         .flatten();
                     if due_cfg(cfg, last, retry_at, idle, Instant::now()) {
-                        let h2 = h.clone();
-                        let n = tokio::task::spawn_blocking(move || h2.st().platform.nudge())
-                            .await
-                            .unwrap_or(0);
-                        log::info!("anti-AFK: nudged {n} client(s)");
-                        if n > 0 {
-                            last = Some(Instant::now());
-                            retry_at = None;
-                        } else {
-                            // Deferred (e.g. fullscreen game in front): retry in 60 s instead
-                            // of burning a full everyMin cycle and risking Roblox's 20-min kick.
+                        let (h2, skip) = (h.clone(), had.clone());
+                        let (done, left) =
+                            tokio::task::spawn_blocking(move || h2.st().platform.nudge(&skip))
+                                .await
+                                .unwrap_or_default();
+                        log::info!("anti-AFK: nudged {} client(s)", done.len());
+                        if !done.is_empty() {
+                            began.get_or_insert_with(Instant::now);
+                            had.extend(done);
+                        }
+                        if left || had.is_empty() {
+                            // Deferred (a fullscreen game in front), or the user came back
+                            // halfway: the ones left get theirs in 60 s, not a full everyMin
+                            // later, which would be past Roblox's 20-min kick.
                             retry_at = Some(Instant::now() + RETRY_BACKOFF);
+                        } else {
+                            had.clear();
+                            last = began.take();
+                            retry_at = None;
                         }
                         continue;
                     }
@@ -242,6 +252,10 @@ mod tests {
         busy_until: Option<Instant>,
         /// `nudge` is refused (a fullscreen game in front).
         refuse: bool,
+        /// Clients running (0 = one), and how many a round reaches before the user is back.
+        clients: u32,
+        reach: Option<usize>,
+        got: Vec<(u32, Instant)>,
         /// Input is only seen since the hooks went in; they go once nobody asks for 30 s.
         hooked: Option<Instant>,
         asked: Vec<Instant>,
@@ -285,7 +299,7 @@ mod tests {
             let since = input.max(s.hooked)?;
             Some((now - since).as_millis() as u64)
         }
-        fn nudge(&self) -> usize {
+        fn nudge(&self, skip: &[u32]) -> (Vec<u32>, bool) {
             let mut s = self.sim();
             let now = Instant::now();
             s.tries.push(now);
@@ -293,10 +307,17 @@ mod tests {
                 f();
             }
             if s.refuse {
-                return 0;
+                return (vec![], true);
             }
             s.nudged.push(now);
-            1
+            let mut pids: Vec<u32> = (0..s.clients.max(1))
+                .filter(|p| !skip.contains(p))
+                .collect();
+            let all = pids.len();
+            pids.truncate(s.reach.unwrap_or(all));
+            s.got.extend(pids.iter().map(|p| (*p, now)));
+            let left = pids.len() < all;
+            (pids, left)
         }
     }
 
@@ -390,6 +411,29 @@ mod tests {
         assert!(gaps(&p)[0] < 17 * MIN, "{:?}", gaps(&p));
         secs(11 * MIN).await;
         assert!((600..=604).contains(&gaps(&p)[1]), "{:?}", gaps(&p));
+    }
+
+    /// The user comes back halfway through every round: the clients not reached yet get theirs a
+    /// minute later, not a whole interval later (20 idle minutes is Roblox's kick).
+    #[tokio::test(start_paused = true)]
+    async fn a_round_cut_short_goes_on_with_the_clients_left() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, p, _w) = start(d.path(), true);
+        {
+            let mut s = p.sim();
+            s.clients = 5;
+            s.reach = Some(2);
+        }
+        secs(3 * 60 * MIN).await;
+        let s = p.sim();
+        for c in 0..5 {
+            let at: Vec<Instant> = s.got.iter().filter(|g| g.0 == c).map(|g| g.1).collect();
+            assert!(at.len() >= 17, "client {c}: {} nudges", at.len());
+            for w in at.windows(2) {
+                let gap = (w[1] - w[0]).as_secs();
+                assert!((600..=604).contains(&gap), "client {c}: {gap} s");
+            }
+        }
     }
 
     /// Off: parked, nothing is even looked at. On again: back at once, however long it was.

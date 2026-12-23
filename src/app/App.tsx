@@ -1,7 +1,7 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
-import { Suspense, lazy, useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/Button";
 import { emptySel } from "@/features/accounts/model";
 import { useAccountEvents } from "@/features/accounts/useAccounts";
@@ -10,15 +10,19 @@ import { useDraft } from "@/features/settings/draft";
 import { useUpdateLog } from "@/features/updates/store";
 import { useUpdatePhase } from "@/features/updates/UpdateBanner";
 import { useLaunchEvents } from "@/features/playbar/usePlay";
+import { GateHead } from "@/features/vault/GateHead";
 import { Unlock } from "@/features/vault/Unlock";
 import { useLock, useVaultStatus } from "@/features/vault/useVault";
+import { lazyReady } from "@/lib/lazyReady";
 import { MotionFeatures } from "@/lib/motion";
 
-const FirstRun = lazy(() =>
-  import("@/features/vault/FirstRun").then((m) => ({ default: m.FirstRun })),
+const FirstRun = lazyReady(
+  () => import("@/features/vault/FirstRun").then((m) => m.FirstRun),
+  false,
 );
-const UpdateGate = lazy(() =>
-  import("@/features/updates/UpdateGate").then((m) => ({ default: m.UpdateGate })),
+const UpdateGate = lazyReady(
+  () => import("@/features/updates/UpdateGate").then((m) => m.UpdateGate),
+  false,
 );
 import { heldToast, useToasts } from "@/components/Toasts";
 import {
@@ -32,6 +36,7 @@ import {
 } from "@/lib/ipc";
 import { logError } from "@/lib/report";
 import { t } from "@/lib/i18n";
+import { Festive } from "./Festive";
 import { Shell, useApplyAppearance } from "./Shell";
 import { keyLetter, useUi } from "./store";
 import { TitleBar } from "./TitleBar";
@@ -51,7 +56,7 @@ function GateFrame({ children }: { children: ReactNode }) {
   });
   return (
     <div className="app-win flex flex-col">
-      <div className="grain" aria-hidden />
+      <Festive />
       <TitleBar os={caps?.os} minimal />
       <div className="min-h-0 flex-1 overflow-auto">{children}</div>
     </div>
@@ -124,11 +129,13 @@ export function App() {
           "tool",
           "pin",
           "outfits",
+          "kept",
           "elsewhere",
           "targets",
           "autoToken",
           "snap",
           "watcherStatus",
+          "farm",
           "friendLink",
           "remoteStatus",
           "remotePeers",
@@ -189,9 +196,7 @@ export function App() {
     // Update installing (or checking): full-window progress screen until RMI restarts or finishes.
     body = (
       <GateFrame>
-        <Suspense fallback={<div className="app-win" />}>
-          <UpdateGate phase={phase} />
-        </Suspense>
+        <UpdateGate phase={phase} />
       </GateFrame>
     );
   } else if (!v) {
@@ -199,8 +204,8 @@ export function App() {
     body = isError ? (
       <GateFrame>
         <main className="grid min-h-full place-items-center p-6">
-          <div role="alert" className="flex flex-col items-start gap-4">
-            <p className="text-14 text-text-1">{t("vault.status.err")}</p>
+          <div role="alert" className="flex flex-col items-center gap-6">
+            <GateHead title={t("vault.status.err")} />
             <Button variant="primary" onClick={() => void refetch()}>
               {t("vault.retry")}
             </Button>
@@ -213,9 +218,7 @@ export function App() {
   } else if (!v.exists) {
     body = (
       <GateFrame>
-        <Suspense fallback={<div className="app-win" />}>
-          <FirstRun />
-        </Suspense>
+        <FirstRun />
       </GateFrame>
     );
   } else if (!v.unlocked) {

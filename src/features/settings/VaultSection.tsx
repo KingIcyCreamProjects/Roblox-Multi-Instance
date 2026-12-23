@@ -1,37 +1,68 @@
 import "@/lib/i18n/settings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
+import { ChevronDown, TriangleAlert } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
+import { Glider } from "@/components/ui/Glider";
 import { call, pickOpenPath, pickSavePath } from "@/lib/ipc";
 import { reportError } from "@/lib/report";
 import { LOCALE, t, type MsgKey } from "@/lib/i18n";
 import { PasswordField } from "@/features/vault/PasswordField";
-import { listRowCls, SubHeading } from "./controls";
+import { Confirm, lineCls, listRowCls, Row } from "./controls";
 import { useVaultStatus, vaultError } from "@/features/vault/useVault";
 
 const PHRASE = "export plaintext";
 
-function Block({
+/** One vault job, folded to a row until it is needed. Closing it forgets what was typed (the key
+ *  remounts it), so no password waits in a hidden field; it stays open while its job runs. */
+function Fold({
+  name,
   title,
   desc,
-  wide,
   children,
 }: {
+  /** for a search hit: SettingsPage opens `#vault/<name>` */
+  name: string;
   title: string;
   desc: string;
-  wide?: boolean;
   children: ReactNode;
 }) {
+  const [round, setRound] = useState(0);
   return (
-    <section className="border-b border-hairline pb-3.5">
-      <SubHeading>{title}</SubHeading>
-      <p className="mb-3 text-13 text-text-2">{desc}</p>
-      <div className={clsx("flex flex-col gap-3", !wide && "max-w-sm")}>{children}</div>
-    </section>
+    <details
+      data-path={`#vault/${name}`}
+      className={clsx(lineCls, "group")}
+      onToggle={(e) => {
+        if (e.target === e.currentTarget && !e.currentTarget.open) setRound((n) => n + 1);
+      }}
+    >
+      <summary
+        onClick={(e) => {
+          if (e.currentTarget.parentElement?.querySelector("[aria-busy=true]")) e.preventDefault();
+        }}
+        className="-mx-3 flex cursor-pointer list-none items-center justify-between gap-6 rounded-control px-3 py-3.5 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3/60 [&::-webkit-details-marker]:hidden"
+      >
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="text-14 font-medium text-text-1">{title}</span>
+          <span className="text-13 text-pretty text-text-2">{desc}</span>
+        </span>
+        <ChevronDown
+          size={16}
+          strokeWidth={1.75}
+          aria-hidden
+          className="mr-2.5 shrink-0 text-text-2 transition-transform duration-[var(--dur-quick)] group-open:rotate-180"
+        />
+      </summary>
+      <div key={round} className="pt-1 pb-5">
+        {children}
+      </div>
+    </details>
   );
 }
+
+const formCls = "flex max-w-sm flex-col gap-3";
 
 /** Result line: errors announce as alerts, success as status. */
 function Msg({ err, ok }: { err: string | null; ok: string | null }) {
@@ -70,15 +101,11 @@ function useAction() {
 
 /** current and/or new password form; `fields` picks which inputs show. */
 function PasswordForm({
-  title,
-  desc,
   current,
   next,
   submit,
   done,
 }: {
-  title: string;
-  desc: string;
   current: boolean;
   next: boolean;
   submit: string;
@@ -116,43 +143,41 @@ function PasswordForm({
   };
 
   return (
-    <form onSubmit={onSubmit} noValidate>
-      <Block title={title} desc={desc}>
-        {current && (
+    <form onSubmit={onSubmit} noValidate aria-busy={a.pending} className={formCls}>
+      {current && (
+        <PasswordField
+          showLabel
+          label={t("vs.current")}
+          autoComplete="current-password"
+          value={cur}
+          error={touched && !cur ? t("vault.err.empty") : null}
+          onChange={(e) => setCur(e.target.value)}
+        />
+      )}
+      {next && (
+        <>
           <PasswordField
             showLabel
-            label={t("vs.current")}
-            autoComplete="current-password"
-            value={cur}
-            error={touched && !cur ? t("vault.err.empty") : null}
-            onChange={(e) => setCur(e.target.value)}
+            label={t("vs.new")}
+            autoComplete="new-password"
+            value={pw}
+            error={shortErr}
+            onChange={(e) => setPw(e.target.value)}
           />
-        )}
-        {next && (
-          <>
-            <PasswordField
-              showLabel
-              label={t("vs.new")}
-              autoComplete="new-password"
-              value={pw}
-              error={shortErr}
-              onChange={(e) => setPw(e.target.value)}
-            />
-            <PasswordField
-              showLabel
-              label={t("vs.confirmNew")}
-              autoComplete="new-password"
-              value={cf}
-              error={matchErr}
-              onChange={(e) => setCf(e.target.value)}
-            />
-          </>
-        )}
-        <Msg err={a.err} ok={a.ok} />
-        <Button type="submit" variant="primary" disabled={a.pending} className="self-start">
-          {a.pending ? t("vs.working") : submit}
-        </Button>
-      </Block>
+          <PasswordField
+            showLabel
+            label={t("vs.confirmNew")}
+            autoComplete="new-password"
+            value={cf}
+            error={matchErr}
+            onChange={(e) => setCf(e.target.value)}
+          />
+        </>
+      )}
+      <Msg err={a.err} ok={a.ok} />
+      <Button type="submit" variant="primary" disabled={a.pending} className="self-start">
+        {a.pending ? t("vs.working") : submit}
+      </Button>
     </form>
   );
 }
@@ -202,7 +227,7 @@ function Backups({ pw }: { pw: boolean }) {
   };
 
   return (
-    <Block title={t("vs.backups")} desc={t("vs.backups.d")} wide>
+    <div aria-busy={pending} className="flex flex-col gap-3">
       {isPending && <p className="text-13 text-text-3">{t("vs.backups.loading")}</p>}
       {isError && (
         <p role="alert" className="text-13 text-error">
@@ -211,25 +236,28 @@ function Backups({ pw }: { pw: boolean }) {
       )}
       {data?.length === 0 && <p className="text-13 text-text-3">{t("vs.backups.none")}</p>}
       <ul className="-mx-3 flex flex-col">
+        <Glider hoverOnly />
         {data?.map((b) => (
-          <li key={b.name} className={clsx("flex flex-wrap items-center gap-3", listRowCls)}>
+          <li
+            key={b.name}
+            data-hov
+            className={clsx("flex flex-wrap items-center gap-3", listRowCls)}
+          >
             <span className="text-14 text-text-1">{ago(b.createdAt)}</span>
             <span className="text-13 text-text-2 tabular-nums">{size(b.size)}</span>
             {asking === b.name ? (
-              <div className="flex w-full flex-wrap items-center gap-2 pt-1">
-                <p className="text-13 text-text-2">
-                  {t(pw ? "vs.restore.ask" : "vs.restore.askOs")}
-                </p>
-                <Button sm variant="danger" disabled={pending} onClick={() => void restore(b.name)}>
-                  {pending ? t("vs.working") : t("vs.restore.yes")}
-                </Button>
-                <Button sm variant="ghost" disabled={pending} onClick={() => setAsking(null)}>
-                  {t("vs.restore.no")}
-                </Button>
-              </div>
+              <Confirm
+                ask={t(pw ? "vs.restore.ask" : "vs.restore.askOs")}
+                yes={pending ? t("vs.working") : t("vs.restore.yes")}
+                busy={pending}
+                back={`restore-${b.name}`}
+                onYes={() => void restore(b.name)}
+                onNo={() => setAsking(null)}
+              />
             ) : (
               <Button
                 sm
+                id={`restore-${b.name}`}
                 variant="ghost"
                 className="ml-auto"
                 aria-label={`${t("vs.restore")} ${ago(b.createdAt)}`}
@@ -245,7 +273,7 @@ function Backups({ pw }: { pw: boolean }) {
         ))}
       </ul>
       <Msg err={null} ok={ok ? t("vs.restored") : null} />
-    </Block>
+    </div>
   );
 }
 
@@ -276,39 +304,37 @@ function ExportEncrypted({ needPassword }: { needPassword: boolean }) {
     }, "vs.exported");
   };
   return (
-    <form onSubmit={onSubmit} noValidate>
-      <Block title={t("vs.exportEnc")} desc={t("vs.exportEnc.d")}>
-        {needPassword && (
-          <PasswordField
-            showLabel
-            label={t("vs.current")}
-            autoComplete="current-password"
-            value={cur}
-            error={touched && !cur ? t("vault.err.empty") : null}
-            onChange={(e) => setCur(e.target.value)}
-          />
-        )}
+    <form onSubmit={onSubmit} noValidate aria-busy={a.pending} className={formCls}>
+      {needPassword && (
         <PasswordField
           showLabel
-          label={t("vs.exportPassword")}
-          autoComplete="new-password"
-          value={pw}
-          error={shortErr}
-          onChange={(e) => setPw(e.target.value)}
+          label={t("vs.current")}
+          autoComplete="current-password"
+          value={cur}
+          error={touched && !cur ? t("vault.err.empty") : null}
+          onChange={(e) => setCur(e.target.value)}
         />
-        <PasswordField
-          showLabel
-          label={t("vault.confirm")}
-          autoComplete="new-password"
-          value={cf}
-          error={matchErr}
-          onChange={(e) => setCf(e.target.value)}
-        />
-        <Msg err={a.err} ok={a.ok} />
-        <Button type="submit" disabled={a.pending} className="self-start">
-          {a.pending ? t("vs.working") : t("vs.exportEncBtn")}
-        </Button>
-      </Block>
+      )}
+      <PasswordField
+        showLabel
+        label={t("vs.exportPassword")}
+        autoComplete="new-password"
+        value={pw}
+        error={shortErr}
+        onChange={(e) => setPw(e.target.value)}
+      />
+      <PasswordField
+        showLabel
+        label={t("vault.confirm")}
+        autoComplete="new-password"
+        value={cf}
+        error={matchErr}
+        onChange={(e) => setCf(e.target.value)}
+      />
+      <Msg err={a.err} ok={a.ok} />
+      <Button type="submit" disabled={a.pending} className="self-start">
+        {a.pending ? t("vs.working") : t("vs.exportEncBtn")}
+      </Button>
     </form>
   );
 }
@@ -340,34 +366,29 @@ function ImportEncrypted() {
     }, "vs.imported");
   };
   return (
-    <form onSubmit={onSubmit} noValidate>
-      <Block title={t("vs.import")} desc={t("vs.import.d")}>
-        <PasswordField
-          showLabel
-          label={t("vs.exportPassword")}
-          autoComplete="off"
-          value={pw}
-          onChange={(e) => setPw(e.target.value)}
+    <form onSubmit={onSubmit} noValidate aria-busy={a.pending} className={formCls}>
+      <PasswordField
+        showLabel
+        label={t("vs.exportPassword")}
+        autoComplete="off"
+        value={pw}
+        onChange={(e) => setPw(e.target.value)}
+      />
+      <Msg err={a.err} ok={a.ok} />
+      {asking ? (
+        <Confirm
+          ask={t("vs.import.ask")}
+          yes={t("vs.importBtn")}
+          busy={!pw}
+          back="vault-import"
+          onYes={run}
+          onNo={() => setAsking(false)}
         />
-        <Msg err={a.err} ok={a.ok} />
-        {asking ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <p role="status" className="text-13 text-text-2">
-              {t("vs.import.ask")}
-            </p>
-            <Button sm variant="danger" disabled={!pw} onClick={run}>
-              {t("vs.importBtn")}
-            </Button>
-            <Button autoFocus sm variant="ghost" onClick={() => setAsking(false)}>
-              {t("vs.restore.no")}
-            </Button>
-          </div>
-        ) : (
-          <Button type="submit" disabled={!pw || a.pending} className="self-start">
-            {a.pending ? t("vs.working") : t("vs.importBtn")}
-          </Button>
-        )}
-      </Block>
+      ) : (
+        <Button id="vault-import" type="submit" disabled={!pw || a.pending} className="self-start">
+          {a.pending ? t("vs.working") : t("vs.importBtn")}
+        </Button>
+      )}
     </form>
   );
 }
@@ -393,42 +414,43 @@ function ExportPlain({ needPassword }: { needPassword: boolean }) {
     }, "vs.exported");
   };
   return (
-    <form onSubmit={onSubmit} noValidate>
-      <Block title={t("vs.exportPlain")} desc={t("vs.exportPlain.d")}>
-        <p className="text-13 text-error">{t("vs.exportPlain.warn")}</p>
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="plain-phrase" className="text-13 font-medium text-text-1">
-            {t("vs.typePhrase")}
-          </label>
-          <input
-            id="plain-phrase"
-            value={phrase}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(e) => setPhrase(e.target.value)}
-            // the look of the password fields it sits with
-            className="h-9 w-full rounded-control bg-field px-3 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus:shadow-[var(--focus-ring)]"
-          />
-        </div>
-        {needPassword && (
-          <PasswordField
-            showLabel
-            label={t("vs.current")}
-            autoComplete="current-password"
-            value={pw}
-            onChange={(e) => setPw(e.target.value)}
-          />
-        )}
-        <Msg err={a.err} ok={a.ok} />
-        <Button
-          type="submit"
-          variant="danger"
-          disabled={!ready || a.pending}
-          className="self-start"
-        >
-          {a.pending ? t("vs.working") : t("vs.exportPlainBtn")}
-        </Button>
-      </Block>
+    <form onSubmit={onSubmit} noValidate aria-busy={a.pending} className={formCls}>
+      <p role="note" className="flex items-start gap-1.5 text-13 text-text-1">
+        <TriangleAlert
+          size={14}
+          strokeWidth={2}
+          className="mt-0.5 shrink-0 text-warn"
+          aria-hidden
+        />
+        <span>{t("vs.exportPlain.warn")}</span>
+      </p>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="plain-phrase" className="text-13 font-medium text-text-1">
+          {t("vs.typePhrase")}
+        </label>
+        <input
+          id="plain-phrase"
+          value={phrase}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(e) => setPhrase(e.target.value)}
+          // the look of the password fields it sits with
+          className="h-9 w-full rounded-control bg-field px-3 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus:shadow-[var(--focus-ring)]"
+        />
+      </div>
+      {needPassword && (
+        <PasswordField
+          showLabel
+          label={t("vs.current")}
+          autoComplete="current-password"
+          value={pw}
+          onChange={(e) => setPw(e.target.value)}
+        />
+      )}
+      <Msg err={a.err} ok={a.ok} />
+      <Button type="submit" variant="danger" disabled={!ready || a.pending} className="self-start">
+        {a.pending ? t("vs.working") : t("vs.exportPlainBtn")}
+      </Button>
     </form>
   );
 }
@@ -439,44 +461,40 @@ export function VaultExtras() {
   if (!v.mode) return <p className="py-3.5 text-13 text-text-2">{t("vs.noMode")}</p>;
   const pw = v.mode === "password";
   return (
-    <div>
-      <p className="py-3.5 text-13 text-text-2">{t(pw ? "vs.mode.password" : "vs.mode.os")}</p>
+    <>
+      <div className={lineCls}>
+        <Row id="vault-mode" inline label={t("vault.first.mode")}>
+          <span className="text-13 text-text-2">
+            {t(pw ? "vault.mode.password" : "vault.mode.os")}
+          </span>
+        </Row>
+      </div>
       {pw ? (
         <>
-          <PasswordForm
-            key="change"
-            title={t("vs.change")}
-            desc={t("vs.change.d")}
-            current
-            next
-            submit={t("vs.changeBtn")}
-            done="vs.changed"
-          />
-          <PasswordForm
-            key="toOs"
-            title={t("vs.toOs")}
-            desc={t("vs.toOs.d")}
-            current
-            next={false}
-            submit={t("vs.toOsBtn")}
-            done="vs.toOsDone"
-          />
+          <Fold name="vs.change" title={t("vs.change")} desc={t("vs.change.d")}>
+            <PasswordForm current next submit={t("vs.changeBtn")} done="vs.changed" />
+          </Fold>
+          <Fold name="vs.toOs" title={t("vs.toOs")} desc={t("vs.toOs.d")}>
+            <PasswordForm current next={false} submit={t("vs.toOsBtn")} done="vs.toOsDone" />
+          </Fold>
         </>
       ) : (
-        <PasswordForm
-          key="toPw"
-          title={t("vs.toPw")}
-          desc={t("vs.toPw.d")}
-          current={false}
-          next
-          submit={t("vs.toPwBtn")}
-          done="vs.toPwDone"
-        />
+        <Fold key="toPw" name="vs.change" title={t("vs.toPw")} desc={t("vs.toPw.d")}>
+          <PasswordForm current={false} next submit={t("vs.toPwBtn")} done="vs.toPwDone" />
+        </Fold>
       )}
-      <Backups pw={pw} />
-      <ExportEncrypted needPassword={pw} />
-      <ImportEncrypted />
-      <ExportPlain needPassword={pw} />
-    </div>
+      <Fold name="vs.backups" title={t("vs.backups")} desc={t("vs.backups.d")}>
+        <Backups pw={pw} />
+      </Fold>
+      <Fold name="vs.exportEnc" title={t("vs.exportEnc")} desc={t("vs.exportEnc.d")}>
+        <ExportEncrypted needPassword={pw} />
+      </Fold>
+      <Fold name="vs.import" title={t("vs.import")} desc={t("vs.import.d")}>
+        <ImportEncrypted />
+      </Fold>
+      <Fold name="vs.exportPlain" title={t("vs.exportPlain")} desc={t("vs.exportPlain.d")}>
+        <ExportPlain needPassword={pw} />
+      </Fold>
+    </>
   );
 }

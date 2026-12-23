@@ -4,10 +4,12 @@ import clsx from "clsx";
 import { Box, Copy, MapPin, Search, Server } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { Glider } from "@/components/ui/Glider";
 import { IconButton } from "@/components/ui/IconButton";
 import { errText } from "@/features/accounts/useAccounts";
 import { placeIdOf, usePlayBar } from "@/features/playbar/store";
 import { call } from "@/lib/ipc";
+import { flow } from "@/lib/flow";
 import { t } from "@/lib/i18n";
 import {
   copyText,
@@ -16,11 +18,12 @@ import {
   Kv,
   PanelEmpty,
   PanelTitle,
-  pickedCls,
+  pickRowCls,
   Quiet,
   sendToBar,
   Split,
   useDiscover,
+  useKept,
 } from "./shared";
 
 const barPlace = () => {
@@ -29,7 +32,7 @@ const barPlace = () => {
 };
 
 export function Universe() {
-  const [input, setInput] = useState(barPlace);
+  const [input, setInput] = useKept("universe.input", barPlace);
   // force-mounted: also take the Play bar place each time the tab opens with an empty input
   const tab = useDiscover((d) => d.tab);
   const [prevTab, setPrevTab] = useState(tab);
@@ -37,9 +40,9 @@ export function Universe() {
     setPrevTab(tab);
     if (tab === "universe" && !input) setInput(barPlace());
   }
-  const [placeId, setPlaceId] = useState<number | null>(null);
+  const [placeId, setPlaceId] = useKept<number | null>("universe.place", null);
   const [bad, setBad] = useState(false);
-  const [pick, setPick] = useState<number>();
+  const [pick, setPick] = useKept<number | undefined>("universe.pick", undefined);
   const q = useQuery({
     queryKey: ["universe", placeId],
     queryFn: async () => {
@@ -68,11 +71,13 @@ export function Universe() {
       </div>
     );
   else if (q.isError)
-    body = <ErrorLine message={errText(q.error)} retry={() => void q.refetch()} />;
+    body = (
+      <ErrorLine message={errText(q.error)} busy={q.isFetching} retry={() => void q.refetch()} />
+    );
   else
     body = (
       <>
-        <div className="flex h-8 items-center gap-2 px-1 text-12 text-text-3">
+        <div className="flex h-8 items-center gap-2 text-12 text-text-3">
           {t("universe.id")}
           <span data-selectable className="font-mono text-text-2">
             {q.data.universeId}
@@ -89,16 +94,15 @@ export function Universe() {
           <Quiet>{t("universe.none")}</Quiet>
         ) : (
           <ul aria-label={t("universe.places")} className="flex flex-col gap-0.5">
+            <Glider className="pill-soft" />
             {q.data.places.map((p) => (
-              <li key={p.placeId}>
+              <li key={p.placeId} ref={flow}>
                 <button
                   type="button"
                   aria-pressed={cur?.placeId === p.placeId}
                   onClick={() => setPick(p.placeId)}
-                  className={clsx(
-                    pickedCls(cur?.placeId === p.placeId),
-                    "flex h-14 w-full items-center gap-3 px-3",
-                  )}
+                  data-hov
+                  className={clsx(pickRowCls, "flex h-14 w-full items-center gap-3 px-3")}
                 >
                   <span className="grid size-9 shrink-0 place-items-center rounded-chip bg-surface-3 text-text-2">
                     <Box size={16} strokeWidth={1.75} aria-hidden />
@@ -135,7 +139,10 @@ export function Universe() {
           aria-describedby={bad ? "universe-err" : undefined}
           placeholder={t("universe.place")}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            setInput(e.target.value);
+            setBad(false);
+          }}
           className={clsx(inputCls, "min-w-0 flex-1 font-mono tnum placeholder:font-sans")}
         />
         <Button type="submit" disabled={!input.trim()}>
@@ -148,7 +155,7 @@ export function Universe() {
           {t("universe.bad")}
         </p>
       )}
-      <div className="min-h-0 flex-1 overflow-auto pb-2">{body}</div>
+      <div className="fade-b min-h-0 flex-1 overflow-auto pb-6">{body}</div>
     </>
   );
   return (
@@ -175,18 +182,18 @@ export function Universe() {
                 <Server size={14} strokeWidth={1.75} />
                 {t("games.viewServers")}
               </Button>
-              <Button
-                variant="ghost"
-                onClick={() => void copyText(String(cur.placeId), t("games.placeIdWhat"))}
-              >
-                <Copy size={14} strokeWidth={1.75} />
-                {t("games.copyPlace")}
-              </Button>
             </div>
+            <Button
+              variant="ghost"
+              className="-mt-2 -ml-3.5 self-start"
+              onClick={() => void copyText(String(cur.placeId), t("games.placeIdWhat"))}
+            >
+              <Copy size={14} strokeWidth={1.75} />
+              {t("games.copyPlace")}
+            </Button>
           </>
         ) : (
-          // nothing to pick before a lookup: the list's prompt says what to do
-          q.data && <PanelEmpty>{t("discover.pick")}</PanelEmpty>
+          <PanelEmpty>{t(q.data ? "discover.pick" : "universe.panel")}</PanelEmpty>
         )
       }
     />

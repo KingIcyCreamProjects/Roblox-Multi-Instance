@@ -11,8 +11,9 @@ import {
   Send,
   TriangleAlert,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { Glider } from "@/components/ui/Glider";
 import { IconButton } from "@/components/ui/IconButton";
 import { openExternal } from "@/lib/events";
 import { toast } from "@/components/Toasts";
@@ -72,7 +73,7 @@ function StatusStrip() {
     <span className="flex items-center gap-2 text-13 text-text-2">
       <span
         aria-hidden
-        className={clsx("size-[7px] rounded-full", running ? "bg-online" : "bg-text-3")}
+        className={clsx("size-[7px] shrink-0 rounded-full", running ? "bg-online" : "bg-text-3")}
       />
       {label}
       <span className="text-text-3">
@@ -124,12 +125,15 @@ function Empty({ port }: { port: number }) {
   );
 }
 
+/** Relaunch saves on their way: only the last one refetches, or an earlier refetch would flip a
+ * switch the user has just clicked again. */
+let relaunchSaves = 0;
+
 /** Relaunch config of one account: optimistic write to the snapshot, then Rust. */
 function useRelaunch(a: AutomationAccount) {
   const qc = useQueryClient();
-  const { data: settings } = useSettings();
-  const fallback = Number(
-    (settings?.relaunch as { defaultDelaySec?: number } | undefined)?.defaultDelaySec ?? 60,
+  const { data: fallback = 60 } = useSettings((s) =>
+    Number((s.relaunch as { defaultDelaySec?: number } | undefined)?.defaultDelaySec ?? 60),
   );
   const enabled = a.relaunch?.enabled === true;
   // `stored` stays undefined until the user sets a delay, so the account keeps following the
@@ -147,6 +151,7 @@ function useRelaunch(a: AutomationAccount) {
     qc.setQueryData<AutomationAccount[]>(["snap"], (all) =>
       all?.map((x) => (x.account === a.account ? { ...x, relaunch } : x)),
     );
+    relaunchSaves++;
     void call("automation_relaunch_set", {
       account: a.account,
       enabled: on,
@@ -155,7 +160,9 @@ function useRelaunch(a: AutomationAccount) {
       jobId: typeof jobId === "string" ? jobId : null,
     })
       .catch(reportError)
-      .finally(() => void qc.invalidateQueries({ queryKey: ["snap"] }));
+      .finally(() => {
+        if (--relaunchSaves === 0) void qc.invalidateQueries({ queryKey: ["snap"] });
+      });
   };
   return { enabled, seconds, stored, set };
 }
@@ -222,27 +229,26 @@ export function RelaunchDelay({ a }: { a: AutomationAccount }) {
   );
 }
 
-export function AccountRow({
+/** Memoised: a busy console refreshes the snapshot about 10 times a second, and only the account
+ * that logged changes. */
+export const AccountRow = memo(function AccountRow({
   a,
   active,
   onPick,
 }: {
   a: AutomationAccount;
   active: boolean;
-  onPick: () => void;
+  onPick: (account: string) => void;
 }) {
   return (
     <li
-      className={clsx(
-        "flex h-14 items-center gap-3 rounded-control pr-3.5 pl-1 transition-colors duration-[var(--dur-quick)]",
-        active
-          ? "bg-surface-3 shadow-[inset_0_0_0_1px_var(--hairline-strong)]"
-          : "hover:bg-surface-2",
-      )}
+      data-hov
+      data-picked={active || undefined}
+      className="flex h-14 items-center gap-3 rounded-control pr-3.5 pl-1"
     >
       <button
         type="button"
-        onClick={onPick}
+        onClick={() => onPick(a.account)}
         aria-current={active ? "true" : undefined}
         className="flex h-full min-w-0 flex-1 items-center gap-3 rounded-control px-2.5 text-left"
       >
@@ -266,7 +272,7 @@ export function AccountRow({
       <RelaunchSwitch a={a} />
     </li>
   );
-}
+});
 
 /** Per-account "Clear" mark, kept across account switches and page visits (this session). */
 const clearedMarks = new Map<string, number>();
@@ -289,7 +295,7 @@ function ConsoleView({ a }: { a: AutomationAccount }) {
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   // lines are text-12 (rem): their px height follows the UI scale
-  const lineH = (22 * (useSettings().data?.ui.scale ?? 100)) / 100;
+  const lineH = (22 * (useSettings((s) => s.ui.scale).data ?? 100)) / 100;
   const v = useVirtualizer({
     count: lines.length,
     getScrollElement: () => box.current,
@@ -298,9 +304,19 @@ function ConsoleView({ a }: { a: AutomationAccount }) {
     initialRect: { width: 380, height: 320 },
   });
   useEffect(() => v.measure(), [v, lineH]);
-  useEffect(() => {
-    if (stick.current && lines.length) v.scrollToIndex(lines.length - 1);
-  }, [lines, v]);
+  /** reading older lines: the one at the top of the view */
+  const top = useRef<{ i: number; ts: number; text: string } | null>(null);
+  useLayoutEffect(() => {
+    if (stick.current) {
+      if (lines.length) v.scrollToIndex(lines.length - 1);
+      return;
+    }
+    // a full log drops its oldest line for every new one: stay on the line being read
+    const was = top.current;
+    if (!was || !box.current) return;
+    const i = lines.findIndex((l) => l.ts === was.ts && l.text === was.text);
+    if (i >= 0 && i !== was.i) box.current.scrollTop += (i - was.i) * lineH;
+  }, [lines, v, lineH]);
 
   // Rust opens the save dialog and writes the whole console (not the filtered view).
   const save = () =>
@@ -354,6 +370,9 @@ function ConsoleView({ a }: { a: AutomationAccount }) {
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          const i = Math.floor(el.scrollTop / lineH);
+          const l = lines[i];
+          top.current = l ? { i, ts: l.ts, text: l.text } : null;
         }}
         className="relative min-h-32 flex-1 overflow-auto rounded-panel bg-field py-2 font-mono text-12 shadow-[inset_0_0_0_1px_var(--hairline)] focus-visible:shadow-[var(--focus-ring)]"
       >
@@ -368,7 +387,8 @@ function ConsoleView({ a }: { a: AutomationAccount }) {
             return (
               <div
                 key={r.key}
-                className="absolute flex w-full items-center gap-2.5 px-3"
+                // a long line scrolls sideways instead of being cut
+                className="absolute flex w-max min-w-full items-center gap-2.5 px-3"
                 style={{ height: r.size, transform: `translateY(${r.start}px)` }}
               >
                 <span className="text-text-3 tabular-nums">{fmtTime(l.ts)}</span>
@@ -382,7 +402,7 @@ function ConsoleView({ a }: { a: AutomationAccount }) {
                 <span className="sr-only">
                   {levelName[l.level] ? t(levelName[l.level]!) : l.level}
                 </span>
-                <span data-pii className="truncate text-text-1">
+                <span data-pii className="whitespace-pre text-text-1">
                   {l.text}
                 </span>
               </div>
@@ -398,8 +418,9 @@ function ConsoleView({ a }: { a: AutomationAccount }) {
 function SendBar({ account, connected }: { account: string; connected: boolean }) {
   const [text, setText] = useState("");
   const send = useMutation({
-    mutationFn: () => call("automation_send", { account, text }),
-    onSuccess: () => setText(""),
+    mutationFn: (msg: string) => call("automation_send", { account, text: msg }),
+    // only what was sent: the next message may be half typed by the time the answer lands
+    onSuccess: (_, sent) => setText((now) => (now === sent ? "" : now)),
     // it disconnected mid-send: say so next to the bar, not in the app banner
     onError: (e) => toast(errMessage(e)),
   });
@@ -408,7 +429,7 @@ function SendBar({ account, connected }: { account: string; connected: boolean }
       className="glass-panel mx-7 mb-5 flex h-14 shrink-0 items-center gap-2.5 rounded-full px-2"
       onSubmit={(e) => {
         e.preventDefault();
-        if (text.trim()) send.mutate();
+        if (text.trim()) send.mutate(text);
       }}
     >
       <span data-pii className="max-w-48 shrink-0 truncate pr-1 pl-4 text-13 text-text-3">
@@ -455,29 +476,34 @@ function Panel({ a }: { a: AutomationAccount }) {
   return (
     <aside
       aria-label={a.account}
-      className="glass-panel flex w-[clamp(300px,38%,26.25rem)] shrink-0 flex-col gap-3.5 overflow-y-auto rounded-panel p-5"
+      className="glass-panel w-[clamp(300px,38%,26.25rem)] shrink-0 rounded-panel"
     >
-      <div>
-        <h2 data-pii className="truncate text-16 font-semibold text-text-1">
-          {a.account}
-        </h2>
-        <p className="mt-0.5 flex items-center gap-1.5 text-12 text-text-3">
-          <span
-            aria-hidden
-            className={clsx("size-[7px] rounded-full", a.connected ? "bg-online" : "bg-text-3")}
-          />
-          <span data-selectable className={clsx("truncate", place && "font-mono")}>
-            {place || t("auto.noPlace")}
-          </span>
-        </p>
+      <div className="flex h-full flex-col gap-3.5 overflow-y-auto p-5">
+        <div>
+          <h2 data-pii className="truncate text-16 font-semibold text-text-1">
+            {a.account}
+          </h2>
+          <p className="mt-0.5 flex items-center gap-1.5 text-12 text-text-3">
+            <span
+              aria-hidden
+              className={clsx(
+                "size-[7px] shrink-0 rounded-full",
+                a.connected ? "bg-online" : "bg-text-3",
+              )}
+            />
+            <span data-selectable className={clsx("truncate", place && "font-mono")}>
+              {place || t("auto.noPlace")}
+            </span>
+          </p>
+        </div>
+        <ConsoleView key={a.account} a={a} />
+        <section aria-label={t("auto.controls")} className="flex flex-col gap-2">
+          <h3 className="text-12 font-semibold text-text-2">{t("auto.controls")}</h3>
+          <Controls key={a.account} account={a.account} controls={a.controls} />
+        </section>
+        <div className="h-px bg-hairline" />
+        <RelaunchDelay key={`d-${a.account}`} a={a} />
       </div>
-      <ConsoleView key={a.account} a={a} />
-      <section aria-label={t("auto.controls")} className="flex flex-col gap-2">
-        <h3 className="text-12 font-semibold text-text-2">{t("auto.controls")}</h3>
-        <Controls key={a.account} account={a.account} controls={a.controls} />
-      </section>
-      <div className="h-px bg-hairline" />
-      <RelaunchDelay key={`d-${a.account}`} a={a} />
     </aside>
   );
 }
@@ -506,12 +532,13 @@ export function AutomationPage() {
               <StatusStrip />
               <nav aria-label={t("auto.accounts")} className="min-h-0 overflow-y-auto">
                 <ul className="flex flex-col">
+                  <Glider className="pill-soft" />
                   {snap.map((a) => (
                     <AccountRow
                       key={a.account}
                       a={a}
                       active={a.account === sel.account}
-                      onPick={() => setPicked(a.account)}
+                      onPick={setPicked}
                     />
                   ))}
                 </ul>

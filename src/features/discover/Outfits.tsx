@@ -4,16 +4,27 @@ import clsx from "clsx";
 import { ExternalLink, Search, X } from "lucide-react";
 import { useState } from "react";
 import { useUi } from "@/app/store";
-import { useSettings } from "@/app/useSettings";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
+import { Glider } from "@/components/ui/Glider";
 import { IconButton } from "@/components/ui/IconButton";
 import { openExternal } from "@/features/accounts/AccountMenu";
 import { label } from "@/features/accounts/model";
-import { errText, useAccounts } from "@/features/accounts/useAccounts";
+import { errText, namesHidden, useAccounts } from "@/features/accounts/useAccounts";
 import { call, type MissingAsset, type Outfit } from "@/lib/ipc";
+import { flow } from "@/lib/flow";
 import { t } from "@/lib/i18n";
-import { ErrorLine, inputCls, Kv, PanelTitle, pickedCls, Quiet, Split, Thumb } from "./shared";
+import {
+  ErrorLine,
+  inputCls,
+  PanelEmpty,
+  PanelTitle,
+  pickRowCls,
+  Quiet,
+  Split,
+  Thumb,
+  useKept,
+} from "./shared";
 
 /** `embedded`: inside the Tools sheet (no outer padding), starts on `defaultUser`. */
 export function Outfits({
@@ -25,8 +36,9 @@ export function Outfits({
   defaultUser?: string;
   guard?: <T>(fn: () => Promise<T>) => Promise<T>;
 }) {
-  const [name, setName] = useState(defaultUser);
-  const [user, setUser] = useState(defaultUser);
+  // the Tools sheet starts on its own account every time
+  const [name, setName] = useKept(embedded ? null : "outfits.name", defaultUser);
+  const [user, setUser] = useKept(embedded ? null : "outfits.user", defaultUser);
   const q = useQuery({
     queryKey: ["outfits", user.toLowerCase()],
     queryFn: () => call("outfits_list", { username: user }),
@@ -38,7 +50,6 @@ export function Outfits({
   const { data: list } = useAccounts();
   const selId = useUi((u) => u.sel.ids[0]);
   const acc = list?.accounts.find((a) => a.id === selId);
-  const { data: s } = useSettings();
   const [wearing, setWearing] = useState<number | null>(null);
   const [pick, setPick] = useState<number>();
   const cur = q.data?.outfits.find((o) => o.id === pick) ?? q.data?.outfits[0];
@@ -61,7 +72,7 @@ export function Outfits({
       if (r.missing.length) setMissing({ accountId: acc.id, outfit: o.name, items: r.missing });
       else
         toast(
-          s?.ui.showUsernames === false
+          namesHidden(qc) // locked meanwhile counts too
             ? t("outfits.wornAnon", { outfit: o.name })
             : t("outfits.worn", { outfit: o.name, account: label(acc) }),
         );
@@ -102,7 +113,9 @@ export function Outfits({
       </Grid>
     );
   else if (q.isError)
-    body = <ErrorLine message={errText(q.error)} retry={() => void q.refetch()} />;
+    body = (
+      <ErrorLine message={errText(q.error)} busy={q.isFetching} retry={() => void q.refetch()} />
+    );
   else if (!q.data.outfits.length)
     body = (
       <Quiet>
@@ -112,8 +125,9 @@ export function Outfits({
   else
     body = (
       <Grid label={t("outfits.title", { name: user })}>
+        {!embedded && <Glider className="pill-soft" />}
         {q.data.outfits.map((o) => (
-          <li key={o.id} className="flex flex-col">
+          <li key={o.id} ref={flow} className="flex flex-col">
             {embedded ? (
               <>
                 <Thumb src={o.thumbnail} className="aspect-square rounded-panel bg-surface-2" />
@@ -125,7 +139,8 @@ export function Outfits({
                 type="button"
                 aria-pressed={cur?.id === o.id}
                 onClick={() => setPick(o.id)}
-                className={clsx(pickedCls(cur?.id === o.id), "p-2")}
+                data-hov
+                className={clsx(pickRowCls, "p-2")}
               >
                 <Thumb src={o.thumbnail} className="aspect-square rounded-chip" />
                 <span className="mt-2 block truncate text-13 font-medium text-text-1">
@@ -145,7 +160,9 @@ export function Outfits({
       }
       onSubmit={(e) => {
         e.preventDefault();
-        setUser(name.trim());
+        // the same name again: ask again (after an error it would do nothing)
+        if (name.trim() === user) void q.refetch();
+        else setUser(name.trim());
       }}
     >
       <input
@@ -203,11 +220,11 @@ export function Outfits({
     );
   return (
     <Split
-      label={t("outfits.title", { name: user })}
+      label={user ? t("outfits.title", { name: user }) : t("discover.outfits")}
       list={
         <>
           {form}
-          <div className="min-h-0 flex-1 overflow-auto pb-2">{body}</div>
+          <div className="fade-b min-h-0 flex-1 overflow-auto pb-6">{body}</div>
         </>
       }
       panel={
@@ -222,16 +239,14 @@ export function Outfits({
               title={cur.name}
               sub={<span data-pii>{t("outfits.title", { name: user })}</span>}
             />
-            {acc ? (
-              <Kv rows={[[t("outfits.wearOn"), <span data-pii>{label(acc)}</span>]]} />
-            ) : (
-              <p className="text-13 text-text-3">{t("outfits.needsAccount")}</p>
-            )}
+            {!acc && <p className="text-13 text-text-3">{t("outfits.needsAccount")}</p>}
             <div className="flex">{wearBtn(cur)}</div>
             {warn}
           </>
-        ) : // nothing to pick before a lookup or with no outfits (the first one is shown otherwise)
-        null
+        ) : (
+          // before a lookup, or no outfits: the first one is shown otherwise
+          <PanelEmpty>{t("outfits.panel")}</PanelEmpty>
+        )
       }
     />
   );

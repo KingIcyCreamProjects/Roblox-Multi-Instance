@@ -6,7 +6,7 @@ export function GateHead({ title, children }: { title: string; children?: ReactN
   return (
     <div className="flex flex-col items-center gap-3.5 text-center">
       <span className="mb-1.5 grid size-14 place-items-center rounded-panel bg-surface-3 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong),inset_0_1px_0_var(--sheen),var(--shadow-float)]">
-        <Mark size={26} />
+        <Mark size={32} />
       </span>
       <h1 className="text-28 leading-tight font-semibold tracking-[-0.02em] text-balance text-text-1">
         {title}

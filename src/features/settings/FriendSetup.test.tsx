@@ -5,6 +5,7 @@ import { openExternal } from "@/lib/events";
 import { t } from "@/lib/i18n";
 import * as ipc from "@/lib/ipc";
 import { mockCall, mockCaps, mockTs, resetVaultMock } from "@/lib/mock";
+import { useDraft } from "./draft";
 import { FriendGate } from "./FriendSection";
 
 vi.mock("@/lib/events", async (orig) => ({
@@ -160,4 +161,13 @@ test("status is polled every 3 s while the setup is shown, and stops after", asy
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("an address typed but not saved keeps the fields open after leaving the page", async () => {
+  useDraft.getState().setAll({ "friend.publicUrl": "https://me.example" });
+  setup();
+  expect(await screen.findByText("normal section")).toBeInTheDocument();
+  await Promise.resolve();
+  expect(screen.queryByRole("button", { name: t("fs.own") })).toBeNull();
+  useDraft.getState().clear();
 });

@@ -33,4 +33,21 @@ describe("first run", () => {
     );
     expect(leaked).toEqual([]);
   });
+
+  it("saves the Christmas look and applies it at once", async () => {
+    await $("nav").$("button*=Settings").click();
+    await $("button*=Appearance").click();
+    const pick = await $('//select[option[@value="always"]]');
+    // On first, then Off: the same on any date (Auto follows the calendar)
+    for (const [mode, on] of [
+      ["always", true],
+      ["never", false],
+    ]) {
+      await pick.selectByAttribute("value", mode);
+      await $("button*=Save").click();
+      await $("html[data-christmas]").waitForExist({ reverse: !on, timeout: 10_000 });
+      const file = path.join(process.env.RMI_DATA_DIR, "settings.json");
+      expect(JSON.parse(readFileSync(file, "utf8")).ui.christmas).toBe(mode);
+    }
+  });
 });

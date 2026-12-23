@@ -74,6 +74,19 @@ test("Grid Arrange opens the arrange popover (no instant arrange)", async () => 
   expect(mockVault.lastArgs.grid_arrange).toBeUndefined();
 });
 
+test("Grid Arrange stays mounted through its close, so focus goes back to its button", async () => {
+  const qc = setup();
+  const btn = await screen.findByRole("button", { name: "Grid Arrange" });
+  // as in the app, both are there before anyone can click: no loading shell first
+  await qc.prefetchQuery({ queryKey: ["settings"], queryFn: () => ipc.call("settings_get") });
+  await waitFor(() => expect(qc.getQueryData(["accounts"])).toBeDefined());
+  await userEvent.click(btn);
+  await screen.findByRole("dialog");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(btn).toHaveFocus());
+});
+
 test("tray://play: an account plays with the bar; a recent uses the selection, then the last set", async () => {
   setup();
   await screen.findByText(t("playbar.none"));
@@ -474,6 +487,35 @@ test("launch results toast the account name, or 'An account' while names are hid
   expect(
     await screen.findByText(t("launch.okNoGame", { name: t("launch.anAccount") })),
   ).toBeInTheDocument();
+});
+
+test("a big launch gives one result toast, with the failures grouped by reason", async () => {
+  const qc = setup();
+  await screen.findByText(t("playbar.none"));
+  await waitFor(() => expect(qc.getQueryData(["accounts"])).toBeDefined());
+  const all = (qc.getQueryData(["accounts"]) as AccountsList).accounts;
+  const name = (id: string) => label(all.find((a) => a.id === id)!);
+  const ids = ["acc-1", "acc-2", "acc-3", "acc-4", "acc-5"];
+  for (const id of ids) progress("big", id, "queued");
+  progress("big", "acc-1", "launched");
+  for (const accountId of ids.slice(1))
+    emit(LAUNCH_PROGRESS, {
+      batchId: "big",
+      accountId,
+      state: "failed",
+      message: "Roblox closed",
+      gameName: null,
+    });
+  expect(useToasts.getState().items).toHaveLength(0);
+  emit(LAUNCH_DONE, { batchId: "big", launched: 1, failed: 4, cancelled: 0 });
+  expect(useToasts.getState().items.map((x) => x.message)).toEqual([
+    `1 launched, 4 not. ${name("acc-2")}, ${name("acc-3")}, ${name("acc-4")} and 1 more: Roblox closed`,
+  ]);
+
+  for (const id of ids) progress("fine", id, "queued");
+  for (const id of ids) progress("fine", id, "launched");
+  emit(LAUNCH_DONE, { batchId: "fine", launched: 5, failed: 0, cancelled: 0 });
+  expect(useToasts.getState().items.at(-1)?.message).toBe("Launched 5 accounts");
 });
 
 test("a finished batch refreshes recents; accounts refetch only via accounts://changed", async () => {

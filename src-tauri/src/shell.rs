@@ -27,9 +27,8 @@ const HINT_DUE: u8 = 1;
 const HINT_SHOWN: u8 = 2;
 static PENDING: Mutex<Option<tauri_plugin_updater::Update>> = Mutex::new(None);
 
-/// What the update screen shows (`update_phase`): `Installing` while a user-initiated update
-/// installs; `Done` everywhere else (startup checks run quietly in the background and surface
-/// the in-app Restart banner instead of blocking cold boot).
+/// What the update screen shows (`update_phase`): `Installing` while an update installs; `Done`
+/// everywhere else (the check at start runs quietly in the background, it never holds RMI shut).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "phase", rename_all = "camelCase")]
 pub enum Phase {
@@ -639,8 +638,8 @@ pub fn init(app: &AppHandle) {
             }
         }
     }
-    START_CHECKED.store(true, Ordering::SeqCst);
     if isolated {
+        START_CHECKED.store(true, Ordering::SeqCst);
         return;
     }
     let h_as = app.clone();
@@ -649,23 +648,51 @@ pub fn init(app: &AppHandle) {
         login_launch(app);
     }
     if is_portable {
+        START_CHECKED.store(true, Ordering::SeqCst);
         return;
     }
-    // Check in the background right away (and every 6 h): any found update surfaces the
-    // in-app "Restart to update" banner without blocking cold boot on GitHub.
+    // Check in the background right away (and every 6 h), without holding up the start. What the
+    // first check finds installs itself (`updates.install`); any later one waits behind the
+    // in-app "Restart to update" bar.
     let h = app.clone();
     tauri::async_runtime::spawn(async move {
+        if flag(&h, "/updates/auto") {
+            let asked = std::time::Instant::now();
+            quiet_check(&h).await;
+            // `!updated`: an install that left the version where it was must not loop.
+            if !updated && asked.elapsed() < START_CHECK {
+                install_at_start(&h).await;
+            }
+        }
+        START_CHECKED.store(true, Ordering::SeqCst);
         loop {
+            tokio::time::sleep(UPDATE_EVERY).await;
             if flag(&h, "/updates/auto") {
                 quiet_check(&h).await;
             }
-            tokio::time::sleep(UPDATE_EVERY).await;
         }
     });
 }
 
 /// The check at start is over and no install took the app down: a login start may launch.
 static START_CHECKED: AtomicBool = AtomicBool::new(false);
+
+/// Only when RMI opens, like a game launcher: a session in use is never restarted under the user.
+/// An answer slower than this comes too late for that.
+const START_CHECK: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Installs the update the check at start found, if any and if `updates.install` is on.
+async fn install_at_start(app: &AppHandle) {
+    let found = PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    if !found || !flag(app, "/updates/install") {
+        return;
+    }
+    log::info!("update found at start: installing");
+    // returns only when it failed: carry on with this version
+    if let Err(e) = install(app, true).await {
+        log::info!("update not installed at start: {e}");
+    }
+}
 
 /// Background check: failures are logged (info), never shown.
 async fn quiet_check(app: &AppHandle) {

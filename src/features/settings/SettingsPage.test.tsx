@@ -194,6 +194,18 @@ test("subsection click scrolls; scroll-spy marks the block in view", async () =>
   expect(sub("appearance")).not.toHaveAttribute("aria-current");
 });
 
+test("only the open group's list can be reached", async () => {
+  const user = userEvent.setup();
+  setup();
+  await screen.findByRole("switch", { name: t("set.tray.enabled") });
+  const link = (id: string) => screen.queryByRole("button", { name: t(`sec.${id}` as MsgKey) });
+  expect(link("appearance")).toBeInTheDocument();
+  expect(link("vault")).toBeNull();
+  await user.click(screen.getByRole("button", { name: t("grp.security") }));
+  expect(link("vault")).toBeInTheDocument();
+  expect(link("appearance")).toBeNull();
+});
+
 // tauri-plugin-dialog makes window.confirm async (always truthy), so no prompt: the draft just stays
 test("leaving with unsaved changes keeps the draft for the next visit", async () => {
   const user = userEvent.setup();
@@ -261,7 +273,7 @@ test("restore asks first; cancel backs out; confirm swaps payload and stays unlo
   await user.click(await screen.findByRole("button", { name: new RegExp(t("vs.restore")) }));
   // an OS-protected vault has no password, so the prompt doesn't mention one
   expect(screen.getByText(t("vs.restore.askOs"))).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: t("vs.restore.no") }));
+  await user.click(screen.getByRole("button", { name: t("set.cancel") }));
   expect(screen.queryByText(t("vs.restore.askOs"))).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: new RegExp(t("vs.restore")) }));
   await user.click(screen.getByRole("button", { name: t("vs.restore.yes") }));
@@ -690,4 +702,71 @@ test("a jump to a friend row lands on its section while the setup gate hides the
   await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
   const el = scrollIntoView.mock.instances[0] as HTMLElement;
   expect(el.getAttribute("data-sub")).toBe("friend");
+});
+
+test("a failed save keeps an edit that was flipped back and forth while it ran", async () => {
+  const user = userEvent.setup();
+  const orig = ipc.call;
+  let fail = () => {};
+  const spy = vi.spyOn(ipc, "call").mockImplementation((cmd, args) => {
+    if (cmd === "settings_set")
+      return new Promise((_, no) => (fail = () => no(new Error("disk full")))) as never;
+    return orig(cmd, args as never);
+  });
+  setup();
+  const sw = await screen.findByRole("switch", { name: t("set.tray.enabled") });
+  await user.click(sw);
+  await user.click(screen.getByRole("button", { name: t("settings.save") }));
+  await user.click(sw);
+  await user.click(sw); // back to what is being saved: the draft drops it
+  expect(useDraft.getState().edits).toEqual({});
+  fail();
+  await waitFor(() => expect(useDraft.getState().edits).toEqual({ "tray.enabled": false }));
+  expect(sw).not.toBeChecked();
+  spy.mockRestore();
+});
+
+test("saving the watcher switch refreshes its live status, off too", async () => {
+  const user = userEvent.setup();
+  const orig = ipc.call;
+  const spy = vi.spyOn(ipc, "call").mockImplementation((cmd, args) =>
+    cmd === "watcher_status"
+      ? (orig("settings_get").then((s) => ({
+          running: s.watcher.enabled,
+          clients: [],
+          rules: [],
+        })) as never)
+      : orig(cmd, args as never),
+  );
+  setup();
+  await tab(user, "watcher");
+  const sw = await screen.findByRole("switch", { name: t("set.watcher.enabled") });
+  expect(await screen.findByText(t("watcher.off"))).toBeInTheDocument();
+  const save = screen.getByRole("button", { name: t("settings.save") });
+  await user.click(sw);
+  await user.click(save);
+  expect(await screen.findByText(t("watcher.noClients"))).toBeInTheDocument();
+  await user.click(sw);
+  await user.click(save);
+  expect(await screen.findByText(t("watcher.off"))).toBeInTheDocument();
+  spy.mockRestore();
+});
+
+test("closing a vault row forgets the password typed in it; search opens the row", async () => {
+  const user = userEvent.setup();
+  await mockCall("vault_create", { mode: "password", password: "correct horse" });
+  setup();
+  await tab(user, "vault"); // the app knows the vault state before this page opens
+  await screen.findByLabelText(t("vs.new"));
+  await tab(user, "general");
+  await user.type(
+    screen.getByRole("searchbox", { name: t("settings.search") }),
+    `${t("vs.change")}{Enter}`,
+  );
+  const fold = () => screen.getByLabelText(t("vs.new")).closest("details")!;
+  await waitFor(() => expect(fold()).toHaveAttribute("open"));
+  await user.type(screen.getByLabelText(t("vs.new")), "another horse");
+  fold().open = false;
+  fireEvent(fold(), new Event("toggle"));
+  expect(screen.getByLabelText(t("vs.new"))).toHaveValue("");
 });

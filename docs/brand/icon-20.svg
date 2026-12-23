@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">
+  <!-- 20 and 40 px: no shadow, a clear gap instead, every edge on a whole pixel -->
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2=".6" y2="1"><stop stop-color="#7f879a"/><stop offset="1" stop-color="#505767"/></linearGradient>
+    <linearGradient id="mid" x1="0" y1="0" x2=".6" y2="1"><stop stop-color="#c9d0e0"/><stop offset="1" stop-color="#8e97ad"/></linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2=".6" y2="1"><stop stop-color="#6296ff"/><stop offset=".5" stop-color="#2f6bff"/><stop offset="1" stop-color="#1d4dca"/></linearGradient>
+  </defs>
+  <path d="M3.5 0H8.5A3.5 3.5 0 0 1 11.964 3H7.5A4.5 4.5 0 0 0 3 7.5V11.964A3.5 3.5 0 0 1 0 8.5V3.5A3.5 3.5 0 0 1 3.5 0Z" fill="url(#back)"/>
+  <path d="M3.5 0H8.5A3.5 3.5 0 0 1 11.964 3H7.5A4.5 4.5 0 0 0 3 7.5V11.964A3.5 3.5 0 0 1 0 8.5V3.5A3.5 3.5 0 0 1 3.5 0Z" transform="translate(4 4)" fill="url(#mid)"/>
+  <rect x="8" y="8" width="12" height="12" rx="3.5" fill="url(#front)"/>
+</svg>

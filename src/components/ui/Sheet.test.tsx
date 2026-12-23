@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { Sheet, useModalFocus } from "./Sheet";
 
-function Harness() {
+function Harness({ field }: { field?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -11,16 +11,16 @@ function Harness() {
         opener
       </button>
       <Sheet open={open} onOpenChange={setOpen} title="Sheet">
-        body
+        {field ? <input autoFocus /> : "body"}
       </Sheet>
     </>
   );
 }
 
 // opened from state (no Dialog.Trigger): Radix alone would drop focus on body
-test("closing a sheet gives focus back to its opener", async () => {
+test.each([false, true])("closing a sheet gives focus back (autoFocus: %s)", async (field) => {
   const u = userEvent.setup();
-  render(<Harness />);
+  render(<Harness field={field} />);
   const opener = screen.getByRole("button", { name: "opener" });
   await u.click(opener);
   await screen.findByRole("dialog");
@@ -30,7 +30,7 @@ test("closing a sheet gives focus back to its opener", async () => {
 });
 
 test("pressing the title bar or a toast (data-modal-pass) does not count as outside", () => {
-  const { result } = renderHook(() => useModalFocus());
+  const { result } = renderHook(() => useModalFocus(true));
   const press = (target: Element) => {
     const e = new Event("pointerdown", { cancelable: true });
     Object.defineProperty(e, "target", { value: target });

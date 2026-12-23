@@ -1,8 +1,9 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import clsx from "clsx";
 import { Bot, Compass, House, MonitorSmartphone, Settings, Users } from "lucide-react";
-import type { ComponentType } from "react";
+import type { ComponentType, SyntheticEvent } from "react";
 import { useSettings } from "@/app/useSettings";
+import { Glider } from "@/components/ui/Glider";
 import type { Settings as SettingsT } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
 import { useUi, type Route } from "./store";
@@ -33,6 +34,11 @@ function cleanTabOrder(order: string[] | undefined): Route[] {
   return [...new Set([...saved, ...DEFAULT_ORDER])];
 }
 
+/** A tab that shows its label needs no tooltip repeating it (Radix skips a prevented event). */
+const noTipWithLabel = (e: SyntheticEvent<HTMLElement>) => {
+  if (e.currentTarget.querySelector("span")!.offsetWidth > 1) e.preventDefault();
+};
+
 /** Top tab capsule in the saved order, Automation only while enabled. */
 export function Tabs({ automation }: { automation: boolean }) {
   const route = useUi((u) => u.route);
@@ -44,36 +50,37 @@ export function Tabs({ automation }: { automation: boolean }) {
       aria-label={t("nav.main")}
       inert={remoteOpen}
       className={clsx(
-        "flex gap-0.5 rounded-full bg-surface-3 p-1 shadow-[inset_0_0_0_1px_var(--hairline),inset_0_1px_0_rgb(255_255_255/0.18)] transition-opacity duration-[var(--dur-base)]",
+        "glass-panel flex gap-0.5 rounded-full p-1 transition-opacity duration-[var(--dur-base)]",
         // blocked during a remote session: dimmed like the buttons beside it
         remoteOpen && "opacity-40",
       )}
     >
+      <Glider className="bg-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.28)]" />
       {cleanTabOrder(savedOrder)
         .filter((r) => r !== "automation" || automation)
         .map((r) => {
           const active = route === r;
           const { icon: Icon, label } = TAB_ITEMS[r];
           return (
-            // the same styled tooltip as IconButton: it names the tab when it shrinks to its icon
+            // the same styled tooltip as IconButton: it names the tab once that shrinks to its icon
             <Tooltip.Root key={r}>
               <Tooltip.Trigger asChild>
                 <button
                   type="button"
+                  data-hov
                   onClick={() => go(r)}
+                  onPointerMove={noTipWithLabel}
+                  onFocus={noTipWithLabel}
                   aria-current={active ? "page" : undefined}
                   className={clsx(
-                    // box-shadow too: the active tab's glow fades with its fill
-                    "flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-13 font-semibold transition-[color,background-color,box-shadow] duration-[var(--dur-quick)]",
-                    active
-                      ? "bg-accent text-accent-ink shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_4px_12px_color-mix(in_oklch,var(--accent)_35%,transparent)]"
-                      : "text-text-2 hover:bg-surface-3 hover:text-text-1",
+                    "relative flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-13 font-semibold transition-colors duration-[var(--dur-quick)]",
+                    active ? "text-accent-ink" : "text-text-2 hover:text-text-1",
                     "focus-visible:shadow-[var(--focus-ring)]",
                   )}
                 >
                   <Icon size={16} strokeWidth={1.75} />
                   {/* icon-only when the title bar's centre gets too narrow (window width, UI scale) */}
-                  <span className={automation ? "@max-[37rem]:sr-only" : "@max-[31.5rem]:sr-only"}>
+                  <span className={automation ? "@max-[39rem]:sr-only" : "@max-[31.5rem]:sr-only"}>
                     {t(label)}
                   </span>
                 </button>

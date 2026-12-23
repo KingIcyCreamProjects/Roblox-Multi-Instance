@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import * as Tooltip from "@radix-ui/react-tooltip";
 import { useUi } from "@/app/store";
 import { useAccountEvents } from "@/features/accounts/useAccounts";
 import * as mock from "@/lib/mock";
@@ -28,7 +29,9 @@ function setup() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={qc}>
-      <Harness />
+      <Tooltip.Provider>
+        <Harness />
+      </Tooltip.Provider>
     </QueryClientProvider>,
   );
   return userEvent.setup();
@@ -45,8 +48,8 @@ test("locked file: folder, password, preview, import, results with Sign in again
   await user.type(pw, "nope");
   await user.click(screen.getByRole("button", { name: t("imp.preview") }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Wrong old password");
-
-  await user.clear(pw);
+  // straight back to typing
+  expect(pw).toHaveFocus();
   await user.type(pw, "oldpass");
   await user.click(screen.getByRole("button", { name: t("imp.preview") }));
   const list = await screen.findByRole("region", { name: t("imp.list") });
@@ -185,7 +188,12 @@ test("one ticked account labels the import button for one", async () => {
   const user = setup();
   await user.click(screen.getByRole("button", { name: t("imp.browse") }));
   await user.click(await screen.findByRole("button", { name: t("imp.preview") }));
+  // only Accounts is fixed once the list is read
+  await user.click(await screen.findByRole("checkbox", { name: t("imp.f.settings") }));
+  expect(screen.getByRole("checkbox", { name: new RegExp(t("imp.f.accounts")) })).toBeDisabled();
   await user.click(await screen.findByRole("button", { name: t("imp.noneSel") }));
   await user.click(screen.getByRole("checkbox", { name: "Old main" }));
-  expect(await screen.findByRole("button", { name: t("imp.cta1") })).toBeInTheDocument();
+  await user.click(await screen.findByRole("button", { name: t("imp.cta1") }));
+  await screen.findByRole("button", { name: t("imp.done") });
+  expect(mockVault.lastArgs.import_commit).toMatchObject({ keys: ["0"], importPrefs: false });
 });

@@ -79,7 +79,7 @@ export const useUi = create<UiState>((set) => ({
 
 /** Shortcut letter of a key press. A non-Latin layout reports its own letter in `key` (Ctrl+L on a
  * Russian layout is "д"), so fall back to the physical key there; Latin layouts keep `key`. */
-export const keyLetter = (e: KeyboardEvent) =>
+export const keyLetter = (e: Pick<KeyboardEvent, "key" | "code">) =>
   !/^[a-z]$/i.test(e.key) && /^Key[A-Z]$/.test(e.code)
     ? e.code.slice(3).toLowerCase()
     : e.key.toLowerCase();

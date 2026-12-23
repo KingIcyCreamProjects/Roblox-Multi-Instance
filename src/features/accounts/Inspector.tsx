@@ -18,6 +18,7 @@ import {
 import { useSettings } from "@/app/useSettings";
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
+import { Glider } from "@/components/ui/Glider";
 import { ServerPick } from "@/features/playbar/ServerPick";
 import { Chip } from "@/features/playbar/DestChip";
 import { targetFromBar, usePlayBar } from "@/features/playbar/store";
@@ -32,6 +33,7 @@ import {
   type AccountsList,
   type LaunchMode,
   type LaunchTarget,
+  type PresenceState,
 } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
 import { Avatar, presenceDot, presenceKey } from "./Avatar";
@@ -55,9 +57,20 @@ export const Inspector = memo(function Inspector({ list }: { list: AccountsList 
     const idSet = new Set(ids);
     return list.accounts.filter((a) => idSet.has(a.id));
   }, [list.accounts, ids]);
-  // a header click selects the group; any other selection change clears selGroup
+  // a header click selects the group; any other selection change clears selGroup. During a search
+  // the header picks only the hits: that is not the group, and must not save as if it were
   const group =
-    selGroup && picked.length && picked.every((a) => a.group === selGroup) ? selGroup : null;
+    selGroup &&
+    picked.length &&
+    picked.every((a) => a.group === selGroup) &&
+    picked.length === list.accounts.filter((a) => a.group === selGroup).length
+      ? selGroup
+      : null;
+  // stays open from account to account. F2 / "Edit alias" from the list open it, so the field
+  // exists to be focused; it clears focusReq then, and More must stay open after that
+  const [more, setMore] = useState(false);
+  const asked = useUi((u) => u.focusReq?.owner);
+  if (!more && picked.length === 1 && asked === picked[0].id) setMore(true);
   // the kind of view, not the account or group shown: arrowing through accounts swaps the content
   // in place (the inner keys below reset its state) instead of fading the panel in from blank
   const key = group ? "group" : picked.length === 1 ? "single" : picked.length ? "multi" : "none";
@@ -84,19 +97,59 @@ export const Inspector = memo(function Inspector({ list }: { list: AccountsList 
               a={picked[0]}
               groups={list.groups}
               groupTarget={list.groupTargets[picked[0].group]}
+              more={more}
+              onMore={setMore}
             />
           ) : picked.length ? (
             <Multi picked={picked} groups={list.groups} groupTargets={list.groupTargets} />
           ) : (
-            <p className="grid h-full place-items-center px-8 text-center text-13 text-text-3">
-              {t("inspector.none")}
-            </p>
+            <Overview accounts={list.accounts} />
           )}
         </m.div>
       </AnimatePresence>
     </aside>
   );
 });
+
+const count = (n: number) => (n === 1 ? t("inspector.all1") : t("inspector.all", { n }));
+
+/** Nothing selected: how many accounts there are and what they are doing. */
+function Overview({ accounts }: { accounts: AccountView[] }) {
+  const states: PresenceState[] = ["in_game", "online", "in_studio", "offline"];
+  const lines: [string, string, number][] = states.map((s) => [
+    t(presenceKey[s]),
+    presenceDot[s],
+    accounts.filter((a) => (a.presence?.state ?? "offline") === s).length,
+  ]);
+  lines.push([
+    t("inspector.needSignIn"),
+    "bg-warn",
+    accounts.filter((a) => a.session === "expired" || a.session === "pending").length,
+  ]);
+  return (
+    <div className="flex flex-col gap-4 p-[1.375rem]">
+      <div>
+        <h2 className="text-20 leading-tight font-semibold text-text-1 tnum">
+          {count(accounts.length)}
+        </h2>
+        <p className="mt-0.5 text-12 text-text-3">{t("inspector.none")}</p>
+      </div>
+      {divider}
+      <ul className="flex flex-col gap-2.5">
+        {lines.map(
+          ([name, dot, n]) =>
+            n > 0 && (
+              <li key={name} className="flex items-center gap-2.5 text-13 text-text-2">
+                <span aria-hidden className={clsx("size-2 shrink-0 rounded-full", dot)} />
+                <span className="flex-1 truncate">{name}</span>
+                <span className="font-medium text-text-1 tnum">{n}</span>
+              </li>
+            ),
+        )}
+      </ul>
+    </div>
+  );
+}
 
 const targetText = (d: LaunchTarget | null | undefined) =>
   d ? (d.privateLink ?? (d.placeId ? String(d.placeId) : "")) : "";
@@ -114,7 +167,7 @@ function DestEditor({
 }: {
   initial: string;
   hint: ReactNode;
-  /** shown under the buttons: what is saved right now */
+  /** shown above the field: what is saved right now */
   saved?: LaunchTarget | null;
   /** nothing saved here: the group destination it uses instead */
   inherited?: { label: string; d: LaunchTarget };
@@ -164,6 +217,18 @@ function DestEditor({
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
         <FieldLabel htmlFor={id}>{t("dest.label")}</FieldLabel>
+        {(saved || inherited) && (
+          <p className="flex items-baseline gap-2 text-12 text-text-3">
+            <span className="min-w-0 truncate text-13 font-medium text-text-1">
+              <DestLabel d={saved ?? inherited!.d} />
+            </span>
+            {!saved && (
+              <span data-pii className="max-w-[60%] shrink-0 truncate">
+                {inherited!.label}
+              </span>
+            )}
+          </p>
+        )}
         <div
           className={clsx(
             "flex h-9 items-center gap-2 rounded-control bg-field px-3 shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-within:shadow-[var(--focus-ring)]",
@@ -247,16 +312,6 @@ function DestEditor({
           </Button>
         )}
       </div>
-      {(saved || inherited) && (
-        <div className="flex items-baseline gap-2 text-12 text-text-3">
-          <span data-pii={saved ? undefined : true} className="max-w-[60%] shrink-0 truncate">
-            {saved ? t("dest.saved") : inherited!.label}
-          </span>
-          <span className="min-w-0 truncate font-medium text-text-2">
-            <DestLabel d={saved ?? inherited!.d} />
-          </span>
-        </div>
-      )}
     </div>
   );
 }
@@ -278,9 +333,8 @@ function GroupPanel({ name, list }: { name: string; list: AccountsList }) {
   const apply = async (target: LaunchTarget | null) => {
     const ok = await act.setGroupTarget(name, target, true);
     if (!ok) toast(t("dest.saveFailed"));
-    else if (namesHidden(qc))
-      toast(t(target ? "dest.savedGroupAnon" : "dest.clearedGroupAnon", { n: ids.length }));
-    else toast(t(target ? "dest.savedGroup" : "dest.clearedGroup", { name, n: ids.length }));
+    else if (namesHidden(qc)) toast(t(target ? "dest.savedGroupAnon" : "dest.clearedGroupAnon"));
+    else toast(t(target ? "dest.savedGroup" : "dest.clearedGroup", { name }));
     return ok;
   };
   return (
@@ -289,9 +343,21 @@ function GroupPanel({ name, list }: { name: string; list: AccountsList }) {
         <h2 data-pii className="truncate text-20 leading-tight font-semibold text-text-1">
           {name}
         </h2>
-        <p className="mt-0.5 text-12 text-text-3">{t("group.label")}</p>
+        <p className="mt-0.5 text-12 text-text-3 tnum">
+          {t("group.label")} · {count(ids.length)}
+        </p>
       </div>
-      <ul className="flex max-h-44 flex-col gap-0.5 overflow-y-auto">
+      {divider}
+      <DestEditor
+        key={name}
+        initial={targetText(saved)}
+        hint={ids.length === 1 ? t("dest.hintGroup1") : t("dest.hintGroup", { n: ids.length })}
+        saved={saved}
+        onSave={apply}
+        onClear={saved ? () => apply(null) : undefined}
+      />
+      {divider}
+      <ul className="flex flex-col gap-1.5">
         {members.map((a) => (
           <li key={a.id} className="flex h-[1.625rem] items-center gap-2.5 text-13 text-text-2">
             <span className="relative shrink-0">
@@ -310,33 +376,31 @@ function GroupPanel({ name, list }: { name: string; list: AccountsList }) {
           </li>
         ))}
       </ul>
-      {divider}
-      <DestEditor
-        key={name}
-        initial={targetText(saved)}
-        hint={t("dest.hintGroup", { n: ids.length })}
-        saved={saved}
-        onSave={apply}
-        onClear={saved ? () => apply(null) : undefined}
-      />
     </div>
   );
 }
 
 function Hero({ a }: { a: AccountView }) {
+  // More stays open while the arrow keys run down the list: only ask Roblox for the account they
+  // stop on
+  const [rested, setRested] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setRested(true), 200);
+    return () => clearTimeout(id);
+  }, []);
   const { data: path } = useQuery({
     queryKey: ["avatar_full", a.userId],
     queryFn: () => call("avatar_full", { userId: a.userId! }),
-    enabled: a.userId !== null,
+    enabled: a.userId !== null && rested,
     meta: { silent: true },
   });
   const src = fileSrc(path ?? null);
   const bloom = useBloom(src);
   return (
-    <div className="relative -mx-2 grid h-[10.625rem] place-items-center overflow-hidden">
+    <div className="relative grid h-[10.625rem] place-items-center">
       <div
         aria-hidden
-        className="bloom absolute top-1/2 left-1/2 size-[12.5rem] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-45 blur-[56px]"
+        className="bloom absolute top-1/2 -z-10 left-1/2 size-[12.5rem] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-45 blur-[56px]"
         style={
           {
             "--bloom": bloom ?? "color-mix(in oklch, var(--accent) 22%, var(--surface-4))",
@@ -367,7 +431,7 @@ function FieldLabel({ htmlFor, children }: { htmlFor?: string; children: ReactNo
 }
 
 const inputCls =
-  "w-full rounded-control border border-transparent bg-surface-3 px-2.5 text-13 text-text-1 placeholder:text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 focus:border-hairline-strong";
+  "w-full rounded-control bg-field px-2.5 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] transition-shadow duration-[var(--dur-quick)] placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)]";
 
 /** Text that saves on blur or Enter; Esc reverts. */
 function EditText({
@@ -537,7 +601,7 @@ function Swatches({
   return (
     <fieldset className="flex flex-col gap-1.5">
       <legend className="mb-1.5 text-12 font-medium text-text-2">{t("inspector.color")}</legend>
-      <div className="flex flex-wrap gap-1.5">
+      <div className="-ml-1 flex flex-wrap gap-1.5">
         {opts.map(([c, lbl, bg]) => (
           <label
             key={lbl}
@@ -623,7 +687,11 @@ function NumField({
             e.currentTarget.blur();
           }
         }}
-        className={clsx(inputCls, "h-8 w-32 tnum", bad && "border-error focus:border-error")}
+        className={clsx(
+          inputCls,
+          "h-8 w-32 tnum",
+          bad && "shadow-[inset_0_0_0_1px_var(--status-error)]!",
+        )}
       />
       {bad && (
         <p id={`${id}-err`} role="alert" className="text-12 text-error">
@@ -650,6 +718,7 @@ function ExtraField({
       value={text}
       max={5000}
       multiline
+      pii
       placeholder={t("inspector.extraPlaceholder")}
       onCommit={(s) =>
         onCommit(
@@ -707,6 +776,7 @@ function RunOn({ accounts }: { accounts: AccountView[] }) {
           sideOffset={4}
           collisionPadding={8}
         >
+          <Glider hoverOnly />
           {places.map((p) => (
             <DropdownMenu.Item
               key={p.ip}
@@ -726,10 +796,14 @@ function Single({
   a,
   groups,
   groupTarget,
+  more,
+  onMore,
 }: {
   a: AccountView;
   groups: string[];
   groupTarget: LaunchTarget | undefined;
+  more: boolean;
+  onMore: (open: boolean) => void;
 }) {
   const act = useAccountActions();
   const { play } = usePlay();
@@ -740,7 +814,6 @@ function Single({
   });
   // no FPS / graphics settings file to write on this OS (same gate as the Settings rows)
   const clientHelpers = caps?.clientHelpers !== false;
-  const focusReq = useUi((u) => u.focusReq);
   const barDest = usePlayBar((b) => !!b.destination.trim());
   const save = (patch: AccountPatch) => void act.update(a.id, patch);
   const state = a.presence?.state ?? "offline";
@@ -749,19 +822,32 @@ function Single({
   const moving = useMoving((m) => m.ids.includes(a.id));
   const own = a.launchTarget;
   const fromGroup = destText(groupTarget, useDestName(groupTarget));
-  // F2 / "Edit alias" from the list: open More so the field exists to be focused
-  // sticky: the field clears focusReq once focused, More must stay open after that
-  const [more, setMore] = useState(false);
-  if (focusReq?.owner === a.id && !more) setMore(true);
-  const showMore = more || focusReq?.owner === a.id;
   const apply = async (launchTarget: LaunchTarget | null) => {
     const ok = await act.update(a.id, { launchTarget });
     if (ok) toast(t(launchTarget ? "menu.saveDestDone" : "dest.cleared"));
     return ok;
   };
+  const blocked = a.session === "expired" || a.session === "pending";
+  const session = (
+    <div className="flex items-center gap-3">
+      <p className={clsx("flex-1 text-13", a.session === "expired" ? "text-warn" : "text-text-1")}>
+        {sessionText(a)}
+      </p>
+      {blocked ? (
+        <Button onClick={() => void act.signIn(a.id, a.username)}>
+          {t(a.session === "pending" ? "menu.signIn" : "menu.signInAgain")}
+        </Button>
+      ) : (
+        <Button variant="ghost" onClick={() => void act.validate([a.id])}>
+          {t("session.validate")}
+        </Button>
+      )}
+    </div>
+  );
 
   return (
-    <div className="flex flex-col gap-4 p-[1.375rem]">
+    // isolate: the glow behind the avatar stays under everything else in here
+    <div className="isolate flex flex-col gap-4 p-[1.375rem]">
       <div>
         <h2 data-pii className="truncate text-20 leading-tight font-semibold text-text-1">
           {label(a)}
@@ -781,8 +867,16 @@ function Single({
             {t("elsewhere.runningOn", { device: where.device })}
           </p>
         )}
+        {a.friendPaused && <p className="mt-0.5 text-12 text-warn">{t("friend.paused")}</p>}
       </div>
       {divider}
+      {/* signed out: nothing below works until this is fixed, so it is not hidden under More */}
+      {blocked && (
+        <>
+          {session}
+          {divider}
+        </>
+      )}
       <DestEditor
         key={a.id}
         initial={targetText(own)}
@@ -807,30 +901,24 @@ function Single({
       {divider}
       <button
         type="button"
-        aria-expanded={showMore}
-        onClick={() => setMore(!showMore)}
-        className="flex h-8 items-center gap-1.5 self-start rounded-control px-2 text-12 font-semibold text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1"
+        aria-expanded={more}
+        onClick={() => onMore(!more)}
+        className="-mx-2 flex h-8 items-center gap-1.5 self-start rounded-control px-2 text-12 font-semibold text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1"
       >
         <ChevronRight
           size={14}
           strokeWidth={2}
           aria-hidden
-          className={clsx(
-            "transition-transform duration-[var(--dur-quick)]",
-            showMore && "rotate-90",
-          )}
+          className={clsx("transition-transform duration-[var(--dur-quick)]", more && "rotate-90")}
         />
         {t("inspector.more")}
       </button>
-      {showMore && (
+      {more && (
         <div className="flex animate-[fade-in_var(--dur-base)_var(--ease-out)] flex-col gap-4">
           <Hero a={a} />
           <div className="flex flex-wrap gap-2">
-            <Button
-              variant="primary"
-              disabled={a.session === "pending"}
-              onClick={() => play([a.id])}
-            >
+            {/* the blue Play is the Play bar's */}
+            <Button disabled={a.session === "pending"} onClick={() => play([a.id])}>
               <Play size={14} strokeWidth={2.25} fill="currentColor" />
               {/* same words as the Play bar: no game anywhere opens Roblox's home screen */}
               {t(own || groupTarget || barDest ? "menu.play" : "playbar.home")}
@@ -870,6 +958,7 @@ function Single({
             multiline
             focusOn="note"
             owner={a.id}
+            pii
             placeholder={t("inspector.notePlaceholder")}
             onCommit={(v) => save({ note: v.trim() ? v : null })}
           />
@@ -898,27 +987,7 @@ function Single({
               />
             </>
           )}
-          <Section title={t("inspector.session")}>
-            <div className="flex items-center gap-2">
-              <p
-                className={clsx(
-                  "flex-1 text-13",
-                  a.session === "expired" ? "text-warn" : "text-text-1",
-                )}
-              >
-                {sessionText(a)}
-              </p>
-              {a.session === "ok" || a.session === "unknown" ? (
-                <Button variant="ghost" onClick={() => void act.validate([a.id])}>
-                  {t("session.validate")}
-                </Button>
-              ) : (
-                <Button onClick={() => void act.signIn(a.id, a.username)}>
-                  {t("menu.signInAgain")}
-                </Button>
-              )}
-            </div>
-          </Section>
+          {!blocked && <Section title={t("inspector.session")}>{session}</Section>}
           {devEnabled && <ExtraField value={a.extra} onCommit={(extra) => save({ extra })} />}
         </div>
       )}
@@ -950,16 +1019,10 @@ function Multi({
     <div className="flex flex-col gap-5 p-[1.375rem]">
       <div className="flex items-center pl-3">
         {picked.slice(0, 6).map((a) => (
-          <Avatar
-            key={a.id}
-            a={a}
-            size={56}
-            round
-            className="-ml-3 ring-3 ring-[var(--glass-panel)]"
-          />
+          <Avatar key={a.id} a={a} size={56} round className="-ml-3 ring-3 ring-[var(--glass)]" />
         ))}
         {picked.length > 6 && (
-          <span className="-ml-3 grid size-14 place-items-center rounded-full bg-surface-3 text-13 font-semibold text-text-2 ring-3 ring-[var(--glass-panel)] tnum">
+          <span className="-ml-3 grid size-14 place-items-center rounded-full bg-surface-3 text-13 font-semibold text-text-2 ring-3 ring-[var(--glass)] tnum">
             +{picked.length - 6}
           </span>
         )}
@@ -968,7 +1031,7 @@ function Multi({
         {t("inspector.selected", { n: picked.length })}
       </h2>
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" onClick={() => play(ids)}>
+        <Button onClick={() => play(ids)}>
           <Play size={14} strokeWidth={2.25} fill="currentColor" />
           {home
             ? t("playbar.homeN", { n: picked.length })
@@ -984,10 +1047,6 @@ function Multi({
           <Wrench size={14} strokeWidth={1.75} />
           {t("menu.tools")}
         </Button>
-        <Button variant="danger" onClick={() => void act.remove(ids)}>
-          <Trash2 size={14} strokeWidth={1.75} />
-          {t("menu.removeN", { n: picked.length })}
-        </Button>
       </div>
       <div className="flex flex-col gap-4 border-t border-hairline pt-5">
         <GroupPicker
@@ -997,6 +1056,16 @@ function Multi({
           onPick={(group) => void act.updateMany(ids, { group })}
         />
         <Swatches value={sameColor} onPick={(color) => void act.updateMany(ids, { color })} />
+      </div>
+      <div className="border-t border-hairline pt-4">
+        <Button
+          variant="ghost"
+          className="-ml-3.5 text-error!"
+          onClick={() => void act.remove(ids)}
+        >
+          <Trash2 size={14} strokeWidth={1.75} />
+          {t("menu.removeN", { n: picked.length })}
+        </Button>
       </div>
     </div>
   );

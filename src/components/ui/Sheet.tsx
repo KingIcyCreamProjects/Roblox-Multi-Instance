@@ -4,15 +4,23 @@ import { useRef, type ReactNode } from "react";
 import { t } from "@/lib/i18n";
 
 /** Scrim of the modal dialogs. It starts below the title bar so the frameless window can still
- * be dragged, minimized, maximized and closed (see `.titlebar` in index.css). */
+ * be dragged, minimized, maximized and closed (see `.titlebar` in index.css). Its shadow, which
+ * takes no clicks, dims the bar with the rest: no line across the window. */
 export const SCRIM =
-  "sheet-fade fixed inset-x-0 top-[var(--titlebar-h)] bottom-0 z-40 bg-[var(--scrim)]";
+  "sheet-fade fixed inset-x-0 top-[var(--titlebar-h)] bottom-0 z-40 bg-[var(--scrim)] shadow-[0_calc(var(--titlebar-h)*-1)_0_0_var(--scrim)]";
 
 /** Dialog.Content props for a dialog opened from store state (no Dialog.Trigger, so Radix would
  * drop focus on body): focus goes back to the opener on close, and pressing the title bar or a
  * toast (`data-modal-pass`) does not close the dialog. */
-export function useModalFocus() {
+export function useModalFocus(open: boolean) {
   const opener = useRef<HTMLElement | null>(null);
+  const was = useRef(false);
+  // Read as it opens: with an autoFocus field inside, Radix finds the focus there already and
+  // never calls onOpenAutoFocus.
+  if (open !== was.current) {
+    was.current = open;
+    if (open) opener.current = document.activeElement as HTMLElement | null;
+  }
   return {
     onOpenAutoFocus: () => {
       opener.current = document.activeElement as HTMLElement | null;
@@ -51,7 +59,7 @@ export function Sheet({
   centered?: boolean;
   children: ReactNode;
 }) {
-  const focus = useModalFocus();
+  const focus = useModalFocus(open);
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
@@ -76,8 +84,8 @@ export function Sheet({
           }}
         >
           <header className="flex items-start gap-3 px-6 pt-6 pb-4">
-            <div className="flex-1">
-              <Dialog.Title className="text-20 font-semibold tracking-[-0.01em] text-text-1">
+            <div className="min-w-0 flex-1">
+              <Dialog.Title className="text-20 font-semibold break-words tracking-[-0.01em] text-text-1">
                 {title}
               </Dialog.Title>
               {description && (
@@ -93,7 +101,7 @@ export function Sheet({
               <X size={16} strokeWidth={1.75} />
             </Dialog.Close>
           </header>
-          <div className="min-h-0 flex-1 overflow-auto px-6 pb-6">{children}</div>
+          <div className="fade-b min-h-0 flex-1 overflow-auto px-6 pb-6">{children}</div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

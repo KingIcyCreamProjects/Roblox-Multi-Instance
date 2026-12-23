@@ -14,7 +14,7 @@ export function EmptyState({
     <div className="grid h-full place-items-center px-8">
       <div className="flex max-w-130 flex-col items-center text-center">
         <span className="grid size-18 place-items-center rounded-panel bg-surface-3 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong),inset_0_1px_0_var(--sheen),var(--shadow-float)]">
-          <Mark size={34} />
+          <Mark size={40} />
         </span>
         <h1 className="mt-6 text-28 leading-tight font-semibold tracking-[-0.02em] text-balance text-text-1">
           {t("empty.title")}

@@ -75,9 +75,18 @@ unsafe fn adapters() -> windows::core::Result<Vec<Gpu>> {
 /// Before a launch: start the Roblox player on card `id`. "" or a card that is gone: Windows
 /// decides (RMI's earlier value is removed). Blocking. Never fails the launch: logs instead.
 pub fn set(data_dir: &Path, id: &str) {
+    let here = || {
+        // SAFETY: plain COM calls; every result is an owned local.
+        unsafe { adapters() }.map(|l| l.iter().any(|g| g.id == id))
+    };
+    // "" loads no graphics drivers
+    let listed = if id.is_empty() { Ok(false) } else { here() };
+    let Ok(listed) = listed.inspect_err(|e| log::warn!("graphics cards not listed: {e}")) else {
+        return; // not listed is not "gone": the choice already written stays
+    };
     let exe = if id.is_empty() {
         None
-    } else if !list().iter().any(|g| g.id == id) {
+    } else if !listed {
         log::warn!("graphics card {id} not found: Windows picks the card for Roblox");
         None
     } else {

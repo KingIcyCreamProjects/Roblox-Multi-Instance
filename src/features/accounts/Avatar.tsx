@@ -25,12 +25,14 @@ export function Avatar({
       data-avatar={a.id}
       aria-hidden
       className={clsx(
-        "inline-grid shrink-0 place-items-center overflow-hidden bg-surface-4 font-semibold text-text-2 shadow-[inset_0_0_0_1px_var(--hairline-strong)] select-none",
+        "inline-grid shrink-0 place-items-center overflow-hidden font-semibold text-text-2 shadow-[inset_0_0_0_1px_var(--hairline-strong)] select-none",
         round ? "rounded-full" : "rounded-control",
         className,
       )}
       // px at 100% UI scale, drawn in rem so it scales with the text
       style={{
+        // opaque: stacked avatars must not show each other's initials
+        background: "linear-gradient(var(--surface-4), var(--surface-4)), var(--glass)",
         width: `${size / 16}rem`,
         height: `${size / 16}rem`,
         fontSize: `${(size * 0.36) / 16}rem`,

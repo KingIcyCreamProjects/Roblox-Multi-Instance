@@ -591,6 +591,7 @@ async fn launch_one_in<H: Host>(
             return Err(Fail::Cancelled);
         }
         if replace_prev {
+            st.watcher.closing(&me);
             match st.platform.close_tracked(&t) {
                 Ok(0) => {}
                 Ok(n) => log::info!("closed {n} previous client(s) of account {me}"),
@@ -760,6 +761,7 @@ fn close_if_paused(st: &AppState, id: &str, tracker: &str) {
             .as_ref()
             .is_some_and(|v| crate::accounts::friend_paused(v.payload(), id));
     if paused {
+        st.watcher.closing(id);
         match st.platform.close_tracked(tracker) {
             Ok(n) => log::info!("paused or moved during launch: closed {n} client(s) of {id}"),
             Err(e) => log::warn!("paused or moved during launch; close failed: {e}"),

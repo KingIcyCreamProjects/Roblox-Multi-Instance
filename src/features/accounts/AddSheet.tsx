@@ -6,6 +6,7 @@ import { CircleAlert, CircleCheck, LogIn } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useUi, type AddTab } from "@/app/store";
 import { toast } from "@/components/Toasts";
+import { Glider } from "@/components/ui/Glider";
 import { Button } from "@/components/ui/Button";
 import { Sheet } from "@/components/ui/Sheet";
 import { call, type AddResult } from "@/lib/ipc";
@@ -38,13 +39,14 @@ export function AddSheet() {
       <Tabs.Root value={tab} onValueChange={(v) => set({ tab: v as AddTab })}>
         <Tabs.List
           aria-label={t("add.title")}
-          className="flex gap-0.5 rounded-control bg-surface-1 p-0.5"
+          className="relative flex gap-0.5 rounded-control bg-surface-1 p-0.5"
         >
+          <Glider />
           {TABS.map(([v, k]) => (
             <Tabs.Trigger
               key={v}
               value={v}
-              className="h-7 flex-1 rounded-chip px-2 text-12 font-medium whitespace-nowrap text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 data-[state=active]:bg-surface-4 data-[state=active]:text-text-1"
+              className="relative h-7 flex-1 rounded-chip px-2 text-12 font-medium whitespace-nowrap text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 data-[state=active]:text-text-1"
             >
               {t(k)}
             </Tabs.Trigger>
@@ -57,10 +59,20 @@ export function AddSheet() {
             <SignIn />
           </Tabs.Content>
           <Tabs.Content value="cookies" forceMount className="data-[state=inactive]:invisible">
-            <Bulk kind="cookies" nonce={nonce} initial={prefillFor === "cookies" ? prefill : ""} />
+            <Bulk
+              kind="cookies"
+              nonce={nonce}
+              initial={prefillFor === "cookies" ? prefill : ""}
+              other={prefillFor === "pending"}
+            />
           </Tabs.Content>
           <Tabs.Content value="pending" forceMount className="data-[state=inactive]:invisible">
-            <Bulk kind="pending" nonce={nonce} initial={prefillFor === "pending" ? prefill : ""} />
+            <Bulk
+              kind="pending"
+              nonce={nonce}
+              initial={prefillFor === "pending" ? prefill : ""}
+              other={prefillFor === "cookies"}
+            />
           </Tabs.Content>
           <Tabs.Content value="import">
             <p className="text-13 text-text-2">{t("add.import.body")}</p>
@@ -194,10 +206,13 @@ function Bulk({
   kind,
   initial,
   nonce,
+  other,
 }: {
   kind: "cookies" | "pending";
   initial: string;
   nonce: number;
+  /** the drop behind this nonce went to the other tab: keep what was typed here */
+  other: boolean;
 }) {
   const id = useId();
   const qc = useQueryClient();
@@ -206,19 +221,21 @@ function Bulk({
   const [err, setErr] = useState<string | null>(null);
   const [results, setResults] = useState<AddResult[] | null>(null);
   const mounted = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true; // StrictMode runs the clean-up once before the first real use
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   // a new open/drop resets the form, but never mid-submit (submit merges it when done)
   const [seen, setSeen] = useState(nonce);
   if (nonce !== seen && !busy) {
     setSeen(nonce);
-    setText(initial);
-    setErr(null);
-    setResults(null);
+    if (!other) {
+      setText(initial);
+      setErr(null);
+      setResults(null);
+    }
   }
   const submit = async () => {
     if (busy || !text.trim()) return;

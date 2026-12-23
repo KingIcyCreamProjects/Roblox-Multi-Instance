@@ -489,6 +489,9 @@ struct Track {
     marked: bool,
     /// Disconnect reason not yet acted on (kept until a reconnect close succeeds).
     reason: Option<u32>,
+    /// Cut off from its server since its last join, or closed by the watcher: down for the farm
+    /// summary, though the client may still show its error screen.
+    lost: bool,
     /// A log pick was tried: a client first seen past `LOG_AFTER_MS` still gets one.
     looked: bool,
 }
@@ -515,6 +518,7 @@ impl Track {
         self.start_place = None;
         self.marked = false;
         self.reason = None;
+        self.lost = false;
     }
 
     /// The last join was a plain public join of the start place, so its jobId is rejoinable.
@@ -642,6 +646,20 @@ fn read_new(p: &Path, pos: &mut u64) -> Option<(String, bool)> {
     Some((String::from_utf8_lossy(&b[..end]).into_owned(), cut))
 }
 
+/// The client left by its own way out (its window closed, by the owner or by RMI): it logs this
+/// at the very end. A crashed or killed one does not.
+fn closed_normally(log: &Path) -> bool {
+    let tail = || {
+        let mut f = std::fs::File::open(log).ok()?;
+        let len = f.metadata().ok()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(64 << 10))).ok()?;
+        let mut b = Vec::new();
+        f.read_to_end(&mut b).ok()?;
+        Some(String::from_utf8_lossy(&b).contains("[FLog::SingleSurfaceApp] shutDown"))
+    };
+    tail().unwrap_or(false)
+}
+
 /// Player/crash logs with creation time in ms.
 fn logs_created() -> Vec<(PathBuf, i64)> {
     log_dirs()
@@ -657,6 +675,15 @@ fn logs_created() -> Vec<(PathBuf, i64)> {
             Some((e.path(), ms as i64))
         })
         .collect()
+}
+
+#[cfg(windows)]
+fn client_memory(p: &sysinfo::Process) -> u64 {
+    crate::platform::windows::private_bytes(p.pid().as_u32())
+}
+#[cfg(not(windows))]
+fn client_memory(p: &sysinfo::Process) -> u64 {
+    p.memory()
 }
 
 impl Scanner {
@@ -745,6 +772,7 @@ impl Scanner {
             });
         let unlocked = vault_snap.is_some();
         // Pass 2: memory only for Roblox clients.
+        #[cfg(not(windows))]
         if !pids.is_empty() {
             self.sys.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&pids),
@@ -764,14 +792,9 @@ impl Scanner {
                 Some((
                     pid_u,
                     started,
-                    // Windows: PagefileUsage = private bytes; working set shrinks when idle.
-                    // Linux and macOS: virtual size is address space (many GB); resident is
-                    // the real use.
-                    if cfg!(windows) {
-                        p.virtual_memory()
-                    } else {
-                        p.memory()
-                    } / (1024 * 1024),
+                    // Windows: private bytes; the working set shrinks when idle.
+                    // Linux and macOS: resident is the real use (virtual size is many GB).
+                    client_memory(p) / (1024 * 1024),
                     info,
                 ))
             })
@@ -787,6 +810,13 @@ impl Scanner {
             let alive = keys.contains(k);
             if !alive {
                 emit_rect(app, &cfg, t);
+                if let Some((id, _)) = t
+                    .account
+                    .as_ref()
+                    .filter(|_| t.log.as_deref().is_some_and(closed_normally))
+                {
+                    w.closing(id);
+                }
                 super::lock(&w.shared)
                     .fires
                     .remove(&format!("pid:{}:{}", k.0, k.1));
@@ -832,6 +862,7 @@ impl Scanner {
                     start_place: None,
                     marked: false,
                     reason: None,
+                    lost: false,
                     looked: false,
                 });
         }
@@ -948,7 +979,9 @@ impl Scanner {
                         t.start_place.get_or_insert(j.0);
                         t.last_join = Some(j);
                         t.reason = None; // a later join supersedes an old disconnect
+                        t.lost = false;
                     }
+                    t.lost |= r.is_some_and(|r| r != super::rules::REASON_LEFT);
                     t.reason = r.or(t.reason);
                     reason = r;
                     let new = self.rules.state_of(&text, t.srv);
@@ -1022,6 +1055,9 @@ impl Scanner {
             if paused {
                 // Drop it: a later unpause or take-back must not fire a stale rejoin.
                 t.reason = None;
+                if let Some((id, _)) = t.account.as_ref().filter(|_| t.lost) {
+                    w.closing(id);
+                }
             }
             // Kicked because the account joined elsewhere (another device, a hand-over):
             // auto-relaunch must not start it here again and kick that session in turn.
@@ -1192,6 +1228,7 @@ impl Scanner {
             log::info!("watcher: closing pid {pid} ({who}) by rule {}", rule.id());
             match close_verified(*pid, *started) {
                 Ok(true) => {
+                    t.lost = true;
                     // Only a successful close counts toward the cooldown.
                     super::lock(&w.shared)
                         .fires
@@ -1218,6 +1255,15 @@ impl Scanner {
             }
             sh.clients = infos;
             sh.last_fired.extend(fired.iter().copied());
+        }
+        let playing = self
+            .tracks
+            .values()
+            .filter(|t| !t.lost)
+            .filter_map(|t| Some(t.account.as_ref()?.0.clone()))
+            .collect();
+        if super::lock(&w.farm).scan(crate::vault::mono_now(), &playing) {
+            crate::commands::state_changed(app, &["farm"]);
         }
         if !fired.is_empty() {
             crate::commands::state_changed(app, &["watcherStatus"]);
@@ -1387,6 +1433,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_client_that_left_by_itself_logs_its_shutdown() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.log");
+        std::fs::write(&p, "x\n1,2,3,6 [FLog::SingleSurfaceApp] shutDown:\nbye\n").unwrap();
+        assert!(super::closed_normally(&p));
+        std::fs::write(&p, "x\n1,2,3,6 [FLog::Network] Lost connection\n").unwrap();
+        assert!(!super::closed_normally(&p), "crashed or killed");
+        assert!(!super::closed_normally(&d.path().join("nope.log")));
+    }
+
+    #[test]
     fn read_new_missing_file_is_none() {
         let d = tempfile::tempdir().unwrap();
         assert!(read_new(&d.path().join("nope.log"), &mut 0).is_none());
@@ -1468,6 +1525,7 @@ mod tests {
             start_place,
             marked,
             reason: Some(277),
+            lost: true,
             looked: true,
         }
     }

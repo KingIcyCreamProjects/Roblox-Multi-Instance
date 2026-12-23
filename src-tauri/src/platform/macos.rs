@@ -311,30 +311,75 @@ impl Platform for MacOs {
         (s >= 0.0).then_some((s * 1000.0) as u64)
     }
 
-    fn nudge(&self) -> usize {
+    fn nudge(&self, skip: &[u32]) -> (Vec<u32>, bool) {
         if !ax::trusted(false) {
-            return 0;
+            return (vec![], false);
         }
         let prev = ax::frontmost_pid();
-        let mut n = 0;
-        for (pid, _, _) in players() {
-            if self.idle_ms().is_some_and(|ms| ms < 1000) {
-                break;
+        let forward = |pid| {
+            let ok = ax::activate(pid);
+            if ok {
+                std::thread::sleep(Duration::from_millis(150)); // let it come forward
             }
-            if !ax::activate(pid) {
-                continue;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(150)); // let it come forward
-            if ax::frontmost_pid() == Some(pid) {
+            ok
+        };
+        let press = |pid| {
+            let ok = ax::frontmost_pid() == Some(pid);
+            if ok {
                 keys::space();
-                n += 1;
             }
-        }
+            ok
+        };
+        let pids = players()
+            .into_iter()
+            .map(|(pid, _, _)| pid)
+            .filter(|pid| !skip.contains(pid));
+        let r = nudge_round(pids, || self.idle_ms(), Instant::now, forward, press);
         if let Some(p) = prev {
             ax::activate(p);
         }
-        n
+        r
     }
+}
+
+/// Bring each client `forward` and `press` Space in it, until the user is back. Returns the ones
+/// that got it, and whether the user ended the round before the last one.
+fn nudge_round(
+    pids: impl Iterator<Item = u32>,
+    idle_ms: impl Fn() -> Option<u64>,
+    now: impl Fn() -> Instant,
+    forward: impl Fn(u32) -> bool,
+    press: impl Fn(u32) -> bool,
+) -> (Vec<u32>, bool) {
+    let mut done = vec![];
+    let mut ours: Option<Instant> = None;
+    let back = |ours: Option<Instant>| {
+        idle_ms().is_some_and(|ms| user_input(ms, ours.map(|t| now().duration_since(t))))
+    };
+    for pid in pids {
+        if back(ours) {
+            return (done, true);
+        }
+        if !forward(pid) {
+            continue;
+        }
+        if back(ours) {
+            return (done, true); // typing now: Space would land in the middle of it
+        }
+        if press(pid) {
+            ours = Some(now());
+            done.push(pid);
+        }
+    }
+    (done, false)
+}
+
+/// The last input, `idle_ms` ago, was the user's. macOS counts RMI's own Space as input too:
+/// `ours` is the time since that, and only something newer is the user (60 ms of slack for the
+/// clock and the wait inside `keys::space`). Else the first client's Space ended the round and
+/// the others were never nudged.
+fn user_input(idle_ms: u64, ours: Option<Duration>) -> bool {
+    idle_ms < 1000 && ours.is_none_or(|d| u128::from(idle_ms) + 60 < d.as_millis())
 }
 
 /// Synthetic Space for anti-AFK (needs the Accessibility permission).
@@ -643,5 +688,56 @@ mod tests {
         let uri = "roblox-player:1+launchmode:play+browsertrackerid:42";
         assert_eq!(launch_args(uri), ["-protocolString", uri]);
         assert!(has_tracker(&launch_args(uri).join(" "), "42"));
+    }
+
+    #[test]
+    fn a_nudge_round_reaches_every_client_until_the_user_is_back() {
+        use std::cell::{Cell, RefCell};
+        // the user types at `types_at` (ms); macOS sees RMI's Space as input as well
+        let round = |types_at: Option<u64>| {
+            let (start, ms, last) = (Instant::now(), Cell::new(60_000u64), Cell::new(0u64));
+            let got = RefCell::new(Vec::new());
+            let pass = |by: u64| {
+                if let Some(t) = types_at.filter(|t| (ms.get()..ms.get() + by).contains(t)) {
+                    last.set(t);
+                }
+                ms.set(ms.get() + by);
+            };
+            let (done, cut) = nudge_round(
+                [1, 2, 3, 4].into_iter(),
+                || Some(ms.get() - last.get()),
+                || start + Duration::from_millis(ms.get()),
+                |pid| {
+                    pass(150);
+                    pid != 3 // this one does not come forward
+                },
+                |pid| {
+                    pass(90); // key down, key up, as in `keys::space`
+                    last.set(ms.get());
+                    pass(90);
+                    got.borrow_mut().push(pid);
+                    true
+                },
+            );
+            assert_eq!(done, got.into_inner());
+            assert_eq!(cut, types_at.is_some());
+            done
+        };
+        assert_eq!(round(None), [1, 2, 4]);
+        // client 1 takes 330 ms; typing while client 2 comes forward stops it there
+        assert_eq!(round(Some(60_430)), [1]);
+        assert_eq!(round(Some(60_010)), [0u32; 0]);
+    }
+
+    #[test]
+    fn rmis_own_space_does_not_end_the_nudge_round() {
+        let ms = Duration::from_millis;
+        assert!(user_input(300, None), "the user, before the first client");
+        assert!(!user_input(1000, None), "left alone");
+        // the last input is RMI's Space (sent up to 90 ms before `ours` starts)
+        assert!(!user_input(90, Some(ms(1))));
+        assert!(!user_input(240, Some(ms(150))));
+        // the user typed after it
+        assert!(user_input(20, Some(ms(150))));
     }
 }

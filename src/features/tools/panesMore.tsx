@@ -7,6 +7,7 @@ import { openExternal } from "@/features/accounts/AccountMenu";
 import { label } from "@/features/accounts/model";
 import { Outfits } from "@/features/discover/Outfits";
 import { copyText } from "@/features/discover/shared";
+import { Confirm } from "@/features/settings/controls";
 import { call } from "@/lib/ipc";
 import { fmtInt, LOCALE, t } from "@/lib/i18n";
 import { Field, Form, Go, ids, inp, USER } from "./panes";
@@ -82,7 +83,6 @@ export function PrivacyPane() {
   );
   const [follow, setFollow] = useState<string>();
   const [invite, setInvite] = useState<string>();
-  const [none, setNone] = useState(false);
   const b = useBatchAction();
   const batch = accounts.length > 1;
   return (
@@ -98,14 +98,7 @@ export function PrivacyPane() {
           set: (v: string) => void,
         ) => (
           <Field label={lbl}>
-            <select
-              className={inp}
-              value={value}
-              onChange={(e) => {
-                set(e.target.value);
-                setNone(false);
-              }}
-            >
+            <select className={inp} value={value} onChange={(e) => set(e.target.value)}>
               {batch && <option value="">{t("tools.priv.keep")}</option>}
               {opts.map((o) => (
                 <option key={o.value} value={o.value}>
@@ -120,7 +113,6 @@ export function PrivacyPane() {
         return (
           <Form
             onSubmit={() => {
-              if (!f && !i) return setNone(true);
               void b
                 .run((batchId) =>
                   call("tool_privacy_set", {
@@ -130,22 +122,18 @@ export function PrivacyPane() {
                     ...(i && { privateServerInvite: i }),
                   }),
                 )
-                .then((r) => {
+                .then(async (r) => {
                   if (!r || r.some((x) => !x.ok)) return;
-                  setFollow(undefined);
-                  setInvite(undefined);
-                  void qc.invalidateQueries({ queryKey: ["tool", "privacy", accounts[0].id] });
+                  // the new values first: dropping the picks before showed the old ones again
+                  await qc.invalidateQueries({ queryKey: ["tool", "privacy", accounts[0].id] });
+                  setFollow((v) => (v === follow ? undefined : v));
+                  setInvite((v) => (v === invite ? undefined : v));
                 });
             }}
           >
             {sel(t("tools.priv.follow"), fv, d.followOptions, setFollow)}
             {sel(t("tools.priv.invite"), iv, d.privateServerInviteOptions, setInvite)}
             <Go disabled={b.busy || (!f && !i)}>{t("tools.priv.cta")}</Go>
-            {none && (
-              <p role="alert" className="text-13 text-error">
-                {t("tools.priv.nothing")}
-              </p>
-            )}
             <BatchView b={b} />
           </Form>
         );
@@ -162,31 +150,32 @@ export function Sessions() {
     <div className="flex max-w-[420px] flex-col gap-4">
       <p className="text-13 text-text-2">{t("tools.sess.body")}</p>
       {ask ? (
-        <div role="group" aria-label={t("tools.sess.confirm")} className="flex flex-col gap-3">
-          <p className="text-14 text-text-1">{t("tools.sess.confirm")}</p>
-          <div className="flex gap-2">
-            <Button
-              variant="danger"
-              disabled={a.busy}
-              onClick={() =>
-                // the confirm closes on any outcome; the result shows in Status
-                void a
-                  .run(
-                    () => call("tool_signout_others", { accountId: accounts[0].id }),
-                    t("tools.sess.ok"),
-                  )
-                  .then(() => setAsk(false))
-              }
-            >
-              {t("tools.sess.yes")}
-            </Button>
-            <Button variant="ghost" disabled={a.busy} onClick={() => setAsk(false)}>
-              {t("tools.cancel")}
-            </Button>
-          </div>
-        </div>
+        <Confirm
+          ask={t("tools.sess.confirm")}
+          yes={t("tools.sess.yes")}
+          back="tools-sess"
+          busy={a.busy}
+          onNo={() => setAsk(false)}
+          onYes={() =>
+            // the confirm closes on any outcome; the result shows in Status
+            void a
+              .run(
+                () => call("tool_signout_others", { accountId: accounts[0].id }),
+                t("tools.sess.ok"),
+              )
+              .then(() => setAsk(false))
+          }
+        />
       ) : (
-        <Button className="self-start" disabled={a.busy} onClick={() => setAsk(true)}>
+        <Button
+          id="tools-sess"
+          className="self-start"
+          disabled={a.busy}
+          onClick={() => {
+            a.reset();
+            setAsk(true);
+          }}
+        >
           {t("tools.sess.cta")}
         </Button>
       )}
@@ -250,12 +239,14 @@ export function Blocks() {
     !batch,
   );
   const refresh = () => void qc.invalidateQueries({ queryKey: ["tool", "blocked", id] });
-  const run = (name: string, block: boolean) =>
-    b
+  const run = (name: string, block: boolean) => {
+    x.reset(); // "Unblocked 2 users." is about the list before this one
+    return b
       .run((batchId) =>
         call("tool_block", { batchId, accountIds: ids(accounts), username: name, block }),
       )
       .then((r) => r && refresh());
+  };
   const valid = USER.test(u.trim());
   // block and unblock-all share one busy flag: never both at once on the same account
   const busy = b.busy || x.busy;
@@ -278,23 +269,81 @@ export function Blocks() {
         <BatchView b={b} />
       </Form>
       {!batch && (
-        <section aria-label={t("tools.bl.list")} className="flex flex-col">
+        <section aria-label={t("tools.bl.list")} className="flex flex-col gap-2">
           <Q q={list}>
-            {(rows) =>
-              rows.length === 0 ? (
-                <p className="text-13 text-text-3">{t("tools.bl.none")}</p>
-              ) : (
-                <>
+            {(rows) => (
+              <>
+                <div className="flex min-h-8 items-center gap-3">
+                  {ask && rows.length > 0 ? (
+                    <Confirm
+                      ask={t("tools.bl.allConfirm", { n: rows.length })}
+                      yes={t("tools.bl.all")}
+                      back="tools-unblock"
+                      busy={busy}
+                      onNo={() => setAsk(false)}
+                      onYes={() =>
+                        void x
+                          .run(
+                            () => call("tool_unblock_all", { accountId: id }),
+                            "",
+                            (r) => {
+                              setDone(r);
+                              refresh();
+                            },
+                          )
+                          .then(() => setAsk(false))
+                      }
+                    />
+                  ) : (
+                    <>
+                      <h4 className="flex-1 text-13 font-medium text-text-1">
+                        {t("tools.bl.list")}{" "}
+                        <span className="font-normal text-text-3 tnum">{rows.length || ""}</span>
+                      </h4>
+                      {rows.length > 0 && (
+                        <Button
+                          id="tools-unblock"
+                          sm
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => setAsk(true)}
+                        >
+                          {t("tools.bl.all")}
+                        </Button>
+                      )}
+                    </>
+                  )}
+                </div>
+                <Status s={x.s} />
+                {done !== null && x.s.k === "ok" && (
+                  <>
+                    <p role="status" className="text-13 text-text-1">
+                      {t("tools.bl.allDone", { n: done.count })}
+                    </p>
+                    {done.failed > 0 && (
+                      <p role="alert" className="text-13 text-error">
+                        {t("tools.bl.allFailed", { n: done.failed })}
+                      </p>
+                    )}
+                    {done.truncated && (
+                      <p className="text-13 text-text-2">{t("tools.bl.allMore")}</p>
+                    )}
+                  </>
+                )}
+                {rows.length === 0 ? (
+                  <p className="text-13 text-text-3">{t("tools.bl.none")}</p>
+                ) : (
                   <ul className="flex flex-col">
                     {rows.map((r) => (
                       <li
                         key={r.userId}
-                        className="flex h-10 items-center gap-3 border-t border-hairline first:border-t-0"
+                        className="flex h-10 items-center gap-3 border-t border-hairline"
                       >
                         <span data-pii className="min-w-0 flex-1 truncate text-13 text-text-1">
                           {r.displayName} <span className="text-text-3">@{r.username}</span>
                         </span>
                         <Button
+                          sm
                           variant="ghost"
                           aria-label={t("tools.bl.unblockOne", { name: r.username })}
                           disabled={busy}
@@ -305,65 +354,9 @@ export function Blocks() {
                       </li>
                     ))}
                   </ul>
-                  {ask ? (
-                    <div
-                      role="group"
-                      aria-label={t("tools.bl.all")}
-                      className="mt-3 flex items-center gap-2"
-                    >
-                      <span className="flex-1 text-13 text-text-1">
-                        {t("tools.bl.allConfirm", { n: rows.length })}
-                      </span>
-                      <Button
-                        variant="danger"
-                        disabled={busy}
-                        onClick={() =>
-                          void x
-                            .run(
-                              () => call("tool_unblock_all", { accountId: id }),
-                              "",
-                              (r) => {
-                                setDone(r);
-                                refresh();
-                              },
-                            )
-                            .then(() => setAsk(false))
-                        }
-                      >
-                        {t("tools.bl.all")}
-                      </Button>
-                      <Button variant="ghost" disabled={x.busy} onClick={() => setAsk(false)}>
-                        {t("tools.cancel")}
-                      </Button>
-                    </div>
-                  ) : (
-                    <Button
-                      className="mt-3 self-start"
-                      disabled={x.busy}
-                      onClick={() => setAsk(true)}
-                    >
-                      {t("tools.bl.all")}
-                    </Button>
-                  )}
-                  <Status s={x.s} />
-                  {done !== null && x.s.k === "ok" && (
-                    <>
-                      <p role="status" className="mt-2 text-13 text-text-1">
-                        {t("tools.bl.allDone", { n: done.count })}
-                      </p>
-                      {done.failed > 0 && (
-                        <p role="alert" className="text-13 text-error">
-                          {t("tools.bl.allFailed", { n: done.failed })}
-                        </p>
-                      )}
-                      {done.truncated && (
-                        <p className="text-13 text-text-2">{t("tools.bl.allMore")}</p>
-                      )}
-                    </>
-                  )}
-                </>
-              )
-            }
+                )}
+              </>
+            )}
           </Q>
         </section>
       )}
@@ -439,10 +432,13 @@ export function Robux() {
           </p>
         )}
       </Q>
-      <Button disabled={q.isFetching} onClick={() => void q.refetch()}>
-        <RefreshCw size={14} strokeWidth={1.75} />
-        {t("tools.rbx.refresh")}
-      </Button>
+      {/* a failed read has its own Try again */}
+      {!q.isError && (
+        <Button disabled={q.isFetching} onClick={() => void q.refetch()}>
+          <RefreshCw size={14} strokeWidth={1.75} />
+          {t("tools.rbx.refresh")}
+        </Button>
+      )}
     </div>
   );
 }

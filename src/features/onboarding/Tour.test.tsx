@@ -248,3 +248,17 @@ test("the Windows Security command doubles apostrophes in the folder path", asyn
     screen.getByText("Add-MpPreference -ExclusionPath 'C:/Users/O''Brien/RMI'"),
   ).toBeInTheDocument();
 });
+
+test("Back to the first step hands the focus to Next, as Back goes away", async () => {
+  await call("settings_set", { patch: { onboarding: { tourDone: false, tourSeen: [] } } });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Tour caps={caps("windows")} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: t("tour.next") }));
+  const back = screen.getByRole("button", { name: t("tour.back") });
+  back.focus();
+  fireEvent.click(back);
+  expect(screen.getByRole("button", { name: t("tour.next") })).toHaveFocus();
+});

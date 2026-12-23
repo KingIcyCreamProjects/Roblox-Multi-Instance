@@ -9,12 +9,14 @@ import {
 } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Copy, LayoutGrid, List, MapPin, Play, Search, Server, Star, X } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { useUi } from "@/app/store";
+import { Glider } from "@/components/ui/Glider";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { usePlay } from "@/features/playbar/usePlay";
 import { call, type GameTile } from "@/lib/ipc";
+import { flow } from "@/lib/flow";
 import { t } from "@/lib/i18n";
 import { reportError } from "@/lib/report";
 import { removedToast } from "./Favorites";
@@ -26,13 +28,14 @@ import {
   fmtPct,
   PanelEmpty,
   PanelTitle,
-  pickedCls,
+  pickRowCls,
   Quiet,
   Split,
   sendToBar,
   Thumb,
   useDebounced,
   useDiscover,
+  useKept,
 } from "./shared";
 
 export function useGames(query: string) {
@@ -52,8 +55,9 @@ export function useGames(query: string) {
 }
 
 export function Games() {
-  const [q, setQ] = useState("");
-  const [pick, setPick] = useState<number>();
+  const [q, setQ] = useKept("games.q", "");
+  const [pick, setPick] = useKept<number | undefined>("games.pick", undefined);
+  const box = useRef<HTMLInputElement>(null);
   const query = useDebounced(q.trim(), 350);
   const mode = useDiscover((d) => d.gamesView);
   const res = useGames(query);
@@ -62,9 +66,17 @@ export function Games() {
   const selPick = cur?.placeId;
 
   let body;
-  if (res.isPending) body = mode === "grid" ? <ShelfSkeleton /> : <ListSkeleton />;
+  // the old results were empty: not yet an answer to the new search
+  if (res.isPending || (res.isPlaceholderData && !games.length))
+    body = mode === "grid" ? <ShelfSkeleton /> : <ListSkeleton />;
   else if (res.isError && !games.length)
-    body = <ErrorLine message={t("games.loadErr")} retry={() => void res.refetch()} />;
+    body = (
+      <ErrorLine
+        message={t("games.loadErr")}
+        busy={res.isFetching}
+        retry={() => void res.refetch()}
+      />
+    );
   else if (!games.length)
     body = <Quiet>{query ? t("games.noMatch", { q: query }) : t("games.none")}</Quiet>;
   else
@@ -78,12 +90,18 @@ export function Games() {
         {res.isError && (
           <ErrorLine
             message={t("games.loadErr")}
+            busy={res.isFetching}
             retry={() => void (res.hasNextPage ? res.fetchNextPage() : res.refetch())}
           />
         )}
         {res.hasNextPage && !res.isError && (
           <div className="flex justify-center pt-8">
-            <Button disabled={res.isFetchingNextPage} onClick={() => void res.fetchNextPage()}>
+            {/* aria-disabled: a disabled button would drop the keyboard focus on every page */}
+            <Button
+              aria-disabled={res.isFetching}
+              className="aria-disabled:opacity-40"
+              onClick={() => !res.isFetching && void res.fetchNextPage()}
+            >
               {res.isFetchingNextPage ? t("games.loadingMore") : t("games.loadMore")}
             </Button>
           </div>
@@ -99,9 +117,10 @@ export function Games() {
             size={14}
             strokeWidth={1.75}
             aria-hidden
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-text-3"
+            className="pointer-events-none absolute top-1/2 left-[10px] -translate-y-1/2 text-text-3"
           />
           <input
+            ref={box}
             type="search"
             aria-label={t("games.search")}
             placeholder={t("games.search")}
@@ -109,13 +128,16 @@ export function Games() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => e.key === "Escape" && q && (e.stopPropagation(), setQ(""))}
-            className="h-8 w-full rounded-control bg-field pr-8 pl-8 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] transition-shadow duration-[var(--dur-quick)] placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] [&::-webkit-search-cancel-button]:hidden"
+            className="h-8 w-full rounded-control bg-field pr-8 pb-0.5 pl-8 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] transition-shadow duration-[var(--dur-quick)] placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] [&::-webkit-search-cancel-button]:hidden"
           />
           {q && (
             <button
               type="button"
               aria-label={t("games.clear")}
-              onClick={() => setQ("")}
+              onClick={() => {
+                setQ("");
+                box.current?.focus();
+              }}
               className="absolute top-1/2 right-1 inline-grid size-6 -translate-y-1/2 place-items-center rounded-chip text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 hover:text-text-1"
             >
               <X size={12} strokeWidth={1.75} />
@@ -127,21 +149,22 @@ export function Games() {
           value={mode}
           onValueChange={(v) => v && useDiscover.setState({ gamesView: v as "grid" | "list" })}
           aria-label={t("games.view")}
-          className="flex gap-0.5 rounded-full bg-surface-3 p-0.5 shadow-[inset_0_0_0_1px_var(--hairline)]"
+          className="relative flex gap-0.5 rounded-full bg-surface-3 p-0.5 shadow-[inset_0_0_0_1px_var(--hairline)]"
         >
+          <Glider />
           {(
             [
               ["list", List, "games.viewList"],
               ["grid", LayoutGrid, "games.viewGrid"],
             ] as const
           ).map(([v, Icon, label]) => (
-            // the same styled tooltip as IconButton, not a bare title
+            // the same styled tooltip as IconButton, not a bare title (it owns data-state: aria-checked)
             <Tooltip.Root key={v}>
               <Tooltip.Trigger asChild>
                 <ToggleGroup.Item
                   value={v}
                   aria-label={t(label)}
-                  className="inline-grid h-7 w-9 place-items-center rounded-full text-text-3 transition-colors duration-[var(--dur-quick)] hover:text-text-1 data-[state=on]:bg-surface-4 data-[state=on]:text-text-1"
+                  className="relative inline-grid h-7 w-9 place-items-center rounded-full text-text-3 transition-colors duration-[var(--dur-quick)] hover:text-text-1 aria-checked:text-text-1"
                 >
                   <Icon size={14} strokeWidth={1.75} />
                 </ToggleGroup.Item>
@@ -158,7 +181,14 @@ export function Games() {
           ))}
         </ToggleGroup.Root>
       </div>
-      <div aria-busy={res.isFetching} className="min-h-0 flex-1 overflow-auto pb-2">
+      <div
+        aria-busy={res.isFetching}
+        className={clsx(
+          "fade-b min-h-0 flex-1 overflow-auto pb-6 transition-opacity duration-[var(--dur-base)]",
+          // still the last search's games
+          res.isPlaceholderData && games.length > 0 && "opacity-50",
+        )}
+      >
         {res.isPending && (
           <span role="status" className="sr-only">
             {t("games.loading")}
@@ -208,13 +238,15 @@ const Shelf = memo(function Shelf({
 }) {
   return (
     <ul className={SHELF} aria-label={t("games.results")}>
+      <Glider className="pill-soft" />
       {games.map((g, i) => (
-        <li key={`${g.placeId}-${i}`}>
+        <li key={`${g.placeId}-${i}`} ref={flow}>
           <button
             type="button"
             aria-pressed={pick === g.placeId}
             onClick={() => onPick(g.placeId)}
-            className={clsx(pickedCls(pick === g.placeId), "block w-full p-2")}
+            data-hov
+            className={clsx(pickRowCls, "block w-full p-2")}
           >
             <Thumb src={g.thumbnail} className="aspect-video rounded-chip" />
             <span className="mt-2 block truncate text-13 font-medium text-text-1">{g.name}</span>
@@ -237,16 +269,15 @@ const Rows = memo(function Rows({
 }) {
   return (
     <ul aria-label={t("games.results")} className="flex flex-col gap-0.5">
+      <Glider className="pill-soft" />
       {games.map((g, i) => (
-        <li key={`${g.placeId}-${i}`}>
+        <li key={`${g.placeId}-${i}`} ref={flow}>
           <button
             type="button"
             aria-pressed={pick === g.placeId}
             onClick={() => onPick(g.placeId)}
-            className={clsx(
-              pickedCls(pick === g.placeId),
-              "flex h-14 w-full items-center gap-3 px-3",
-            )}
+            data-hov
+            className={clsx(pickRowCls, "flex h-14 w-full items-center gap-3 px-3")}
           >
             <Thumb src={g.icon ?? g.thumbnail} className="size-9 shrink-0 rounded-chip" />
             <span className="min-w-0 flex-1">
@@ -309,6 +340,7 @@ const Details = memo(function Details({ g }: { g: GameTile }) {
         </div>
         <IconButton
           label={fav ? t("games.unfavorite") : t("games.favorite")}
+          className="-mt-1.5 -mr-2"
           aria-busy={favBusy || undefined}
           // busy blocks the click without the disabled dim: the star must not blink on every save
           disabled={!favs && !favsErr}

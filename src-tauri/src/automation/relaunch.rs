@@ -264,6 +264,13 @@ impl Engine {
         was
     }
 
+    /// Whether `account` was up at the last tick.
+    fn was_up(&self, account: &str) -> bool {
+        self.st
+            .get(&k(account))
+            .is_some_and(|s| s.prev_up == Some(true))
+    }
+
     /// Current epoch; hand it back to `finished`/`retry`.
     pub fn epoch(&self) -> u64 {
         self.epoch
@@ -599,6 +606,7 @@ async fn relaunch<H: Host>(h: H, r: Relaunch) {
             return;
         }
     }
+    h.st().watcher.dropped(&r.id);
     let (h2, id2) = (h.clone(), r.id.clone());
     let started =
         tokio::task::spawn_blocking(move || start_batch(&h2, vec![id2], bar, given, false))
@@ -860,8 +868,14 @@ impl Loop {
                     cfg.enabled = false;
                 }
                 let up = if let Some(ref presence) = presence {
-                    acct.and_then(|a| presence.get(&a.1))
-                        .is_some_and(|p| p.state == PresenceState::InGame)
+                    // No entry = not asked yet (a lock empties the map; the first answer after
+                    // it can take a while or fail): keep the last state, that is not a fall.
+                    acct.is_some_and(|a| {
+                        presence.get(&a.1).map_or_else(
+                            || e.was_up(&account),
+                            |p| p.state == PresenceState::InGame,
+                        )
+                    })
                 } else {
                     connected
                 };
@@ -995,9 +1009,14 @@ impl Loop {
             }
         }
         let h2 = h.clone();
+        let ids: HashMap<String, String> =
+            accts.iter().map(|a| (a.2.clone(), a.1.clone())).collect();
         let failed = tokio::task::spawn_blocking(move || {
             let mut failed = vec![];
             for (pid, t) in close {
+                if let Some(id) = ids.get(&t) {
+                    h2.st().watcher.closing(id);
+                }
                 // Verified close of this pid only: re-checked as this tracker's player.
                 match h2.st().platform.close_pid(pid, &t) {
                     Ok(true) => log::info!("client helper closed pid {pid}"),
@@ -1531,8 +1550,12 @@ mod tests {
     }
 
     fn in_game() -> Presence {
+        presence(PresenceState::InGame)
+    }
+
+    fn presence(state: PresenceState) -> Presence {
         Presence {
-            state: PresenceState::InGame,
+            state,
             place_id: None,
             universe_id: None,
             game_name: None,
@@ -1653,7 +1676,38 @@ mod tests {
             .unwrap()
             .insert("A".into(), in_game());
         assert!(poll(&mut l, &h, true).await.is_empty());
-        h.0.accounts.presence.lock().unwrap().clear();
+        h.0.accounts
+            .presence
+            .lock()
+            .unwrap()
+            .insert("A".into(), presence(PresenceState::Online));
+        assert_eq!(poll(&mut l, &h, true).await, ["A"]);
+    }
+
+    /// A lock empties the presence map. Until the first answer after the unlock (slow, 429, no
+    /// internet) nothing is known: that is no fall, and the running client stays.
+    #[tokio::test(start_paused = true)]
+    async fn loop_presence_unknown_after_unlock_is_not_a_fall() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, p) = fixture(d.path());
+        set(&h, "/relaunch/usePresence", json!(true));
+        let mut l = Loop::default();
+        arm(&h, "Alice", 0);
+        p.set(&[(1, TA)]);
+        let put = |s| {
+            let mut g = h.0.accounts.presence.lock().unwrap();
+            g.insert("A".into(), presence(s));
+        };
+        put(PresenceState::InGame);
+        poll(&mut l, &h, true).await;
+        let v = h.0.vault.lock().unwrap().take();
+        h.0.accounts.on_lock_mem();
+        poll(&mut l, &h, true).await;
+        *h.0.vault.lock().unwrap() = v;
+        assert!(poll(&mut l, &h, true).await.is_empty());
+        assert_eq!(pending(&h, "Alice"), Value::Null);
+        // The first answer decides: it left the game meanwhile.
+        put(PresenceState::Online);
         assert_eq!(poll(&mut l, &h, true).await, ["A"]);
     }
 

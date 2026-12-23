@@ -282,13 +282,16 @@ fn close_late<H: Host>(h: H, late: Vec<((u64, String, String), u64)>, before: Ve
                 now.iter()
                     .any(|c| c.1 == a.2 && !before.iter().any(|b| b.0 == c.0))
             });
+            // a close that had to be tried again and shows no client any more: it worked
             left = wait;
+            left.retain(|(a, _)| !warned.contains(&a.0));
             for ((uid, id, tracker), g) in shown {
                 // another computer runs it: no automated launch brings it back here
                 st.automation.hand_over(std::slice::from_ref(&id));
                 if let Some(a) = saved(st).into_iter().flatten().find(|a| a.0 == uid) {
                     relaunch(st).quiet(&a.1);
                 }
+                st.watcher.closing(&id);
                 // closed only once the process list shows it gone; else tried again
                 let closed = matches!(st.platform.close_tracked(&tracker), Ok(n) if n > 0)
                     && st
@@ -306,7 +309,7 @@ fn close_late<H: Host>(h: H, late: Vec<((u64, String, String), u64)>, before: Ve
                 }
             }
         }
-        if !left.is_empty() && !warned.is_empty() {
+        if left.iter().any(|(a, _)| warned.contains(&a.0)) {
             log::warn!("remote: a late sent account may run here and where it was sent from");
         }
     };
@@ -505,8 +508,9 @@ pub(crate) fn release(st: &AppState, ids: &[u64]) -> Option<Vec<u64>> {
     };
     for chunk in to_close.chunks(8) {
         std::thread::scope(|s| {
-            for (_, user, tracker, _) in chunk {
+            for (_, user, tracker, id) in chunk {
                 s.spawn(move || {
+                    st.watcher.closing(id);
                     if let Err(e) = st.platform.close_tracked(tracker) {
                         if crate::commands::guard(&st.vault).is_some() {
                             log::warn!("remote: could not close {user}: {e}");

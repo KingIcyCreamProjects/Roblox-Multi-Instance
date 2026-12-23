@@ -2,6 +2,7 @@
 //! are per OS in `win`; Linux has processes and logs but no window access, so its title and
 //! rect features do nothing. Pure logic lives in `rules`/`logparse`.
 
+pub mod farm;
 pub mod logparse;
 pub mod rules;
 mod win;
@@ -14,7 +15,7 @@ pub use win::{spawn_retitle, wake_retitle};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 #[cfg(windows)]
@@ -158,6 +159,8 @@ pub struct Watcher {
     capable: OnceLock<bool>,
     /// Serializes `reconcile` (read setting + start/stop) against quick toggles.
     reconciling: Mutex<()>,
+    /// Farm summary counts; `farm::Farm` says who feeds it.
+    farm: Mutex<farm::Farm>,
     /// The current run, so an exit can wait for its final rect flush (`stop_wait`).
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
@@ -172,6 +175,7 @@ impl Default for Watcher {
             existing: OnceLock::new(),
             capable: OnceLock::new(),
             reconciling: Mutex::new(()),
+            farm: Default::default(),
             task: Mutex::new(None),
         }
     }
@@ -221,6 +225,41 @@ impl Watcher {
         }
     }
 
+    /// RMI is about to close this account's client: no drop in the farm summary.
+    pub(crate) fn closing(&self, id: &str) {
+        lock(&self.farm).closing(id, crate::vault::mono_now());
+    }
+
+    /// Auto-relaunch takes this account for dropped.
+    pub(crate) fn dropped(&self, id: &str) {
+        lock(&self.farm).dropped(id);
+    }
+
+    /// `watcher_kill` closes a client by its pid.
+    pub(crate) fn closing_pid(&self, pid: u32) {
+        let id = lock(&self.shared)
+            .clients
+            .iter()
+            .find(|c| c.pid == pid)
+            .and_then(|c| c.account_id.clone());
+        if let Some(id) = id {
+            self.closing(&id);
+        }
+    }
+
+    /// The main window got or lost the focus: true when a farm summary waits.
+    pub(crate) fn focus(&self, on: bool) -> bool {
+        lock(&self.farm).focus(on, crate::vault::mono_now())
+    }
+
+    pub(crate) fn farm_rows(&self) -> Vec<farm::Row> {
+        lock(&self.farm).rows()
+    }
+
+    pub(crate) fn farm_clear(&self) {
+        lock(&self.farm).clear();
+    }
+
     /// Close history (`fires`, `last_fired`) is kept on purpose: a stop/start must not reset
     /// the cooldown that stops a close/relaunch loop.
     pub(crate) fn stop(&self) {
@@ -228,6 +267,7 @@ impl Watcher {
             self.epoch.fetch_add(1, Ordering::SeqCst);
             lock(&self.wake).notify_one();
             lock(&self.shared).clients.clear();
+            lock(&self.farm).stop();
         }
     }
 
@@ -239,6 +279,7 @@ impl Watcher {
         if next.is_ok() {
             self.running.store(false, Ordering::SeqCst);
             lock(&self.shared).clients.clear();
+            lock(&self.farm).stop();
         }
     }
 }
@@ -461,12 +502,33 @@ fn should_handback(elsewhere: bool, outcome: RejoinOutcome) -> bool {
     !elsewhere && outcome == RejoinOutcome::Handback
 }
 
+/// Reconnects under way. Their client is closed already and they still need the vault, for as
+/// long as a fullscreen game or the network holds them up (see `vault::clients_running`).
+static REJOINS: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) struct Rejoining(());
+impl Rejoining {
+    pub(crate) fn start() -> Self {
+        REJOINS.fetch_add(1, Ordering::SeqCst);
+        Self(())
+    }
+    pub(crate) fn any() -> bool {
+        REJOINS.load(Ordering::SeqCst) > 0
+    }
+}
+impl Drop for Rejoining {
+    fn drop(&mut self) {
+        REJOINS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Wait out the delay (and for the network, up to 10 min), then relaunch through the
 /// launcher (TURN serializes it with every other batch); target per `reconnect_bar`.
 /// Stands down if the account already has a client or an RMI launch. Every give-up hands the
 /// account back to auto-relaunch, unless a friend paused it or it joined elsewhere.
 async fn rejoin(app: tauri::AppHandle, r: RejoinReq) {
     use tauri::Manager;
+    let _under_way = Rejoining::start();
     let name = r.name.clone();
     let elsewhere = r.elsewhere;
     let outcome = rejoin_go(&app, r).await;

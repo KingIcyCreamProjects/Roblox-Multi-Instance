@@ -375,18 +375,19 @@ mod win {
             send(&[kb(sc & 0xFF, f)]);
         }
         fn text(&mut self, s: &str) {
-            let ev: Vec<INPUT> = s
-                .encode_utf16()
-                .flat_map(|u| {
-                    [
-                        kb(u, KEYEVENTF_UNICODE),
-                        kb(u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
-                    ]
-                })
-                .collect();
-            // Stay well below Windows' 10k USERPostMessageLimit on large pastes.
-            for chunk in ev.chunks(128) {
-                send(chunk);
+            // Stay well below Windows' 10k USERPostMessageLimit on large pastes. By character:
+            // the two halves of an emoji are never sent apart.
+            for part in s.chars().collect::<Vec<_>>().chunks(32) {
+                let ev: Vec<INPUT> = String::from_iter(part)
+                    .encode_utf16()
+                    .flat_map(|u| {
+                        [
+                            kb(u, KEYEVENTF_UNICODE),
+                            kb(u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                        ]
+                    })
+                    .collect();
+                send(&ev);
             }
         }
         fn lock(&mut self) {
@@ -406,6 +407,9 @@ impl Desk for System {
     }
     fn grab(&self, id: u8) -> Option<RgbaImage> {
         grab_monitor(id)
+    }
+    fn grab_arc(&self, id: u8) -> Option<(std::sync::Arc<RgbaImage>, bool)> {
+        grab_monitor_arc(id)
     }
     fn cursor(&self) -> Option<(i32, i32)> {
         mac::pointer()

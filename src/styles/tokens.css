@@ -11,9 +11,9 @@
   --p-paper: 246 247 250;
   /* the one accent */
   --p-blue-300: #8fb0ff;
-  --p-blue-400: #4c85ff;
-  --p-blue-500: #3b78ff;
-  --p-blue-600: #2f66e0;
+  --p-blue-400: #2f6bff; /* 400 to 600 are fills: white text on them stays at 4.5:1 or more */
+  --p-blue-500: #2a63f0;
+  --p-blue-600: #2356d6;
   --p-blue-700: #1f4fc4;
   /* status */
   --p-emerald: oklch(0.8 0.17 155);
@@ -64,7 +64,12 @@
 }
 
 /* ── Semantic: dark (default, hero) ─────────────────────────── */
-/* Surfaces are translucent veils over the window glass, so every screen shows the acrylic. */
+/* The window is one sheet of glass: acrylic, then --win-tint. Everything on it is a translucent veil,
+   so no screen hides the desktop. The steps, back to front: window, --glass-panel (panels, bars),
+   --glass (menus, sheets, toasts: the only level with content behind it, so the only blurred one).
+   Light falls from the top left: --glass-rim is the 1px edge, bright on top and fading down the sides,
+   --pill and --pill-soft the highlight behind the chosen item (Glider; soft: a row with small text).
+   The tint is dense enough for --text-3 at 4.5:1 with a white desktop behind the window. */
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -76,28 +81,52 @@
   --surface-3: rgb(var(--p-white) / 0.1); /* controls, hover rows */
   --surface-4: rgb(var(--p-white) / 0.15); /* pressed, selected row */
   --field: rgb(0 0 0 / 0.25); /* text field wells */
-  --glass: rgb(30 31 36 / 0.86); /* menus, sheets, popovers, toasts: less clear than panels */
-  --glass-panel: rgb(30 31 36 / 0.62); /* side panel, floating bars */
-  --hairline: rgb(var(--p-white) / 0.1);
-  --hairline-strong: rgb(var(--p-white) / 0.16);
-  --rim: rgb(var(--p-white) / 0.75);
-  --sheen: rgb(var(--p-white) / 0.18);
-  --win-tint: linear-gradient(160deg, rgb(40 42 48 / 0.68), rgb(14 15 18 / 0.78));
+  --glass: rgb(27 28 34 / 0.86); /* menus, sheets, popovers, toasts: less clear than panels */
+  --glass-sheen: linear-gradient(
+    165deg,
+    rgb(var(--p-white) / 0.06),
+    rgb(var(--p-white) / 0.02) 60%,
+    rgb(var(--p-white) / 0.04)
+  );
+  --glass-edge:
+    inset 0 0 0 0.75px rgb(var(--p-white) / 0.16), inset 0 1px 0 rgb(var(--p-white) / 0.2);
+  --glass-panel: linear-gradient(
+    155deg,
+    rgb(var(--p-white) / 0.06),
+    rgb(var(--p-white) / 0.018) 45%,
+    rgb(var(--p-white) / 0.045)
+  ); /* side panel, floating bars */
+  --glass-shine: inset 0 14px 20px -18px rgb(var(--p-white) / 0.3);
+  --glass-rim: linear-gradient(
+    rgb(var(--p-white) / 0.34),
+    rgb(var(--p-white) / 0.12) 60px,
+    rgb(var(--p-white) / 0.055) 50%,
+    rgb(var(--p-white) / 0.09)
+  );
+  --pill: linear-gradient(rgb(var(--p-white) / 0.2), rgb(var(--p-white) / 0.12));
+  --pill-soft: linear-gradient(rgb(var(--p-white) / 0.13), rgb(var(--p-white) / 0.08));
+  --pill-rim:
+    inset 0 0 0 0.75px rgb(var(--p-white) / 0.16), inset 0 1px 0 rgb(var(--p-white) / 0.2);
+  --pill-over: rgb(var(--p-white) / 0.075); /* under the pointer */
+  --hairline: rgb(var(--p-white) / 0.09);
+  --hairline-strong: rgb(var(--p-white) / 0.15);
+  --sheen: rgb(var(--p-white) / 0.1); /* the lit top edge of a raised surface */
+  --win-tint: linear-gradient(180deg, rgb(23 25 30 / 0.8), rgb(12 13 16 / 0.82));
   --text-1: rgb(255 255 255 / 0.97);
-  --text-2: rgb(232 234 240 / 0.72);
-  --text-3: rgb(232 234 240 / 0.58);
+  --text-2: rgb(232 234 240 / 0.8);
+  --text-3: rgb(232 234 240 / 0.68);
   --accent: var(--p-blue-500);
   --accent-hover: var(--p-blue-400);
   --accent-press: var(--p-blue-600);
   --accent-ink: #fff; /* text on accent */
   --accent-text: var(--p-blue-300); /* accent used as text/ring */
-  --selection-bg: rgb(59 120 255 / 0.4);
+  --selection-bg: rgb(47 107 255 / 0.4);
   --status-online: var(--p-emerald);
   --status-ingame: var(--p-azure);
   --status-studio: var(--p-tangerine);
   --status-warn: var(--p-amber);
   --status-error: var(--p-red);
-  --shadow-float: 0 14px 36px oklch(0 0 0 / 0.4);
+  --shadow-float: 0 18px 50px -8px rgb(0 0 0 / 0.6), 0 2px 8px rgb(0 0 0 / 0.3);
   --scrim: oklch(0.1 0.005 255 / 0.5);
   --skeleton: oklch(1 0 0 / 0.06);
 }
@@ -111,30 +140,64 @@
   --surface-3: rgb(var(--p-black) / 0.07);
   --surface-4: rgb(var(--p-black) / 0.12);
   --field: rgb(255 255 255 / 0.6);
-  --glass: rgb(250 250 252 / 0.92);
-  --glass-panel: rgb(255 255 255 / 0.58);
+  --glass: rgb(250 250 252 / 0.88);
+  --glass-sheen: linear-gradient(
+    165deg,
+    rgb(var(--p-white) / 0.6),
+    rgb(var(--p-white) / 0) 60%,
+    rgb(var(--p-white) / 0.3)
+  );
+  --glass-edge: inset 0 0 0 0.75px rgb(var(--p-black) / 0.12), inset 0 1px 0 rgb(var(--p-white));
+  --glass-panel: linear-gradient(
+    155deg,
+    rgb(var(--p-white) / 0.6),
+    rgb(var(--p-white) / 0.26) 45%,
+    rgb(var(--p-white) / 0.44)
+  );
+  --glass-shine: inset 0 14px 20px -18px rgb(var(--p-white));
+  --glass-rim: linear-gradient(
+    rgb(var(--p-white)),
+    rgb(var(--p-white) / 0.6) 40px,
+    rgb(var(--p-black) / 0.08) 50%,
+    rgb(var(--p-black) / 0.12)
+  );
+  --pill: linear-gradient(rgb(var(--p-white) / 0.95), rgb(var(--p-white) / 0.75));
+  --pill-soft: linear-gradient(rgb(var(--p-white) / 0.7), rgb(var(--p-white) / 0.45));
+  --pill-rim:
+    inset 0 0 0 0.75px rgb(var(--p-black) / 0.12), inset 0 1px 0 rgb(var(--p-white)),
+    0 1px 3px rgb(var(--p-black) / 0.1);
+  --pill-over: rgb(var(--p-black) / 0.055);
   --hairline: rgb(var(--p-black) / 0.1);
   --hairline-strong: rgb(var(--p-black) / 0.18);
-  --rim: rgb(var(--p-white) / 0.95);
   --sheen: rgb(var(--p-white) / 0.6);
-  --win-tint: linear-gradient(160deg, rgb(250 251 253 / 0.72), rgb(232 235 242 / 0.8));
+  --win-tint: linear-gradient(180deg, rgb(248 249 252 / 0.84), rgb(236 239 245 / 0.88));
   --text-1: oklch(0.2 0.01 255);
   --text-2: oklch(0.38 0.012 255);
-  --text-3: oklch(0.46 0.012 255);
+  --text-3: oklch(0.44 0.012 255);
   --accent: var(--p-blue-500);
   --accent-hover: var(--p-blue-400);
   --accent-press: var(--p-blue-600);
   --accent-ink: #fff;
   --accent-text: var(--p-blue-700);
-  --selection-bg: rgb(59 120 255 / 0.28);
+  --selection-bg: rgb(47 107 255 / 0.28);
   --status-online: var(--p-emerald-deep);
   --status-ingame: var(--p-azure-deep);
   --status-studio: var(--p-tangerine-deep);
   --status-warn: var(--p-amber-deep);
   --status-error: var(--p-red-deep);
-  --shadow-float: 0 14px 36px oklch(0.2 0.02 255 / 0.2);
+  --shadow-float: 0 18px 50px -8px oklch(0.2 0.02 255 / 0.3), 0 2px 8px oklch(0.2 0.02 255 / 0.1);
   --scrim: oklch(0.2 0.01 255 / 0.25);
   --skeleton: oklch(0.2 0.01 255 / 0.07);
+}
+
+/* Real Windows acrylic brings its own grey (measured: dark 72 to 161, light 156 to 241, for a black to
+   a white desktop), so a pure black or white tint lets 1.5 to 1.7 times more desktop through than the
+   tints above, which also sit on an opaque base, at about the same contrast. */
+:root[data-acrylic] {
+  --win-tint: linear-gradient(180deg, rgb(4 5 8 / 0.66), rgb(2 3 5 / 0.7));
+}
+:root[data-acrylic][data-theme="light"] {
+  --win-tint: linear-gradient(180deg, rgb(255 255 255 / 0.76), rgb(250 251 255 / 0.8));
 }
 
 /* ── Component ──────────────────────────────────────────────── */
@@ -145,7 +208,8 @@
   --row-h: 3rem;
   --control-h: 2rem;
   --focus-ring: 0 0 0 2px rgb(var(--p-graphite) / 0.9), 0 0 0 4px var(--accent-text);
-  --shadow-panel: 0 14px 36px oklch(0 0 0 / 0.3);
+  --shadow-panel: 0 14px 34px -8px rgb(0 0 0 / 0.45);
+  --glass-blur: blur(28px) saturate(1.3);
   /* text and controls laid over game imagery: same in both themes */
   --on-image: oklch(0.97 0.004 255);
   --on-image-2: oklch(0.86 0.006 255);
@@ -159,5 +223,18 @@
 /* light glass: a paper inner band instead of graphite, and a softer panel shadow */
 :root[data-theme="light"] {
   --focus-ring: 0 0 0 2px rgb(var(--p-paper) / 0.95), 0 0 0 4px var(--accent-text);
-  --shadow-panel: 0 14px 36px oklch(0.2 0.02 255 / 0.14);
+  --shadow-panel: 0 14px 34px -8px oklch(0.2 0.02 255 / 0.22);
+}
+
+/* Less transparency asked for: menus and sheets are solid. Panels lie on the window's own tint, which
+   the system makes solid itself. */
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  :root[data-theme="dark"] {
+    --glass: rgb(38 40 47);
+    --glass-blur: none;
+  }
+  :root[data-theme="light"] {
+    --glass: rgb(250 250 252);
+  }
 }

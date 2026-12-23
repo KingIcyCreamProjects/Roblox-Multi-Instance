@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import clsx from "clsx";
-import { ArrowDownToLine, CornerDownLeft, Eye, Lock, Navigation, Play } from "lucide-react";
+import { ArrowDownToLine, Compass, CornerDownLeft, Eye, Lock, Play } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { label } from "@/features/accounts/model";
 import { useAccounts } from "@/features/accounts/useAccounts";
@@ -10,20 +10,13 @@ import { usePlay } from "@/features/playbar/usePlay";
 import { useLock } from "@/features/vault/useVault";
 import { t, type MsgKey } from "@/lib/i18n";
 import { SCRIM, useModalFocus } from "@/components/ui/Sheet";
+import { Glider } from "@/components/ui/Glider";
 import { useUi, type Route } from "./store";
-import { tabOrder } from "./Tabs";
+import { TAB_ITEMS, tabOrder } from "./Tabs";
 import { useSettings, useSetSettings } from "./useSettings";
 
 type Cmd = { id: string; text: string; hint?: string; icon: ReactNode; run: () => void };
 
-const ROUTES: Record<Route, MsgKey> = {
-  home: "nav.home",
-  accounts: "nav.accounts",
-  discover: "nav.discover",
-  automation: "nav.automation",
-  devices: "nav.devices",
-  settings: "nav.settings",
-};
 const TABS: [DiscoverTab, MsgKey][] = [
   ["servers", "discover.servers"],
   ["games", "discover.games"],
@@ -47,7 +40,7 @@ function score(text: string, q: string): number | null {
 }
 
 export function PaletteDialog({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => void }) {
-  const focus = useModalFocus();
+  const focus = useModalFocus(open);
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>
@@ -83,16 +76,19 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
       ? []
       : tabOrder(s).filter((r) => r !== "automation" || s?.automation.enabled);
     return [
-      ...routes.map((r) => ({
-        id: `go-${r}`,
-        text: t("palette.goTo", { place: t(ROUTES[r]) }),
-        icon: <Navigation size={14} strokeWidth={1.75} />,
-        run: () => go(r),
-      })),
+      ...routes.map((r) => {
+        const { icon: Icon, label: name } = TAB_ITEMS[r];
+        return {
+          id: `go-${r}`,
+          text: t("palette.goTo", { place: t(name) }),
+          icon: <Icon size={14} strokeWidth={1.75} />,
+          run: () => go(r),
+        };
+      }),
       ...(remoteOpen ? [] : TABS).map(([tab, k]) => ({
         id: `tab-${tab}`,
         text: t("palette.goTo", { place: `${t("nav.discover")} › ${t(k)}` }),
-        icon: <Navigation size={14} strokeWidth={1.75} />,
+        icon: <Compass size={14} strokeWidth={1.75} />,
         run: () => {
           useDiscover.getState().setTab(tab);
           go("discover");
@@ -188,17 +184,19 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
         aria-label={t("palette.title")}
         className="overflow-auto p-1.5"
       >
+        <Glider className="pill-soft" />
         {shown.map((c, i) => (
           <li
             key={c.id}
             id={`${listId}-${i}`}
             role="option"
+            data-hov
             aria-selected={i === cur}
             onMouseMove={() => i !== cur && setActive(i)}
             onClick={() => runAt(i)}
             className={clsx(
               "flex h-9 cursor-default items-center gap-3 rounded-control px-2.5 text-14",
-              i === cur ? "bg-surface-3 text-text-1" : "text-text-2",
+              i === cur ? "text-text-1" : "text-text-2",
             )}
           >
             <span aria-hidden className="shrink-0 text-text-3">

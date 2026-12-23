@@ -168,7 +168,7 @@ function useStream<E extends StreamEvent>(event: string, onData: (e: E) => void)
  * Same as Rust's MAX_PAGES (100 pages of 100 = 10k); raise both together. */
 export const MAX_ROWS = 10_000;
 
-type ListState = {
+export type ListState = {
   /** shared buffer, appended in place; `version` changes whenever it grows */
   rows: ServerRow[];
   version: number;
@@ -178,7 +178,7 @@ type ListState = {
   stopped: boolean;
   error: string | null;
 };
-const idle = (): ListState => ({
+export const idle = (): ListState => ({
   rows: [],
   version: 0,
   pages: 0,
@@ -187,10 +187,16 @@ const idle = (): ListState => ({
   error: null,
 });
 
-export function useServerStream() {
-  const [st, setSt] = useState(idle);
-  const buf = useRef<ServerRow[]>([]);
-  const seen = useRef(new Set<string>());
+/** `from`: the list of an earlier visit to the page. */
+export function useServerStream(from?: ListState) {
+  const [st, setSt] = useState<ListState>(() => {
+    if (!from) return idle();
+    // its stream ended when the page closed
+    return from.streaming ? { ...from, streaming: false, stopped: true } : from;
+  });
+  const buf = useRef<ServerRow[]>(st.rows);
+  const seen = useRef<Set<string>>(undefined as never);
+  seen.current ??= new Set(st.rows.map((r) => r.jobId));
   const closeRef = useRef<() => void>(() => {});
   const { start: open, stop: close } = useStream<ServersPage>("servers://page", (p) => {
     for (const r of p.rows) {
@@ -229,7 +235,7 @@ export function useServerStream() {
     setSt((x) => (x.streaming ? { ...x, streaming: false, stopped: true } : x));
   }, [close]);
   const has = useCallback((jobId: string) => seen.current.has(jobId), []);
-  return { ...st, start, stop, has };
+  return { ...st, state: st, start, stop, has };
 }
 
 /** One phase, so "running and done" can't both hold. A cancelled scan goes back to idle. */

@@ -12,6 +12,10 @@ export type Settings = Record<string, unknown> & {
     density: "comfortable" | "compact";
     scale: number;
     reducedMotion: string;
+    /** "auto" (December and January) | "always" | "never" */
+    christmas: string;
+    /** falling snow, while the Christmas look is on */
+    snow: boolean;
     tabOrder: string[];
   };
   multi: { enabled: boolean };
@@ -117,6 +121,14 @@ export type WatcherRule = {
   enabled: boolean;
   lastFiredAt: number | null;
 };
+/** Farm summary row, trouble first (watcher/farm.rs). `down`: dropped and not back. */
+export type FarmRow = {
+  accountId: string;
+  ranSec: number;
+  drops: number;
+  rejoins: number;
+  down: boolean;
+};
 export type WatcherStatus = { running: boolean; clients: WatcherClient[]; rules: WatcherRule[] };
 
 export type AppInfo = {
@@ -202,7 +214,13 @@ export type RemoteSent = {
   /** A computer with an older RMI runs some of the asked accounts: those were not sent. */
   old?: string;
 };
-export type RemotePeers = { installed: boolean; running: boolean; peers: RemotePeer[] };
+export type RemotePeers = {
+  installed: boolean;
+  running: boolean;
+  /** The quick answer: the computers were not asked for their RMI yet. */
+  checking?: boolean;
+  peers: RemotePeer[];
+};
 /** `token` is secret: the viewer sends it as the socket's first message. */
 export type RemoteConnect = { url: string; token: string; name: string };
 
@@ -600,6 +618,9 @@ type Commands = {
   app_info: [Record<string, never>, AppInfo];
   watcher_status: [Record<string, never>, WatcherStatus];
   watcher_kill: [{ pid: number }, void];
+  /** What the accounts did while the window was away; empty: nothing to say. */
+  farm_summary: [Record<string, never>, FarmRow[]];
+  farm_clear: [Record<string, never>, void];
   automation_status: [Record<string, never>, AutomationStatus];
   automation_start: [Record<string, never>, AutomationStatus];
   automation_stop: [Record<string, never>, AutomationStatus];
@@ -625,7 +646,8 @@ type Commands = {
   remote_pair_code: [Record<string, never>, { code: string; expiresInSec: number }];
   remote_unpair: [{ id: string }, void];
   remote_stop: [Record<string, never>, void];
-  remote_peers: [Record<string, never>, RemotePeers];
+  /** `quick`: only what Tailscale knows, without asking each computer (up to 1.5 s). */
+  remote_peers: [{ quick?: boolean }, RemotePeers];
   /** Trades the code shown on `ip` for a token; returns that computer's name. */
   remote_pair: [{ ip: string; code: string }, string];
   remote_connect: [{ ip: string }, RemoteConnect];

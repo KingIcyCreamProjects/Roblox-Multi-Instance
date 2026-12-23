@@ -71,6 +71,28 @@ test("lists tailnet computers with their state and the right buttons", async () 
   expect(within(phone).queryByRole("button")).toBeNull();
 });
 
+test("first visit: the computers are listed before they answered", async () => {
+  const orig = ipc.call;
+  let answer = () => {};
+  const asked = new Promise<void>((r) => (answer = r));
+  const spy = vi.spyOn(ipc, "call").mockImplementation(async (cmd, args) => {
+    if (cmd === "remote_peers" && !(args as { quick?: boolean }).quick) await asked;
+    return orig(cmd, args as never);
+  });
+  try {
+    setup();
+    const den = (await screen.findAllByText(t("dev.checking")))[0]!.closest("li") as HTMLElement;
+    expect(den).toHaveTextContent("Online");
+    expect(await row("phone")).toHaveTextContent(t("dev.offline"));
+    expect(await row("tablet")).toHaveTextContent(t("dev.cantHost")); // no RMI there to wait for
+    answer();
+    expect(await row("Den PC")).toHaveTextContent(t("dev.paired"));
+    expect(screen.queryByText(t("dev.checking"))).toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 test("pairs with a code, then offers to connect right away", async () => {
   const user = userEvent.setup();
   setup();

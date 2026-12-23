@@ -11,6 +11,8 @@ export type Item = {
   min?: number;
   max?: number;
   step?: number;
+  /** shown inside the number field; the label and description then leave it out */
+  unit?: "s" | "min" | "mb" | "pct";
   /** stored = shown * scale (launch delay is shown in seconds, stored in ms) */
   scale?: number;
   options?: string[];
@@ -28,7 +30,7 @@ export type Item = {
     | "fullscreenWait"
     | "audio"
   >;
-  /** red note under the row (i18n key) */
+  /** what can go wrong with it on, under the description (i18n key) */
   warn?: MsgKey;
   /** bool paths this value depends on: any off = the row shows dimmed */
   dep?: string[];
@@ -76,7 +78,7 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
   {
     id: "general",
     items: [
-      n("launch.delayMs", 0, 60_000, { scale: 1000, step: 0.5 }),
+      n("launch.delayMs", 0, 60_000, { scale: 1000, step: 0.5, unit: "s" }),
       b("launch.replacePrevious"),
       n("launch.randomPages", 1, 50),
       b("launch.restoreWindowRect", { cap: "windowRect" }),
@@ -119,23 +121,34 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
         onBlur: true,
       },
       b("antiAfk.enabled", { cap: "clientHelpers" }),
-      n("antiAfk.everyMin", 1, 19, { cap: "clientHelpers", dep: ["antiAfk.enabled"] }),
-      n("antiAfk.idleSec", 1, 120, { cap: "clientHelpers", dep: ["antiAfk.enabled"] }),
+      n("antiAfk.everyMin", 1, 19, {
+        cap: "clientHelpers",
+        dep: ["antiAfk.enabled"],
+        unit: "min",
+      }),
+      n("antiAfk.idleSec", 1, 120, {
+        cap: "clientHelpers",
+        dep: ["antiAfk.enabled"],
+        unit: "s",
+      }),
     ],
   },
   {
     id: "accounts",
     items: [
       b("presence.enabled"),
-      n("presence.intervalSec", 15, 300, { dep: ["presence.enabled"] }),
-      n("session.validateIntervalMin", 5, 1440),
+      n("presence.intervalSec", 15, 300, { dep: ["presence.enabled"], unit: "s" }),
+      n("session.validateIntervalMin", 5, 1440, { unit: "min" }),
       b("images.enabled"),
       b("ui.showUsernames"),
       // here, not under Remote access: Linux (no hosting) syncs too
       b("remote.syncAccounts", { warn: "set.remote.syncAccounts.warn" }),
     ],
   },
-  { id: "vault", items: [n("vault.autoLockMin", 0, 1440), b("vault.lockOnSleep")] },
+  {
+    id: "vault",
+    items: [n("vault.autoLockMin", 0, 1440, { unit: "min" }), b("vault.lockOnSleep")],
+  },
   {
     id: "privacy",
     items: [
@@ -204,12 +217,12 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
     id: "relaunch",
     items: [
       // the relaunch loop only runs while Automation is on
-      n("relaunch.spacingSec", 0, 3600, { dep: A }),
-      n("relaunch.defaultDelaySec", 0, 3600, { dep: A }),
+      n("relaunch.spacingSec", 0, 3600, { dep: A, unit: "s" }),
+      n("relaunch.defaultDelaySec", 0, 3600, { dep: A, unit: "s" }),
       b("relaunch.checkInternet", { dep: A }),
       b("relaunch.usePresence", { dep: A }),
-      n("clients.minimizeEverySec", 0, 86_400, { cap: "clientHelpers", dep: A }),
-      n("clients.closeAfterMin", 0, 10_080, { cap: "clientHelpers", dep: A }),
+      n("clients.minimizeEverySec", 0, 86_400, { cap: "clientHelpers", dep: A, unit: "s" }),
+      n("clients.closeAfterMin", 0, 10_080, { cap: "clientHelpers", dep: A, unit: "min" }),
       {
         path: "clients.closeScope",
         kind: "enum",
@@ -224,9 +237,13 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
     id: "watcher",
     items: [
       b("watcher.enabled", { cap: "watcher" }),
-      n("watcher.scanSec", 2, 600, { cap: "watcher", dep: W }),
+      n("watcher.scanSec", 2, 600, { cap: "watcher", dep: W, unit: "s" }),
       b("watcher.closeLowMemory", { cap: "watcher", dep: W }),
-      n("watcher.lowMemoryMb", 20, 1000, { cap: "watcher", dep: [...W, "watcher.closeLowMemory"] }),
+      n("watcher.lowMemoryMb", 20, 1000, {
+        cap: "watcher",
+        dep: [...W, "watcher.closeLowMemory"],
+        unit: "mb",
+      }),
       b("watcher.closeWrongTitle", { cap: "windowRect", dep: W }),
       {
         path: "watcher.expectedTitle",
@@ -235,7 +252,11 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
         dep: [...W, "watcher.closeWrongTitle"],
       },
       b("watcher.closeNoServer", { cap: "watcher", dep: W }),
-      n("watcher.noServerSec", 10, 3600, { cap: "watcher", dep: [...W, "watcher.closeNoServer"] }),
+      n("watcher.noServerSec", 10, 3600, {
+        cap: "watcher",
+        dep: [...W, "watcher.closeNoServer"],
+        unit: "s",
+      }),
       b("watcher.ignoreExisting", { cap: "watcher", dep: W }),
       b("watcher.saveWindowRects", { cap: "windowRect", dep: W }),
       b("watcher.reconnect", { cap: "watcher", dep: W }),
@@ -247,8 +268,10 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
     items: [
       { path: "theme", kind: "enum", options: ["system", "dark", "light"] },
       { path: "ui.density", kind: "enum", options: ["comfortable", "compact"] },
-      n("ui.scale", 80, 150),
+      n("ui.scale", 80, 150, { unit: "pct" }),
       { path: "ui.reducedMotion", kind: "enum", options: ["system", "on", "off"] },
+      { path: "ui.christmas", kind: "enum", options: ["auto", "always", "never"] },
+      b("ui.snow"),
     ],
   },
   { id: "homelab", items: [b("homelab.export")] },

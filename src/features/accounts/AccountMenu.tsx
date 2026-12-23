@@ -15,6 +15,7 @@ import { inTauri, type AccountView, type CopyField } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
 import { logError } from "@/lib/report";
 import { useAccountActions, useAccounts } from "./useAccounts";
+import { Glider } from "@/components/ui/Glider";
 
 // Both Radix menus share part names; the dropdown is driven through the context-menu type.
 type M = typeof ContextMenu;
@@ -49,7 +50,7 @@ export const content =
 export const item = clsx(
   // min height: a long label wraps inside the menu's max width instead of stretching it
   "flex min-h-8 cursor-default items-center gap-2 rounded-chip px-2.5 py-1.5 outline-none select-none",
-  "focus-visible:shadow-none data-[highlighted]:bg-surface-4 data-[disabled]:text-text-3",
+  "focus-visible:shadow-none data-[disabled]:text-text-3",
 );
 
 /** Play bar destination as a saveable target (`null` + toast when it can't be saved). */
@@ -110,12 +111,13 @@ function Items({ M, a, selected }: { M: M; a: AccountView; selected: boolean }) 
 
   const sub = (labelKey: MsgKey, children: ReactNode) => (
     <M.Sub>
-      <M.SubTrigger className={clsx(item, "data-[state=open]:bg-surface-4")}>
+      <M.SubTrigger className={item}>
         <span className="flex-1">{t(labelKey)}</span>
         <ChevronRight size={14} strokeWidth={1.75} className="text-text-3" />
       </M.SubTrigger>
       <M.Portal>
         <M.SubContent className={content} sideOffset={4} alignOffset={-4}>
+          <Glider hoverOnly />
           {children}
         </M.SubContent>
       </M.Portal>
@@ -214,7 +216,8 @@ function Items({ M, a, selected }: { M: M; a: AccountView; selected: boolean }) 
         <>
           <M.Item className={item} onSelect={() => void act.updateMany(ids, { color: null })}>
             <span aria-hidden className="size-3 rounded-full border border-hairline-strong" />
-            {t("color.none")}
+            <span className="flex-1">{t("color.none")}</span>
+            {targets.every((x) => !x.color) && <Check size={14} strokeWidth={2} />}
           </M.Item>
           {TAGS.map((k, i) => (
             <M.Item
@@ -228,7 +231,7 @@ function Items({ M, a, selected }: { M: M; a: AccountView; selected: boolean }) 
                 style={{ background: `var(--tag-${i + 1})` }}
               />
               <span className="flex-1">{t(k)}</span>
-              {single && a.color === i + 1 && <Check size={14} strokeWidth={2} />}
+              {targets.every((x) => x.color === i + 1) && <Check size={14} strokeWidth={2} />}
             </M.Item>
           ))}
         </>,
@@ -268,12 +271,17 @@ function Items({ M, a, selected }: { M: M; a: AccountView; selected: boolean }) 
       )}
       {single && (
         <M.Item className={item} onSelect={() => void act.signIn(a.id, a.username)}>
-          {t("menu.signInAgain")}
+          {t(a.session === "pending" ? "menu.signIn" : "menu.signInAgain")}
         </M.Item>
       )}
       {sep}
       <M.Item
-        className={clsx(item, "text-error data-[highlighted]:text-error")}
+        className={clsx(
+          item,
+          "text-error",
+          // plain red is too dark on the highlight
+          "data-[highlighted]:text-[color-mix(in_oklch,var(--status-error),var(--text-1))]",
+        )}
         onSelect={() => void act.remove(ids)}
       >
         {single ? t("menu.remove") : t("menu.removeN", { n: ids.length })}
@@ -299,6 +307,7 @@ export function RowMenu({
       <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content className={content} collisionPadding={8}>
+          <Glider hoverOnly />
           <Items M={ContextMenu} a={a} selected={selected} />
         </ContextMenu.Content>
       </ContextMenu.Portal>
@@ -339,6 +348,7 @@ export function MoreMenu({
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
         >
+          <Glider hoverOnly />
           <Items M={Drop} a={a} selected={selected} />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
@@ -447,6 +457,7 @@ export function GroupMenu({
             keepFocus.current = false;
           }}
         >
+          <Glider hoverOnly />
           <GroupMenuItems
             name={name}
             count={count}

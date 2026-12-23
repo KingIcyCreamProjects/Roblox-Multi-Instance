@@ -600,7 +600,9 @@ struct Nv12Pool {
 }
 
 static NV12_POOL: LazyLock<Nv12Pool> = LazyLock::new(|| {
-    let bands = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+    let most = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+    // threads that really started, plus the caller: `nv12` waits for every one of them
+    let mut bands = 1;
     let state: &'static (Mutex<Nv12Job>, Condvar, Condvar) = Box::leak(Box::new((
         Mutex::new(Nv12Job {
             gen: 0,
@@ -618,8 +620,8 @@ static NV12_POOL: LazyLock<Nv12Pool> = LazyLock::new(|| {
         Condvar::new(),
         Condvar::new(),
     )));
-    for band in 1..bands {
-        let _ = std::thread::Builder::new()
+    for band in 1..most {
+        let started = std::thread::Builder::new()
             .name(format!("remote-nv12-{band}"))
             .spawn(move || {
                 let mut seen = 0u64;
@@ -663,6 +665,11 @@ static NV12_POOL: LazyLock<Nv12Pool> = LazyLock::new(|| {
                     }
                 }
             });
+        if let Err(e) = started {
+            log::warn!("remote: only {bands} video threads: {e}");
+            break;
+        }
+        bands += 1;
     }
     Nv12Pool {
         call_lock: Mutex::new(()),

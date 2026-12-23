@@ -111,7 +111,7 @@ pub struct Detected {
     pub favorites: Option<PathBuf>,
 }
 
-fn strip_bom(b: &[u8]) -> &[u8] {
+pub(crate) fn strip_bom(b: &[u8]) -> &[u8] {
     b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)
 }
 
@@ -130,12 +130,18 @@ fn sniff(bytes: &[u8]) -> Result<Encoding, ImportError> {
     }
 }
 
-/// Read a source file read-only, never more than `MAX_FILE` bytes.
-pub fn read_capped(path: &Path) -> Result<Vec<u8>, ImportError> {
+/// Read a source file read-only, never more than `MAX_FILE` bytes. Wiped on drop: a plain file
+/// holds cookies (sized up front, so growing leaves no copy behind).
+pub fn read_capped(path: &Path) -> Result<Zeroizing<Vec<u8>>, ImportError> {
     use std::io::Read;
-    let mut buf = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut buf))
+    let f = std::fs::File::open(path).map_err(|_| ImportError::Unreadable)?;
+    let len = f.metadata().map_err(|_| ImportError::Unreadable)?.len();
+    if len > MAX_FILE {
+        return Err(ImportError::TooLarge);
+    }
+    let mut buf = Zeroizing::new(Vec::with_capacity(len as usize + 1));
+    f.take(MAX_FILE + 1)
+        .read_to_end(&mut buf)
         .map_err(|_| ImportError::Unreadable)?;
     if buf.len() as u64 > MAX_FILE {
         return Err(ImportError::TooLarge);

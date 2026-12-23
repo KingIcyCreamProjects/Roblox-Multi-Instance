@@ -406,6 +406,32 @@ test("privacy with nothing changed keeps Save off and sends no call", async () =
   expect(callsTo(spy, "tool_privacy_set")).toHaveLength(0);
 });
 
+test("a saved privacy choice never shows the old one again while the new one loads", async () => {
+  const orig = mock.mockCall;
+  let reads = 0;
+  let release = () => {};
+  const spy = vi.spyOn(mock, "mockCall").mockImplementation((cmd, args) => {
+    // the read after the save waits
+    if (cmd === "tool_privacy_get" && reads++)
+      return new Promise((r) => (release = () => r(orig(cmd, args as never))));
+    return orig(cmd, args as never);
+  });
+  const user = userEvent.setup();
+  setup(["acc-0"]);
+  await user.click(await tab("tools.privacy"));
+  const follow = await screen.findByLabelText<HTMLSelectElement>(t("tools.priv.follow"));
+  const pick = [...follow.options].find((o) => o.value !== follow.value)!.value;
+  await user.selectOptions(follow, pick);
+  await user.click(screen.getByRole("button", { name: t("tools.priv.cta") }));
+  await screen.findByRole("list", { name: t("tools.results") });
+  await waitFor(() => expect(reads).toBe(2));
+  expect(follow).toHaveValue(pick);
+  await act(async () => release());
+  await waitFor(() => expect(follow).toHaveValue(pick));
+  expect(screen.getByRole("button", { name: t("tools.priv.cta") })).toBeDisabled();
+  spy.mockRestore();
+});
+
 test("sign out everywhere else asks first; Cancel sends nothing, Yes sends once", async () => {
   const spy = vi.spyOn(mock, "mockCall");
   const user = userEvent.setup();
@@ -414,6 +440,10 @@ test("sign out everywhere else asks first; Cancel sends nothing, Yes sends once"
   await user.click(screen.getByRole("button", { name: t("tools.sess.cta") }));
   await user.click(screen.getByRole("button", { name: t("tools.cancel") }));
   expect(callsTo(spy, "tool_signout_others")).toHaveLength(0);
+  // the question gives the keyboard back to the button that asked it
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: t("tools.sess.cta") })).toHaveFocus(),
+  );
   await user.click(screen.getByRole("button", { name: t("tools.sess.cta") }));
   await user.click(screen.getByRole("button", { name: t("tools.sess.yes") }));
   expect(await screen.findByRole("status")).toHaveTextContent(t("tools.sess.ok"));

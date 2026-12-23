@@ -1,8 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
-import clsx from "clsx";
 import { useState, type FormEvent } from "react";
 import { useSetSettings } from "@/app/useSettings";
 import { Button } from "@/components/ui/Button";
+import { Glider } from "@/components/ui/Glider";
 import { call } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
 import { GateHead } from "./GateHead";
@@ -71,24 +71,21 @@ export function FirstRun() {
   return (
     // anchored from the top, not centred: picking "OS" or typing changes the form's height, and a
     // centred form would move its options out from under the pointer
-    <main className="grid min-h-full content-start justify-items-center p-6 pt-[clamp(1.5rem,14vh,8rem)]">
+    <main className="grid min-h-full content-start justify-items-center p-6 pt-[clamp(0.5rem,50vh-19rem,8rem)]">
       <form onSubmit={submit} className="flex w-full max-w-[25rem] flex-col gap-3.5" noValidate>
         <GateHead title={t("vault.first.title")}>
-          <p className="-mt-1.5 mb-1.5 text-12 text-text-3">{t("vault.first.body")}</p>
+          <p className="-mt-1.5 mb-1.5 text-13 text-balance text-text-2">{t("vault.first.body")}</p>
         </GateHead>
 
         <fieldset disabled={pending} className="flex flex-col gap-1.5">
           <legend className="sr-only">{t("vault.first.mode")}</legend>
+          <Glider className="pill-soft" />
           {options.map((o) => (
             <label
+              data-hov
+              data-picked={mode === o.mode || undefined}
               key={o.mode}
-              className={clsx(
-                "flex cursor-pointer items-center gap-3 rounded-control px-3.5 py-2.5 transition-colors duration-[var(--dur-quick)]",
-                "has-[:focus-visible]:shadow-[var(--focus-ring)]",
-                mode === o.mode
-                  ? "bg-surface-3 shadow-[inset_0_0_0_1px_var(--hairline-strong)]"
-                  : "hover:bg-surface-1",
-              )}
+              className="flex cursor-pointer items-center gap-3 rounded-control px-3.5 py-2.5 has-[:focus-visible]:shadow-[var(--focus-ring)]"
             >
               <input
                 type="radio"
@@ -106,7 +103,7 @@ export function FirstRun() {
                 }}
                 className="size-4 accent-[var(--accent)] focus-visible:shadow-none"
               />
-              <span className="flex flex-col">
+              <span className="flex flex-col gap-0.5">
                 <span className="text-13 font-semibold text-text-1">{t(o.label)}</span>
                 <span className="text-12 text-text-3">{t(o.hint)}</span>
               </span>

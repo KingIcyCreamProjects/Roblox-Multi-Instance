@@ -1,7 +1,8 @@
 import "@/lib/i18n/discover";
 import clsx from "clsx";
-import { RefreshCw } from "lucide-react";
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Gamepad2, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { create } from "zustand";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
@@ -72,6 +73,27 @@ export const fmtCount = (n: number) =>
   })).format(n);
 export const fmtPct = (r: number) => `${Math.round(r * 100)}%`;
 
+/** useState that is still there when the page opens again: the Shell unmounts it on every tab
+ * change ("Select an account first" sends people to Accounts and back). It sits in the query
+ * cache, so it goes 5 minutes after the page was left. No `key`: plain useState. */
+export function useKept<T>(key: string | null, init: T | (() => T)) {
+  const qc = useQueryClient();
+  const [v, set] = useState<T>(
+    () =>
+      (key ? qc.getQueryData<T>(["kept", key]) : undefined) ??
+      (init instanceof Function ? init() : init),
+  );
+  const last = useRef(v);
+  last.current = v;
+  useEffect(
+    () => () => {
+      if (key) qc.setQueryData(["kept", key], last.current);
+    },
+    [qc, key],
+  );
+  return [v, set] as const;
+}
+
 export function useDebounced<T>(value: T, ms: number) {
   const [v, setV] = useState(value);
   useEffect(() => {
@@ -100,7 +122,8 @@ export function useRateLimited() {
   return until > 0;
 }
 
-/** Image with a quiet surface fallback when the url is missing or fails. Decorative (alt=""). */
+/** Image: a pulsing placeholder while it loads, a quiet icon when the url is missing or fails.
+ * Decorative (alt=""). */
 export function Thumb({
   src,
   className,
@@ -115,21 +138,28 @@ export function Thumb({
   const broken = failed === src;
   return (
     <div className={clsx("relative overflow-hidden bg-surface-3", className)}>
-      {src && !broken && (
-        <img
-          src={src}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          draggable={false}
-          // fades in once loaded; an image already in the cache shows at once
-          ref={(el) => {
-            if (el?.complete) el.style.opacity = "1";
-          }}
-          onLoad={(e) => (e.currentTarget.style.opacity = "1")}
-          onError={() => setFailed(src)}
-          className="absolute inset-0 size-full object-cover opacity-0 transition-opacity duration-[var(--dur-base)]"
-        />
+      {src && !broken ? (
+        <>
+          <img
+            src={src}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            // fades in once loaded; an image already in the cache shows at once
+            ref={(el) => {
+              if (el?.complete) el.dataset.on = "";
+            }}
+            onLoad={(e) => (e.currentTarget.dataset.on = "")}
+            onError={() => setFailed(src)}
+            className="peer absolute inset-0 size-full object-cover opacity-0 transition-opacity duration-[var(--dur-base)] data-on:opacity-100"
+          />
+          <span className="absolute inset-0 animate-pulse bg-surface-3 peer-data-on:hidden" />
+        </>
+      ) : (
+        <span className="absolute inset-0 grid place-items-center text-text-3">
+          <Gamepad2 strokeWidth={1.5} aria-hidden className="size-[40%] max-h-6 max-w-6" />
+        </span>
       )}
       {children}
     </div>
@@ -153,19 +183,19 @@ export function Split({
       </section>
       <aside
         aria-label={t("discover.details")}
-        className="glass-panel flex w-[clamp(300px,34%,25rem)] shrink-0 flex-col gap-4 overflow-y-auto rounded-panel p-[1.375rem]"
+        className="glass-panel w-[clamp(300px,34%,25rem)] shrink-0 rounded-panel"
       >
-        {panel}
+        <div className="flex h-full flex-col gap-4 overflow-y-auto p-[1.375rem]">{panel}</div>
       </aside>
     </div>
   );
 }
 
 export const PanelEmpty = ({ children }: { children: ReactNode }) => (
-  <p className="px-4 py-6 text-center text-13 text-text-3">{children}</p>
+  <p className="text-13 text-text-3">{children}</p>
 );
 
-export function PanelTitle({ title, sub }: { title: string; sub?: ReactNode }) {
+export function PanelTitle({ title, sub }: { title: ReactNode; sub?: ReactNode }) {
   return (
     <div className="min-w-0">
       <h2 className="truncate text-16 leading-tight font-semibold text-text-1">{title}</h2>
@@ -194,23 +224,29 @@ export const FieldLabel = ({ children }: { children: ReactNode }) => (
   <span className="text-12 font-medium text-text-2">{children}</span>
 );
 
-/** A list row that can be the picked one. */
-export const pickedCls = (on: boolean) =>
-  clsx(
-    // inset ring: these rows sit flush against their scroller, which clips an outer one
-    "rounded-control text-left transition-colors duration-[var(--dur-quick)] focus-visible:shadow-[inset_0_0_0_2px_var(--accent-text)]",
-    on ? "bg-surface-3 shadow-[inset_0_0_0_1px_var(--hairline)]" : "hover:bg-surface-3/60",
-  );
+/** A list row that can be picked (`data-hov`, in a box with a `Glider`).
+ * Inset ring: these rows sit flush against their scroller, which clips an outer one. */
+export const pickRowCls =
+  "rounded-control text-left focus-visible:shadow-[inset_0_0_0_2px_var(--accent-text)]";
 
 export const inputCls =
-  "h-[var(--control-h)] min-w-0 rounded-control border border-transparent bg-surface-3 px-2.5 text-13 text-text-1 placeholder:text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 focus:border-hairline-strong disabled:opacity-40";
+  "h-[var(--control-h)] min-w-0 rounded-control bg-field px-2.5 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] transition-shadow duration-[var(--dur-quick)] placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] disabled:opacity-40";
 
-export function ErrorLine({ message, retry }: { message: string; retry: () => void }) {
+export function ErrorLine({
+  message,
+  busy,
+  retry,
+}: {
+  message: string;
+  /** the retry is running: the line stays (and keeps focus) until its answer */
+  busy?: boolean;
+  retry: () => void;
+}) {
   return (
     <div role="alert" className="flex flex-col items-start gap-3 py-10">
       <p className="text-14 text-text-1">{message}</p>
-      <Button onClick={retry}>
-        <RefreshCw size={14} strokeWidth={1.75} />
+      <Button aria-busy={busy || undefined} onClick={() => !busy && retry()}>
+        <RefreshCw size={14} strokeWidth={1.75} className={clsx(busy && "animate-spin")} />
         {t("error.retry")}
       </Button>
     </div>

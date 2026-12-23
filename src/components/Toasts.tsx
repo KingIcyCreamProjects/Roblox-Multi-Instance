@@ -78,7 +78,7 @@ function Item({ x, dismiss }: { x: Toast; dismiss: (id: number) => void }) {
       onMouseLeave={() => setHover(false)}
       onFocus={() => setFocus(true)}
       onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setFocus(false)}
-      className="pointer-events-auto flex min-h-10 w-full items-center gap-3 toast-glass rounded-panel py-1.5 pr-1.5 pl-3.5 text-13 text-text-1"
+      className="pointer-events-auto flex min-h-10 w-full items-center gap-3 glass rounded-panel py-1.5 pr-1.5 pl-3.5 text-13 text-text-1"
     >
       <p className="min-w-0 flex-1 break-words">{x.message}</p>
       {x.action && (

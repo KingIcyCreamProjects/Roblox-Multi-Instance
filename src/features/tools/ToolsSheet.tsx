@@ -1,8 +1,10 @@
 import "@/lib/i18n/tools";
 import * as Tabs from "@radix-ui/react-tabs";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import clsx from "clsx";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useUi } from "@/app/store";
+import { Glider } from "@/components/ui/Glider";
 import { Button } from "@/components/ui/Button";
 import { Sheet } from "@/components/ui/Sheet";
 import { Avatar } from "@/features/accounts/Avatar";
@@ -165,16 +167,6 @@ export function ToolsSheet() {
                 {t("tools.stillWorking")}
               </p>
             )}
-            {!ready && (
-              <div role="alert" className="mb-5 flex flex-col items-start gap-2">
-                <p className="text-13 text-text-1">{t("tools.signFirstBody")}</p>
-                {accounts
-                  .filter((a) => !canSign(a))
-                  .map((a) => (
-                    <SignInAgain key={a.id} id={a.id} />
-                  ))}
-              </div>
-            )}
             <Tabs.Root
               key={sel.join()}
               orientation="vertical"
@@ -188,7 +180,8 @@ export function ToolsSheet() {
               }}
               className="grid grid-cols-[168px_minmax(0,1fr)] gap-6.5"
             >
-              <Tabs.List aria-label={t("tools.list")} className="flex flex-col gap-0.5">
+              <Tabs.List aria-label={t("tools.list")} className="relative flex flex-col gap-0.5">
+                <Glider />
                 {(single || !ready
                   ? TOOLS
                   : [...TOOLS.filter((x) => x.batch), null, ...TOOLS.filter((x) => !x.batch)]
@@ -208,37 +201,61 @@ export function ToolsSheet() {
                       key={x.id}
                       value={x.id}
                       aria-disabled={off || undefined}
-                      className="flex min-h-[34px] flex-col items-start justify-center rounded-control px-3 py-1 text-left text-13 font-semibold text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1 aria-disabled:cursor-not-allowed aria-disabled:font-medium aria-disabled:text-text-3 aria-disabled:hover:bg-transparent aria-disabled:hover:text-text-3 data-[state=active]:bg-surface-4 data-[state=active]:text-text-1 data-[state=active]:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] data-[state=active]:focus-visible:shadow-[var(--focus-ring)]"
+                      className="relative flex min-h-[34px] items-center rounded-control px-3 py-1 text-left text-13 font-semibold text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 aria-disabled:cursor-not-allowed aria-disabled:font-medium aria-disabled:text-text-3 aria-disabled:hover:text-text-3 data-[state=active]:text-text-1 focus-visible:shadow-[var(--focus-ring)]"
                     >
                       {t(x.key)}
-                      {!ready && (
-                        <span className="text-12 font-normal text-text-3">
-                          {t("tools.signFirst")}
-                        </span>
-                      )}
+                      {/* on screen it is said once, beside the list */}
+                      {!ready && <span className="sr-only"> {t("tools.signFirst")}</span>}
                     </Tabs.Trigger>
                   );
                 })}
               </Tabs.List>
-              {cur && (
-                <Tabs.Content value={cur.id} className="min-w-0 outline-none" tabIndex={-1}>
-                  <h3 className="mb-4 text-16 font-semibold text-text-1">{t(cur.key)}</h3>
-                  {pin && pinScope && (
-                    <PinPrompt
-                      accountId={pinScope}
-                      onDone={() => {
-                        // cancelled (or replaced) while unlocking: never re-run that op
-                        if (pinRef.current !== pin) return;
-                        pinRef.current = null;
-                        setPinState(null);
-                        pin.retry();
-                      }}
-                      onCancel={() => setPin(null)}
-                    />
-                  )}
-                  <cur.Pane key={cur.id} />
-                </Tabs.Content>
-              )}
+              <div className="min-w-0">
+                {!ready && (
+                  <div role="alert" className={clsx(cur && "mb-6")}>
+                    <h3 className="text-16 font-semibold text-text-1">{t("tools.signFirst")}</h3>
+                    <p className="mt-1 mb-3 text-13 text-text-2">{t("tools.signFirstBody")}</p>
+                    <ul className="flex flex-col">
+                      {accounts
+                        .filter((a) => !canSign(a))
+                        .map((a) => (
+                          <li
+                            key={a.id}
+                            className="flex items-center gap-2.5 border-t border-hairline py-2.5"
+                          >
+                            <Avatar a={a} size={22} round />
+                            <span
+                              data-pii
+                              className="min-w-0 flex-1 truncate text-13 font-medium text-text-1"
+                            >
+                              {label(a)}
+                            </span>
+                            <SignInAgain id={a.id} />
+                          </li>
+                        ))}
+                    </ul>
+                  </div>
+                )}
+                {cur && (
+                  <Tabs.Content value={cur.id} className="min-w-0 outline-none" tabIndex={-1}>
+                    <h3 className="mb-4 text-16 font-semibold text-text-1">{t(cur.key)}</h3>
+                    {pin && pinScope && (
+                      <PinPrompt
+                        accountId={pinScope}
+                        onDone={() => {
+                          // cancelled (or replaced) while unlocking: never re-run that op
+                          if (pinRef.current !== pin) return;
+                          pinRef.current = null;
+                          setPinState(null);
+                          pin.retry();
+                        }}
+                        onCancel={() => setPin(null)}
+                      />
+                    )}
+                    <cur.Pane key={cur.id} />
+                  </Tabs.Content>
+                )}
+              </div>
             </Tabs.Root>
           </>
         )}

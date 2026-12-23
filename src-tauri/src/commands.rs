@@ -549,6 +549,10 @@ pub(crate) fn restore_basic_settings(st: &AppState, all: bool) {
     }
 }
 
+/// One guard sync at a time. A holder spawn can take seconds: the settings lock is never held
+/// across it, so nothing that reads a setting waits for it.
+static GUARD_SYNC: Mutex<()> = Mutex::new(());
+
 /// Save a settings patch and return `(prev, next)`, then sync multi-instance guards outside the
 /// settings mutex if `/multi` was touched. Read-only mode applies in memory only for this session.
 pub(crate) fn persist_with_prev(state: &AppState, patch: &Value) -> CmdResult<(Value, Value)> {
@@ -566,8 +570,6 @@ pub(crate) fn persist_with_prev(state: &AppState, patch: &Value) -> CmdResult<(V
         (prev, next)
     };
     if patch.get("multi").is_some() {
-        // Dedicated lock serializes slow holder spawns without stalling settings readers.
-        static GUARD_SYNC: Mutex<()> = Mutex::new(());
         let _gs = GUARD_SYNC.lock().unwrap_or_else(|e| e.into_inner());
         let latest = state
             .settings
@@ -589,8 +591,8 @@ fn want(s: &Value, p: &str) -> bool {
 }
 
 /// Take or release the mutex / cookie lock so they match `/multi/*`. Failures are logged
-/// and ignored (spec §6.4); unsupported platforms are silent. Lock order: settings, then
-/// guard slots; callers hold the settings lock (`s` is its value).
+/// and ignored (spec §6.4); unsupported platforms are silent. Lock order: `GUARD_SYNC`, then
+/// guard slots; `s` is a copy, the settings lock is free.
 pub(crate) fn sync_guards(state: &AppState, s: &Value) {
     let _ = sync(
         &state.multi_guard,
@@ -610,7 +612,13 @@ pub(crate) fn sync_guards(state: &AppState, s: &Value) {
 /// Called by `roblox_status` and, later, before every launch. `Err(AlreadyExists)` = a
 /// running Roblox owns it ("Close Roblox once, then multi-client will work.").
 pub fn ensure_multi(state: &AppState) -> std::io::Result<()> {
-    let s = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+    let _gs = GUARD_SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    // read under GUARD_SYNC: a switch saved meanwhile syncs after this one and wins
+    let s = state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     // Cookie lock too: the file may only exist / be free now. Failures are logged inside.
     let _ = sync(
         &state.cookie_guard,
@@ -853,9 +861,22 @@ pub async fn watcher_kill(app: tauri::AppHandle, pid: u32) -> CmdResult<()> {
         if !s.platform.capabilities().watcher {
             return Err("The client watcher is only available on Windows.".into());
         }
+        s.watcher.closing_pid(pid);
         crate::watcher::kill_client(pid)
     })
     .await
+}
+
+/// What the accounts did while the window was away; empty when there is nothing to say.
+#[tauri::command]
+pub fn farm_summary(state: State<'_, AppState>) -> Vec<crate::watcher::farm::Row> {
+    state.watcher.farm_rows()
+}
+
+/// The owner closed the summary.
+#[tauri::command]
+pub fn farm_clear(state: State<'_, AppState>) {
+    state.watcher.farm_clear()
 }
 
 #[tauri::command]

@@ -1,10 +1,11 @@
 import "@/lib/i18n/automation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import clsx from "clsx";
 import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { useSettings } from "@/app/useSettings";
-import { Row } from "@/features/settings/controls";
+import { Confirm, lineCls, Row } from "@/features/settings/controls";
 import { call } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { reportError } from "@/lib/report";
@@ -57,8 +58,8 @@ export function CopyButton({
 
 function CopyBlock({ label, shown, template }: { label: string; shown: string; template: string }) {
   return (
-    <div className="flex flex-col gap-1 border-b border-hairline py-3.5">
-      <span className="text-13 text-text-2">{label}</span>
+    <div className={clsx("flex flex-col gap-1.5 py-3.5", lineCls)}>
+      <span className="text-14 font-medium text-text-1">{label}</span>
       <div className="flex items-start gap-2">
         <code className="flex-1 rounded-control bg-surface-2 px-3 py-2 font-mono text-12 break-all text-text-2 select-text">
           {shown}
@@ -101,29 +102,29 @@ export function TokenRows() {
   if (!on) return null;
   return (
     <>
-      <Row
-        id="token"
-        label={t("settings.token")}
-        desc={t("settings.tokenNote")}
-        note={confirm ? t("set.regenConfirm") : null}
-      >
-        <code className="inline-flex h-[var(--control-h)] items-center rounded-control bg-surface-2 px-3 font-mono text-13 text-text-1">
-          {maskToken(tok)}
-        </code>
-        <CopyButton label={t("settings.token")} />
-        {confirm ? (
-          <span role="group" aria-label={t("set.regenConfirm")} className="flex items-center gap-2">
-            <Button variant="danger" disabled={busy} onClick={() => void regenerate()}>
-              {t("set.regenYes")}
-            </Button>
-            <Button variant="ghost" disabled={busy} onClick={() => setConfirm(false)}>
-              {t("set.cancel")}
-            </Button>
-          </span>
-        ) : (
-          <Button onClick={() => setConfirm(true)}>{t("set.regenerate")}</Button>
+      <div className={lineCls}>
+        <Row id="token" label={t("settings.token")} desc={t("settings.tokenNote")}>
+          <code className="inline-flex h-[var(--control-h)] items-center rounded-control bg-surface-2 px-3 font-mono text-13 text-text-1">
+            {maskToken(tok)}
+          </code>
+          <CopyButton label={t("settings.token")} />
+          <Button id="token-new" disabled={confirm} onClick={() => setConfirm(true)}>
+            {t("set.regenerate")}
+          </Button>
+        </Row>
+        {confirm && (
+          <div className="pb-3.5">
+            <Confirm
+              ask={t("set.regenConfirm")}
+              yes={t("set.regenYes")}
+              busy={busy}
+              back="token-new"
+              onYes={() => void regenerate()}
+              onNo={() => setConfirm(false)}
+            />
+          </div>
         )}
-      </Row>
+      </div>
       {st && (
         <>
           <CopyBlock

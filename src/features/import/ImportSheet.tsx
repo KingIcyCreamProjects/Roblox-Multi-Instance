@@ -3,7 +3,15 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { CircleAlert, CircleCheck, FolderOpen, LogIn } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
 import { Sheet } from "@/components/ui/Sheet";
@@ -19,6 +27,7 @@ import {
 } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
 import { KEY, useAccountActions, useAccounts } from "@/features/accounts/useAccounts";
+import { PasswordField } from "@/features/vault/PasswordField";
 
 type Use = { accounts: boolean; settings: boolean; recents: boolean; favorites: boolean };
 type Done = { results: ImportResult[]; notes: string[]; retry: boolean };
@@ -34,6 +43,8 @@ const CHECK_MS = 360_000;
  * slot, and a step from a closed sheet must not overlap one from a reopened sheet.
  */
 let inFlight = false;
+
+const lost = () => !!document.activeElement?.matches("body, [role=dialog], :disabled");
 
 /** Spec §11.4: folder → detected files → old password (locked only) → preview → import → results. */
 export function ImportSheet() {
@@ -74,7 +85,6 @@ function Flow({
 }) {
   const qc = useQueryClient();
   const pathId = useId();
-  const pwId = useId();
   const [path, setPath] = useState("");
   const [found, setFound] = useState<ImportDetect | null>(null);
   const [use, setUse] = useState<Use>({
@@ -94,6 +104,7 @@ function Flow({
   const run = async (kind: "look" | "read" | "import", f: () => Promise<void>) => {
     if (inFlight) return void setErr(t("imp.busy")); // a step from an earlier open still runs
     inFlight = true;
+    keepFocus();
     setBusy(kind);
     setErr(null);
     try {
@@ -121,14 +132,15 @@ function Flow({
     });
   // the folder dialog is open: a second click must not open another; skip if sheet unmounted
   const mounted = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true; // StrictMode runs the clean-up once before the first real use
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const [picking, setPicking] = useState(false);
   const browse = async () => {
+    keepFocus();
     setPicking(true);
     try {
       const r = await call("import_pick_folder");
@@ -142,6 +154,21 @@ function Flow({
       if (mounted.current) setPicking(false);
     }
   };
+
+  // a step switches off what was pressed and that drops the focus: give it back at the end
+  // (layout: before the dialog's own focus trap takes it)
+  const root = useRef<HTMLDivElement>(null);
+  const from = useRef<HTMLElement | null>(null);
+  const keepFocus = () => {
+    if (!lost()) from.current = document.activeElement as HTMLElement | null;
+  };
+  const idle = !busy && !picking;
+  useLayoutEffect(() => {
+    if (!idle || !lost()) return;
+    from.current?.focus();
+    // "Show accounts" stays off until the password is typed again
+    if (lost()) root.current?.querySelector<HTMLElement>("input[type=password]")?.focus();
+  }, [idle]);
 
   const enc = found?.accountData?.encoding ?? null;
   const needPw = use.accounts && enc === "locked";
@@ -210,9 +237,33 @@ function Flow({
     : [];
   const shown = files.filter((f) => f[2]);
   const anyUse = use.accounts || use.settings || use.recents || use.favorites;
+  const askPw = needPw && !preview;
+  /** The last row of a step: what went wrong or is going on, then its button. */
+  const foot = (button?: ReactNode) => {
+    const wait =
+      refused && busy
+        ? t("imp.busy")
+        : busy === "read" && needPw
+          ? t("imp.readingLocked")
+          : undefined;
+    const bad = !askPw && err; // else it is under the password field
+    return (
+      (button || bad || wait) && (
+        <div className="flex items-center gap-4">
+          <p
+            role={bad ? "alert" : "status"}
+            className={clsx("min-w-0 flex-1 text-13", bad ? "text-error" : "text-text-2")}
+          >
+            {bad || wait}
+          </p>
+          {button}
+        </div>
+      )
+    );
+  };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div ref={root} className="flex flex-col gap-6">
       <form
         className="flex flex-col gap-1.5"
         onSubmit={(e) => {
@@ -270,17 +321,16 @@ function Flow({
                   type="checkbox"
                   className="mt-0.5 size-4 accent-[var(--accent)]"
                   checked={use[k]}
-                  disabled={broken || !!preview || !!busy}
+                  // the list below was read with this tick; the rest is only used by Import
+                  disabled={broken || (k === "accounts" && !!preview) || !!busy}
                   onChange={(e) => setUse({ ...use, [k]: e.target.checked })}
                 />
-                <span className="min-w-0 flex-1">
-                  <span className="text-text-1">{t(label)}</span>
-                  {detail && (
-                    <span className={clsx("block", broken ? "text-error" : "text-text-2")}>
-                      {detail}
-                    </span>
-                  )}
-                </span>
+                <span className="w-28 shrink-0 text-text-1">{t(label)}</span>
+                {detail && (
+                  <span className={clsx("min-w-0 flex-1", broken ? "text-error" : "text-text-2")}>
+                    {detail}
+                  </span>
+                )}
               </label>
             );
           })}
@@ -301,71 +351,52 @@ function Flow({
           }}
         >
           {needPw && (
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor={pwId} className="text-13 font-medium text-text-1">
-                {t("imp.pw")}
-              </label>
-              <input
-                id={pwId}
-                type="password"
-                value={pw}
-                disabled={busy === "read"}
-                onChange={(e) => setPw(e.target.value)}
-                autoComplete="off"
-                spellCheck={false}
-                autoFocus
-                className={input}
-              />
-              <p className="text-12 text-text-3">{t("imp.pwNote")}</p>
-            </div>
+            <PasswordField
+              showLabel
+              label={t("imp.pw")}
+              hint={t("imp.pwNote")}
+              error={err}
+              value={pw}
+              disabled={busy === "read"}
+              onChange={(e) => setPw(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              autoFocus
+            />
           )}
-          <Button
-            type="submit"
-            variant="primary"
-            className="self-end"
-            disabled={!anyUse || busy === "read" || (needPw && !pw)}
-          >
-            {busy === "read" ? t("imp.reading") : t("imp.preview")}
-          </Button>
-          {busy === "read" && needPw && (
-            <p role="status" className="text-13 text-text-2">
-              {t("imp.readingLocked")}
-            </p>
+          {foot(
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!anyUse || busy === "read" || (needPw && !pw)}
+            >
+              {busy === "read" ? t("imp.reading") : t("imp.preview")}
+            </Button>,
           )}
         </form>
       )}
 
       {preview && use.accounts && <Pick rows={preview.rows} sel={sel} setSel={setSel} />}
 
-      {err && (
-        <p role="alert" className="text-13 text-error">
-          {err}
-        </p>
-      )}
-      {refused && busy && (
-        <p role="status" className="text-13 text-text-2">
-          {t("imp.busy")}
-        </p>
-      )}
-
-      {preview && (
-        <Button
-          variant="primary"
-          className="self-end"
-          disabled={
-            busy === "import" || (n === 0 && !use.settings && !use.recents && !use.favorites)
-          }
-          onClick={() => void commit()}
-        >
-          {busy === "import"
-            ? t("imp.importing")
-            : n === 1
-              ? t("imp.cta1")
-              : n
-                ? t("imp.cta", { n })
-                : t("imp.ctaOther")}
-        </Button>
-      )}
+      {preview
+        ? foot(
+            <Button
+              variant="primary"
+              disabled={
+                busy === "import" || (n === 0 && !use.settings && !use.recents && !use.favorites)
+              }
+              onClick={() => void commit()}
+            >
+              {busy === "import"
+                ? t("imp.importing")
+                : n === 1
+                  ? t("imp.cta1")
+                  : n
+                    ? t("imp.cta", { n })
+                    : t("imp.ctaOther")}
+            </Button>,
+          )
+        : !shown.length && foot()}
     </div>
   );
 }
@@ -422,7 +453,7 @@ function Pick({
         // Import would sit below the fold
         style={{
           height: Math.min(rows.length * ROW_H, 360),
-          maxHeight: "max(9rem, calc(100vh - 38rem))",
+          maxHeight: "max(9rem, calc(100vh - 34rem))",
         }}
       >
         <ul className="relative" style={{ height: v.getTotalSize() }}>
@@ -500,29 +531,37 @@ function Results({
   const { data } = useAccounts();
   const { signIn } = useAccountActions();
   const byId = useMemo(() => new Map(data?.accounts.map((a) => [a.id, a])), [data?.accounts]);
+  // what did not come over first: nobody scrolls 500 rows to find it
+  const results = useMemo(
+    () => [...done.results].sort((a, b) => +(b.status === "failed") - +(a.status === "failed")),
+    [done.results],
+  );
   const [gaveUp, setGaveUp] = useState(false);
   useEffect(() => {
     const h = setTimeout(() => setGaveUp(true), CHECK_MS);
     return () => clearTimeout(h);
   }, []);
-  const virtualize = done.results.length > 50;
+  const virtualize = results.length > 50;
   const scroller = useRef<HTMLDivElement>(null);
   const v = useVirtualizer({
-    count: virtualize ? done.results.length : 0,
+    count: virtualize ? results.length : 0,
     getScrollElement: () => scroller.current,
     estimateSize: () => ROW_H,
     overscan: 8,
   });
-  const renderRow = (r: ImportResult, style?: React.CSSProperties) => {
+  const renderRow = (r: ImportResult, at?: { index: number; start: number }) => {
     const ok = r.status === "added" || r.status === "updated";
     const a = r.id ? byId.get(r.id) : undefined;
     return (
       <li
         key={r.key}
-        style={style}
+        // measured: a message can wrap to more lines than ROW_H holds
+        ref={at && v.measureElement}
+        data-index={at?.index}
+        style={at && { top: at.start }}
         className={clsx(
           "flex items-start gap-2.5 border-t border-hairline py-2 text-13 first:border-t-0",
-          style && "absolute inset-x-0 px-2",
+          at && "absolute inset-x-0 px-2",
         )}
       >
         {ok ? (
@@ -574,17 +613,12 @@ function Results({
             className="relative"
             style={{ height: v.getTotalSize() }}
           >
-            {v.getVirtualItems().map((vi) =>
-              renderRow(done.results[vi.index]!, {
-                top: vi.start,
-                height: ROW_H,
-              }),
-            )}
+            {v.getVirtualItems().map((vi) => renderRow(results[vi.index]!, vi))}
           </ul>
         </div>
       ) : (
         <ul aria-label={t("imp.results")} className="flex flex-col">
-          {done.results.map((r) => renderRow(r))}
+          {results.map((r) => renderRow(r))}
         </ul>
       )}
       {done.notes.map((m) => (

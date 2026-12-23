@@ -1,260 +1,111 @@
 ---
 name: Roblox Multi Instance
-description: Calm, near-black account launcher where avatars and game art supply the colour and one chartreuse "go" accent marks the action.
-colors:
-  ink-1000: "oklch(0.145 0.006 255)"
-  ink-950: "oklch(0.17 0.007 255)"
-  ink-900: "oklch(0.2 0.008 255)"
-  ink-850: "oklch(0.235 0.009 255)"
-  ink-800: "oklch(0.275 0.01 255)"
-  paper-0: "oklch(1 0 0)"
-  paper-50: "oklch(0.977 0.003 255)"
-  paper-100: "oklch(0.955 0.004 255)"
-  paper-150: "oklch(0.925 0.005 255)"
-  paper-200: "oklch(0.89 0.006 255)"
-  fog-100: "oklch(0.94 0.004 255)"
-  fog-300: "oklch(0.74 0.008 255)"
-  fog-500: "oklch(0.66 0.01 255)"
-  slate-900: "oklch(0.2 0.01 255)"
-  slate-700: "oklch(0.42 0.012 255)"
-  slate-500: "oklch(0.48 0.012 255)"
-  green-light: "oklch(0.86 0.18 125)"
-  green-light-hover: "oklch(0.9 0.17 124)"
-  green-light-deep: "oklch(0.8 0.18 126)"
-  green-light-olive: "oklch(0.46 0.13 130)"
-  green-light-ink: "oklch(0.22 0.04 125)"
-  status-online: "oklch(0.76 0.16 156)"
-  status-ingame: "oklch(0.72 0.14 248)"
-  status-studio: "oklch(0.76 0.15 58)"
-  status-warn: "oklch(0.83 0.14 82)"
-  status-error: "oklch(0.69 0.18 24)"
-  on-image: "oklch(0.97 0.004 255)"
-typography:
-  display:
-    fontFamily: "Geist Variable, Segoe UI Variable, system-ui, sans-serif"
-    fontSize: "2.75rem"
-    fontWeight: 600
-    lineHeight: 1.05
-    letterSpacing: "-0.03em"
-  display-hero:
-    fontFamily: "Geist Variable, Segoe UI Variable, system-ui, sans-serif"
-    fontSize: "4rem"
-    fontWeight: 600
-    lineHeight: 1.02
-    letterSpacing: "-0.035em"
-  headline:
-    fontFamily: "Geist Variable, Segoe UI Variable, system-ui, sans-serif"
-    fontSize: "1.75rem"
-    fontWeight: 600
-    lineHeight: 1.25
-    letterSpacing: "-0.02em"
-  title:
-    fontFamily: "Geist Variable, Segoe UI Variable, system-ui, sans-serif"
-    fontSize: "1.25rem"
-    fontWeight: 600
-    letterSpacing: "-0.01em"
-  body:
-    fontFamily: "Geist Variable, Segoe UI Variable, system-ui, sans-serif"
-    fontSize: "0.875rem"
-    fontWeight: 400
-    lineHeight: 1.45
-  label:
-    fontFamily: "Geist Variable, Segoe UI Variable, system-ui, sans-serif"
-    fontSize: "0.8125rem"
-    fontWeight: 500
-  data:
-    fontFamily: "Geist Mono Variable, ui-monospace, Cascadia Mono, monospace"
-    fontSize: "0.75rem"
-    fontWeight: 400
-rounded:
-  chip: "6px"
-  control: "8px"
-  panel: "10px"
-  pill: "999px"
-spacing:
-  titlebar: "40px"
-  sidebar: "220px"
-  sidebar-rail: "64px"
-  inspector: "360px"
-  playbar: "64px"
-  row: "52px"
-  row-compact: "40px"
-  control: "32px"
-components:
-  button-primary:
-    backgroundColor: "{colors.green-light}"
-    textColor: "{colors.green-light-ink}"
-    rounded: "{rounded.control}"
-    height: "32px"
-    padding: "0 14px"
-  button-primary-hover:
-    backgroundColor: "{colors.green-light-hover}"
-  button-secondary:
-    backgroundColor: "{colors.ink-850}"
-    textColor: "{colors.fog-100}"
-    rounded: "{rounded.control}"
-    height: "32px"
-    padding: "0 14px"
-  button-play:
-    backgroundColor: "{colors.green-light}"
-    textColor: "{colors.green-light-ink}"
-    rounded: "{rounded.pill}"
-    height: "40px"
-    padding: "0 20px"
-  input:
-    backgroundColor: "{colors.ink-850}"
-    textColor: "{colors.fog-100}"
-    rounded: "{rounded.control}"
-    height: "32px"
-    padding: "0 10px"
-  account-row:
-    textColor: "{colors.fog-100}"
-    rounded: "{rounded.control}"
-    height: "{spacing.row}"
-  chip-session:
-    textColor: "{colors.status-warn}"
-    rounded: "{rounded.pill}"
-    padding: "2px 8px"
+description: One sheet of graphite glass. Avatars and game art bring the colour, one blue accent marks the action.
 ---
 
 # Design System: Roblox Multi Instance
 
 ## Overview
 
-**Creative North Star: "The Timing Tower"**
+RMI sits beside bright Roblox windows and is read in glances between rounds. The account list is one tight column: colour tick, avatar with a presence dot, name, state, game. Everything else is quiet chrome, so the games stay the brightest thing on screen.
 
-RMI sits beside bright Roblox windows in a dim room and is read in glances between rounds. The account list behaves like a motorsport timing tower: one tight column of drivers, each with a team-colour tick (the account colour tag), a live status mark and the current stint (game) in tabular rhythm. Everything else is quiet chrome on a cool near-black ground, so the game windows stay the brightest thing on screen.
+The window is one sheet of graphite glass over the desktop. Colour is borrowed: avatars and game thumbnails carry the energy, the interface adds white at low opacity, hairlines and one blue accent. Dense where work happens (accounts, servers), spacious where decisions happen (Home, vault screens). Light theme is the same structure in paper.
 
-Colour is borrowed, not painted. Avatar renders and game thumbnails carry the energy; the interface itself uses four lightness steps, hairlines, three text greys and a single chartreuse accent that means "go". The only blur and bloom in the system sit behind the inspector avatar and the Home hero, tinted from that image. Dense where work happens (accounts, the server table), spacious where decisions happen (inspector, game hero). Light theme is a secondary, equally tuned paper version of the same structure.
+`src/styles/tokens.css` is the source of truth for every value here (primitive, then semantic per theme, then component). Tailwind v4 reads it through `@theme inline` in `src/styles/index.css`. Components use semantic tokens only. If this file and the tokens disagree, the tokens are right.
 
-Source of truth: `src/styles/tokens.css` (primitive → semantic per theme → component) exposed to Tailwind v4 through `@theme inline` in `src/styles/index.css`. Components read semantic tokens only.
+## Glass
 
-**Key Characteristics:**
-- Near-black cool neutral ground with depth by lightness, not borders.
-- One accent, chartreuse, only as a solid fill with dark ink or as the selection/focus ring.
-- Status colours on small marks only: dots, pills.
-- Rows are lists, not cards; cards only for objects (game tiles, outfits).
-- Geist for everything; Geist Mono only for ids, JobIds, ports and logs.
-- Quiet 120-180 ms motion, one authored moment: the Play capsule.
+Four levels, back to front:
 
-## Colors
+| Level  | Token                                     | Used for                                 | Blur            |
+| ------ | ----------------------------------------- | ---------------------------------------- | --------------- |
+| Window | `--win-tint` on `.app-win`                | the whole frame                          | Windows acrylic |
+| Panel  | `--glass-panel`, class `.glass-panel`     | side panels, Play bar, banners           | none            |
+| Veil   | `--surface-1` to `--surface-4`, `--field` | rows, buttons, wells, selection          | none            |
+| Float  | `--glass`, class `.glass`                 | menus, sheets, palette, tooltips, toasts | 28px            |
 
-A restrained cool-neutral palette (hue 255) with one saturated green-yellow accent and five reserved status hues.
+- **Blur only what covers content.** A panel is part of the window: nothing is behind it but the tint, so a `backdrop-filter` there costs a blur and shows nothing. At rest a page has no blurred layer of its own.
+- **Light from the top left.** A panel is only a faint diagonal veil (`--glass-panel`), so the desktop shows through. Its edge makes it glass: `--glass-rim`, a 1px ring that is bright on top and fades down the sides, drawn by `::after` on `.glass-panel` and by `::before` on the window, plus a soft glow under the top edge (`--glass-shine`). A panel never scrolls itself, or the ring scrolls away: the scroller goes inside. Floats scroll themselves, so their edge is a shadow (`--glass-edge`).
+- **One edge per surface.** Never a border inside a border: inside a panel, group with space or a single divider.
+- **The highlight** (`Glider`) is one block per tab row, list or menu that slides: `pill` behind the chosen item, `pill-soft` where the row has small text, `--pill-over` under the pointer. Rows only carry `data-hov` and never draw their own hover. Several chosen at once: each draws `pill-soft`. A chosen or hovered row lifts `--text-3` to `--text-2`, which keeps it at 4.5:1.
+- **The tint carries the contrast.** `--text-3` keeps 4.5:1 on the window with a pure white desktop behind it. Check a white one after any change to `--win-tint`.
+- **Fallbacks.** Less transparency asked for (`prefers-reduced-transparency`): floats are solid and blur nothing. Transparency effects off (no `data-acrylic`): a greyer, denser tint over an opaque base. Maximized (`data-max`): square corners and no edge. Otherwise 8px corners, like every Windows 11 window.
+- **Art dissolves.** Full-width art (`.hero-art`) and scrollers (`.fade-b`) fade into the glass. No hard seam across the window.
 
-### Primary
-- **Green Light** (`oklch(0.86 0.18 125)`, light theme fill `oklch(0.8 0.18 126)`): the Play button, primary buttons, checked switches and checkboxes, selected group checkbox, the slider fill. Always a solid fill carrying **Green Light Ink** (`oklch(0.22 0.04 125)`) text.
-- **Olive Ring** (`oklch(0.46 0.13 130)`, light theme only): the accent when it has to be read as text or as the focus ring on paper. Dark theme uses Green Light itself for `--accent-text`.
+## Colour
 
-### Status (small marks only)
-- **Online Emerald** (`oklch(0.76 0.16 156)`), **In-game Azure** (`oklch(0.72 0.14 248)`), **Studio Tangerine** (`oklch(0.76 0.15 58)`), **Session Amber** (`oklch(0.83 0.14 82)`), **Error Red** (`oklch(0.69 0.18 24)`). Light theme swaps each for its deeper `-deep` primitive so the marks pass on paper.
-- **Account tags** (`--tag-1` … `--tag-8`): a fixed palette of eight, shown only as the 3 px left tick on a row and as swatches.
+- **Accent** (`--accent`): the primary button, the open tab, checked switches, slider fill. Always a flat fill with `--accent-ink` on it, at 4.5:1 or better in every state. `--accent-text` is the accent as text or as the focus ring.
+- **Status** (`--status-*`): small marks only, dots and short text. Never a fill larger than a pill.
+- **Account tags** (`--tag-1` to `--tag-8`): the 3px tick on a row, and swatches.
+- **Text**: `--text-1` main, `--text-2` secondary, `--text-3` hints. Nothing paler, except disabled controls.
+- **On image** (`--on-image*`): text and controls over thumbnails, the same in both themes.
+- **Christmas** (`ui.christmas`, `src/styles/christmas.css`): the accent turns cranberry. Nothing else in the system changes. `ui.snow` (the snowflake in the title bar) turns off the falling and the lying snow, and the lights stay.
 
-### Neutral
-- **Ground** `--bg` (dark `ink-1000`, light `paper-50`): content area.
-- **Surface 1** (`ink-950` / `paper-100`): title bar, sidebar, Play bar, segmented-control tracks.
-- **Surface 2** (`ink-900` / `paper-0`): inspector, sheets, palette.
-- **Surface 3** (`ink-850` / `paper-150`): inputs, menus, hovered rows, active tab.
-- **Surface 4** (`ink-800` / `paper-200`): pressed, selected segment, avatar fallback, switch track.
-- **Hairline** (white 7% / slate 9%) and **Hairline Strong** (12% / 15%): separators and input outlines.
-- **Text 1 / 2 / 3** (dark `fog-100 / fog-300 / fog-500`, light `slate-900 / slate-700 / slate-500`): primary, secondary, tertiary.
-- **On Image** (`oklch(0.97 0.004 255)`): text and switch/slider thumbs laid over imagery or accent; identical in both themes.
+A blocked or disabled primary drops the accent for `--surface-3`. A faded accent reads as muddy.
 
-### Named Rules
-**The Green Light Rule.** The accent means go or selected. It appears as a fill with dark ink, a 2 px ring, or a slider fill; never as glowing text, a gradient, or decoration.
+## Type
 
-**The Neutral When Blocked Rule.** A disabled or blocked primary (including the Play pill) drops the accent entirely to Surface 3 with Text 3. A 40% accent reads as muddy olive.
+Segoe UI Variable for everything, Geist where it is missing, Geist Mono only for data: ids, JobIds, ports, paths, log lines.
 
-**The Small Marks Rule.** Status colours never fill an area larger than a pill. Selected rows use the accent at 10% (`bg-accent/10`), not a status hue.
-
-## Typography
-
-**UI Font:** Geist Variable (fallback Segoe UI Variable, system-ui)
-**Data Font:** Geist Mono Variable (fallback ui-monospace, Cascadia Mono)
-
-**Character:** a neutral workhorse sans with tight tracking on hero moments; mono is data, not costume.
-
-### Hierarchy
-- **Display Hero** (600, 64px, 1.02, -0.035em): Home hero game name at wide container widths (`@3xl`).
-- **Display** (600, 44px, 1.05, -0.03em, balanced): vault screens, empty states, Home hero at narrow widths.
-- **Headline** (600, 28px, leading-tight, -0.02em): inspector name, "3 accounts selected", Games hero tile.
-- **Title** (600, 20px, -0.01em): sheet titles, section headings (Jump back in, Favorites). 16px semibold for screen titles in the 56px page header (Accounts, Discover, Settings sections).
-- **Body** (400, 14px, 1.45): rows, descriptions. 13px for secondary lines and controls.
-- **Label** (500, 13px): buttons, field labels; 12px for group headers, hints and tooltips.
-- **Data** (Geist Mono, 12-13px): JobIds, place ids, ports, console log lines, file paths.
-
-### Named Rules
-**The Tabular Rule.** Every count, ping, player number, timestamp and badge number uses `tnum` (tabular numerals).
-
-**The Mono Is Data Rule.** Mono only where the content is an identifier or machine output. Placeholders inside those fields switch back to the sans.
+- **64 / 44px, 600**: Home hero (wide, narrow). **28px, 600**: vault screens, empty states. **20px, 600**: page sections, panel and sheet titles.
+- **14px**: rows and descriptions. **13px**: buttons, labels, secondary lines. **12px**: hints, tooltips.
+- Sentence case everywhere. No eyebrow labels, no all-caps.
+- Counts, pings and times use `tnum`.
 
 ## Layout
 
-A fixed desktop frame: 40px title bar, 220px sidebar (64px rail when collapsed), content, optional 360px resizable inspector (320-420), and a 64px Play bar pinned along the bottom on every screen after unlock. Supported windows 960×620 to 2560×1440 at 100-200% scaling; `--ui-scale` rescales the root font size from Settings.
+- Title bar 64px: mark and name, the tab capsule centred in the window, app buttons, window buttons. Narrow windows drop the name first, then the tab labels.
+- Page content starts and ends 28px from the window edge, in line with the mark and the close button. Spacing steps are 4 and 8px.
+- Accounts and Discover put a list on the left and a glass panel on the right. The Play bar floats at the bottom of Home and Accounts.
+- Windows from 960x620 up, UI scale 100 to 200%. Sizes are rem, so `--ui-scale` grows everything together.
+- Narrow layouts come from container queries. Labels collapse to icons (the accessible name stays) before anything overflows.
+- Lists are virtualized and use `--row-h` (48px, 40px compact).
 
-Screen headers are 56px tall with 20-24px side padding. Spacing follows an 8-point grid with 4px half-steps inside controls; more space above a heading than below it. Lists are virtualized and use the `--row-h` token (52px comfortable, 40px compact).
+## Shape and depth
 
-Narrow behaviour is container-query driven, not breakpoint driven: the Accounts header drops the Add label to its icon and hides the search shortcut below a 34rem list column; the Play bar hides destination names and tightens the mode control below 52rem; the Home hero grows to 64px type above `@3xl`. Vault screens tighten their vertical gaps below 700px of window height.
-
-## Elevation & Depth
-
-Depth is tonal: four surface steps that differ in lightness, plus hairlines. One float shadow per theme, for floating layers only (menus, sheets, toasts, palette, tooltips, the dragged row), plus the thumb shadow for switch and slider thumbs. Focus rings are drawn with box-shadow but are not elevation.
-
-### Shadow Vocabulary
-- **Float, dark** (`0 18px 40px -12px oklch(0 0 0 / 0.6), 0 4px 10px -2px oklch(0 0 0 / 0.35)`).
-- **Float, light** (`0 18px 40px -14px oklch(0.2 0.02 255 / 0.25), 0 3px 8px -2px oklch(0.2 0.02 255 / 0.12)`).
-- **Thumb** (`0 1px 2-3px oklch(0 0 0 / 0.3-0.35)`): switch and slider thumbs only.
-
-### Named Rules
-**The One Bloom Rule.** Blur and colour bloom appear only behind the inspector avatar and the Home hero, tinted from that image (`useBloom`). Nowhere else; no glass.
-
-## Shapes
-
-One radius language: 6px chips (`--r-chip`), 8px controls (`--r-control`), 10px panels and tiles (`--r-panel`), pills only for the Play button, status/session pills and the hero Play. Checkboxes use 4px so they never read as radios. Avatars are rounded squares (control radius in rows, panel radius in stacks). The only coloured side bar is the 3px account tag tick, rounded on its right end.
+- Radii: 6px chips, 8px controls, 12px panels and thumbnails. Pills only for floating capsule bars and the hero Play.
+- Depth comes from the glass levels. `--shadow-float` belongs to floats, `--shadow-panel` stays under the panel.
+- The one bloom: a soft glow tinted from the image behind the panel avatar and the Home hero (`useBloom`).
 
 ## Components
 
-### Buttons
-- **Shape:** 8px radius, 32px tall (`--control-h`, 28px compact), 14px side padding, 13px medium label that never wraps.
-- **Primary:** Green Light fill, Green Light Ink text, semibold; hover lifts to the lighter step, press to the deeper step.
-- **Secondary:** Surface 3 fill, Text 1; hover/press Surface 4. **Ghost:** text only, Surface 3 on hover. **Danger:** Surface 3 with Error Red text.
-- **Disabled:** primary goes neutral (see The Neutral When Blocked Rule); others drop to 40% opacity.
-- **Icon button:** 32px square, Text 2, tooltip doubles as its accessible name.
+- **Button** (`components/ui/Button.tsx`): 32px (28px `sm`), 13px semibold. Primary is a flat accent, secondary and danger are `--surface-3` with a lit top edge, ghost is text until hovered. One primary per view.
+- **IconButton**: 32px square. The tooltip is its accessible name.
+- **Tabs**: a capsule with one accent pill that slides to the open tab. A tab shows a tooltip only when its label is hidden.
+- **Sheet**: right side or centred, `.glass`, 20px title, 24px padding. The scrim dims the title bar too, but the window still drags, minimizes and closes.
+- **Palette** (Ctrl/Cmd+K): 560px, 48px input, 36px options.
+- **Toast**: bottom right above the Play bar, 4s, or 8s with an action. Hover and focus pause it.
+- **Summary card** (`app/FarmCard.tsx`): "While you were away", a float at the top right of the page, as wide as the Accounts panel. Trouble first. It stays until it is closed.
+- **Banner**: one `.glass-panel` line under the title bar, with one action.
+- **Fields**: `--field` well with a hairline. Focus is the global ring (`--focus-ring`).
+- **Account row**: tag tick, avatar with presence dot, name, state, game. Actions show on hover and focus. Selected is the sliding highlight, the keyboard cursor is an accent ring.
+- **Play bar and capsule**: Play turns into a progress capsule with "n of N" and Cancel, then settles back.
+- **Empty, loading, error**: empty states are the mark, a title, one sentence and at most two actions. Loading is a skeleton in the shape of the real layout. Errors are one line plus Retry, where the data would be.
 
-### Segmented controls and tabs
-Track on Surface 1 (or Surface 3 inside the Play bar), 2-4px inset; the selected segment sits one step up (Surface 3, or Surface 4 inside the Play bar) with Text 1. Used for Discover tabs, Add sheet tabs, Public/Private, grid/list and launch mode.
+## Mark and icon
 
-### Inputs / Fields
-- **Style:** Surface 3 fill, transparent 1px border, 8px radius, 13px text, Text 3 placeholder; hover Surface 4, focus shows Hairline Strong.
-- **Focus:** the global ring, `0 0 0 2px var(--bg), 0 0 0 4px var(--accent-text)` (2px accent ring at 2px offset).
-- **Password fields:** Surface 2 with a Hairline Strong border, Error Red border plus alert text when rejected, and a 280ms shake (dropped under reduced motion).
-- **Switch:** 36×20 pill, Surface 4 track, light thumb with a soft shadow; checked track is Green Light with an ink thumb.
-- **Slider:** 4px neutral track with a Green Light fill up to the value, 16px light thumb that scales 1.12 on hover.
+Three stacked rounded squares, the front one solid. In the app it is one colour (`components/Mark.tsx`). The app icon (`docs/brand/icon.svg`) is slate, silver and accent blue, with no tile, so it reads on dark and light taskbars.
 
-### Account row (signature)
-52px row, 8px radius, 3px tag tick on the left, 32px avatar, alias over `@username · game`, session pill only when not ok, a presence dot in a fixed 20px column, and drag handle plus "…" revealed on hover. Selected rows fill with accent at 10%; the keyboard cursor row gets an inset 2px accent ring. Group headers are 36px sector labels with a count and a select-group checkbox.
+`icon-16.svg`, `icon-20.svg` and `icon-24.svg` are the small drawings: a clear gap instead of a shadow, edges on whole pixels. `icon.ico` uses them for 16 and 32, 20 and 40, 24 and 48, and `icon.svg` for 64 and 256. `icon-mono.svg` is the macOS menu bar template.
 
-### Play bar and capsule (signature)
-Destination combobox (with a resolved chip: icon, name, players), optional server field, launch-mode segment, and the Play pill. Pressing Play morphs the pill into a progress capsule (layout animation, ~350ms expo-out): selected avatars fly from their rows into a stack, each ticking as its client launches, with "n of N" and Cancel; it settles back to Play. Reduced motion shows plain progress.
+## Motion
 
-### Sheets and palette
-Right-side sheets (Radix Dialog) on Surface 2 below the title bar with a scrim, 20px semibold title, 24px padding; widths 440-800px by content. The Ctrl/Cmd+K palette is a 560px Surface 2 panel 48px under the title bar with a 48px input and 36px options; active option on Surface 3 with an Enter glyph.
+120 to 180ms with `--ease-out` for menus, sheets and hovers. 200 to 260ms for anything that travels:
 
-### Empty, loading and error states
-Empty states are one centred composition: the mark, a 44px heading, one sentence, two actions. Loading uses skeleton rows shaped like the real layout (`--skeleton`, pulse). Errors are a line of text plus Retry, inline where the data would be.
+- **Pages, Discover tabs, Settings groups** (`.page-in`) glide in from the side of the tab or list entry that opened them. Always the real page and never a view transition: that one stalls first, and a quick second click draws it at the wrong size. Whatever glides sits in a clipped box, or it brings up a scrollbar for that moment and the page snaps.
+- **The highlight** behind the chosen item and the one under the pointer slides from item to item in 220ms (`Glider`). Nothing chosen just lights up in place.
+- **Scrolling**: a row or card that scrolls into view glides the last 2.5rem into place from the edge it came in at, several at once 40ms apart (`flow` in `src/lib/flow.ts`). Give a new list `ref={flow}` on each row, or `flowKids` on the box around them, and end its scroller in at least 1.5rem of padding. On an element that dnd-kit measures it goes on a box inside. Past half a screen in 80ms rows just stand there, or a long list flies by empty. What is in view when a page opens does not move.
+- **Hover waits while a list moves**: the `hover:` variant and the hover highlight are off under `[data-scrolling]`, or the highlight rides away with its row and jumps back.
+- **Home**: a game card or an online account grows as one piece under the pointer. The big picture falls behind and dims as the page scrolls over it.
+- Up and down only follows a list that runs up and down. Nothing bounces.
 
-## Do's and Don'ts
+Snow runs at 30 frames a second and the lights at 10: a frame costs the same whatever is on it, so more frames only cost more. 350ms only for the Play capsule and the fade after unlock. Reduced motion clamps all of it (`ui.reducedMotion`, or the system setting).
 
-### Do:
-- **Do** read only semantic tokens (`bg-surface-3`, `text-text-2`, `bg-accent`) in components; add new values to `tokens.css` in both themes.
-- **Do** keep motion at 120-180ms with `--ease-out` (`cubic-bezier(0.16, 1, 0.3, 1)`) for menus, sheets, palette and inspector cross-fades; reserve 350ms for the Play morph and the post-unlock fade.
-- **Do** honour reduced motion: the global CSS clamps durations and `MotionConfig` follows the `ui.reducedMotion` setting.
-- **Do** mark every name and avatar with `data-pii` so privacy mode blurs it.
-- **Do** let narrow widths collapse labels to icons (keeping the accessible name) before letting content overflow.
+## Do and don't
 
-### Don't:
-- **Don't** use eyebrow labels, gradient text, decorative glass, section numbers or hero-metric tiles.
-- **Don't** add coloured side borders over 1px except the 3px account tag tick.
-- **Don't** use emoji or Unicode glyphs as icons; Lucide at 1.75 stroke, 14-16px.
-- **Don't** wrap rows or settings in cards, and never nest cards.
-- **Don't** open a modal for work that does not need protected focus; use a sheet or inline editing.
-- **Don't** use pure `#000` or pure white grounds.
+- Do add new values to `tokens.css`, in both themes.
+- Do put `data-pii` on every name and avatar, so privacy mode blurs it.
+- Do use Lucide icons at 1.75 stroke, 14 to 16px. No emoji or Unicode glyphs as icons.
+- Don't wrap rows or settings in cards, and never put a card in a card.
+- Don't use gradient text, glows, or coloured side borders (the 3px tag tick and the mark on the Settings list are the exceptions).
+- Don't open a modal for work that does not need protected focus.

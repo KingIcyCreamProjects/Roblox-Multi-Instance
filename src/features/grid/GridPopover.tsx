@@ -15,6 +15,7 @@ import {
   type Ref,
 } from "react";
 import { toast } from "@/components/Toasts";
+import { Glider } from "@/components/ui/Glider";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { SCRIM, useModalFocus } from "@/components/ui/Sheet";
@@ -54,9 +55,10 @@ const PickRow = memo(function PickRow({
         type="button"
         aria-pressed={on}
         onClick={() => onToggle(a.id)}
+        data-hov
         className={clsx(
-          "flex h-13 w-full items-center gap-3 rounded-panel px-3.5 text-left transition-colors duration-[var(--dur-quick)]",
-          on ? "bg-surface-4" : "bg-surface-2 hover:bg-surface-3",
+          "flex h-12 w-full items-center gap-3 rounded-control px-2.5 text-left",
+          on && "pill-soft",
         )}
       >
         <span className="relative shrink-0">
@@ -64,13 +66,13 @@ const PickRow = memo(function PickRow({
           {run && (
             <span
               aria-hidden
-              className="absolute -right-px -bottom-px size-2 rounded-full bg-online ring-2 ring-surface-4"
+              className="absolute -right-px -bottom-px size-2 rounded-full bg-online ring-2 ring-[var(--glass)]"
             />
           )}
           {on && (
             <span
               aria-hidden
-              className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-accent text-12 font-bold text-accent-ink tnum ring-2 ring-surface-4"
+              className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-accent text-12 font-bold text-accent-ink tnum ring-2 ring-[var(--glass)]"
             >
               {pos + 1}
             </span>
@@ -90,6 +92,7 @@ const PickRow = memo(function PickRow({
 function PickOrder({
   accounts,
   running,
+  first,
   order,
   setOrder,
   remembered,
@@ -97,6 +100,8 @@ function PickOrder({
 }: {
   accounts: AccountView[];
   running: Set<string>;
+  /** listed on top */
+  first: Set<string>;
   order: string[];
   /** an order is already saved */
   remembered: boolean;
@@ -105,14 +110,15 @@ function PickOrder({
 }) {
   // running first (sort is stable: the list order holds inside each half)
   const list = useMemo(
-    () => [...accounts].sort((a, b) => Number(running.has(b.id)) - Number(running.has(a.id))),
-    [accounts, running],
+    () => [...accounts].sort((a, b) => Number(first.has(b.id)) - Number(first.has(a.id))),
+    [accounts, first],
   );
   const posById = useMemo(() => new Map(order.map((id, i) => [id, i])), [order]);
   const onToggle = useCallback((id: string) => setOrder((o) => togglePick(o, id)), [setOrder]);
   return (
     <>
-      <ul className="grid max-h-[50vh] grid-cols-2 gap-x-3 gap-y-1.5 overflow-auto p-1.5 -m-1.5">
+      <ul className="fade-b -mx-2.5 -mt-1.5 grid max-h-[50vh] grid-cols-2 gap-x-2 gap-y-0.5 overflow-auto px-0.5 pt-1.5 pb-6">
+        <Glider hoverOnly />
         {list.map((a) => (
           <PickRow
             key={a.id}
@@ -124,7 +130,12 @@ function PickOrder({
         ))}
       </ul>
       <div className="flex items-center gap-2.5">
-        <Button variant="ghost" onClick={() => setOrder(() => [])} disabled={!order.length}>
+        <Button
+          variant="ghost"
+          className="-ml-3.5"
+          onClick={() => setOrder(() => [])}
+          disabled={!order.length}
+        >
           {t("grid.clear")}
         </Button>
         {remembered && <span className="text-12 text-text-3">{t("grid.remembered")}</span>}
@@ -171,12 +182,12 @@ const Thumb = memo(function Thumb({ layout, n }: { layout: GridLayout; n: number
                     : "flex-col items-center justify-center",
                   // one class per property: two would leave the winner to Tailwind's sort order
                   main
-                    ? "shadow-[inset_0_0_0_1px_rgb(120_160_255/0.6)]"
+                    ? "shadow-[inset_0_0_0_1px_color-mix(in_oklch,var(--accent-hover)_70%,transparent)]"
                     : "shadow-[inset_0_0_0_1px_rgb(255_255_255/0.2)]",
                   // cascade windows overlap, so their tiles are opaque
                   cas
                     ? main
-                      ? "bg-[rgb(52_82_150)]"
+                      ? "bg-[color-mix(in_oklch,var(--accent)_50%,rgb(40_42_50))]"
                       : "bg-[rgb(70_72_80/0.95)]"
                     : main
                       ? "bg-accent/30"
@@ -283,26 +294,20 @@ function PickLayout({
         aria-label={t("grid.layoutTitle")}
         className="grid grid-cols-3 gap-3.5"
       >
+        <Glider className="bg-surface-4 shadow-[inset_0_0_0_1.5px_var(--accent)]" />
         {suggestions.map((s, i) => (
           <Toggle.Item
             key={s.label}
             value={String(i)}
-            className={clsx(
-              "flex flex-col gap-3 rounded-panel px-3 pt-3 pb-3.5 text-left transition-colors duration-[var(--dur-quick)]",
-              i === idx
-                ? "bg-surface-4 shadow-[inset_0_0_0_1.5px_var(--accent)] focus-visible:shadow-[inset_0_0_0_1.5px_var(--accent),var(--focus-ring)]"
-                : "bg-surface-2 hover:bg-surface-3",
-            )}
+            className="flex flex-col gap-3 rounded-panel bg-surface-2 px-3 pt-3 pb-3.5 text-left"
           >
             <Thumb layout={s.layout} n={shownCount} />
             <span className="flex items-center justify-between px-0.5">
               <span className="text-13 font-semibold text-text-1">
                 {layoutLabel(s, shownCount)}
               </span>
-              {i === 0 && (
-                <span className="rounded-full bg-accent px-2.5 py-0.5 text-12 font-semibold text-accent-ink">
-                  {t("grid.best")}
-                </span>
+              {i === 0 && suggestions.length > 1 && (
+                <span className="text-12 text-text-2">{t("grid.best")}</span>
               )}
             </span>
           </Toggle.Item>
@@ -321,13 +326,14 @@ function PickLayout({
             value={monitor ?? ""}
             onValueChange={(v) => v && setMon(v)}
             aria-label={t("grid.monitor")}
-            className="flex h-8 items-center rounded-control bg-surface-3 p-0.5"
+            className="relative flex h-8 items-center rounded-control bg-surface-3 p-0.5"
           >
+            <Glider />
             {monitors.map((m) => (
               <Toggle.Item
                 key={m.id}
                 value={m.id}
-                className="h-7 rounded-[calc(var(--radius-control)-2px)] px-3 text-12 font-semibold text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 data-[state=on]:bg-surface-4 data-[state=on]:text-text-1"
+                className="relative h-7 rounded-[calc(var(--radius-control)-2px)] px-3 text-12 font-semibold text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 data-[state=on]:text-text-1"
               >
                 {m.label}
               </Toggle.Item>
@@ -395,13 +401,17 @@ function Wizard({
   // refetched on every open (Body mounts per open) and every 2 s while open: presence lags,
   // windows are the truth, and a client still loading (busy) or launched meanwhile only counts
   // once its window answers
-  const { data: win } = useQuery({
+  const { data: win, isFetchedAfterMount } = useQuery({
     queryKey: ["grid_windows"],
     queryFn: () => call("grid_windows"),
     refetchOnMount: "always",
     refetchInterval: 2000,
   });
-  const running = new Set(win?.accounts);
+  const running = useMemo(() => new Set(win?.accounts), [win?.accounts]);
+  // what ran at the first answer of this open goes on top and stays there: a client that opens or
+  // closes meanwhile must not move the rows under a click
+  const [first, setFirst] = useState<Set<string> | null>(null);
+  if (!first && isFetchedAfterMount) setFirst(running);
   // grid_arrange tiles the picked accounts that have a window (in order), then windows of no
   // account; unpicked accounts' windows stay put
   const live = order.filter((id) => running.has(id)).length + (win?.unknown ?? 0);
@@ -450,6 +460,7 @@ function Wizard({
         <PickOrder
           accounts={accounts}
           running={running}
+          first={first ?? running}
           order={order}
           setOrder={setOrder}
           remembered={!!saved?.order?.length}
@@ -472,7 +483,7 @@ export function GridPopover({
   open: boolean;
   onOpenChange: (o: boolean) => void;
 }) {
-  const focus = useModalFocus();
+  const focus = useModalFocus(open);
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       {/* the provider sits outside the portal: a portal child must be the element that animates out */}

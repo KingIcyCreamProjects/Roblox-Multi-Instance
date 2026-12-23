@@ -68,6 +68,42 @@ test("arrows select, Delete removes with an undo toast, Undo restores", async ()
   expect(await screen.findByText("Pylon")).toBeInTheDocument();
 });
 
+test("a held Delete removes one account, not the whole list", async () => {
+  const user = userEvent.setup();
+  setup();
+  const grid = await screen.findByRole("grid", { name: t("accounts.listLabel") });
+  await user.click(row("Pylon"));
+  mockVault.lastArgs = {};
+  fireEvent.keyDown(grid, { key: "Delete", repeat: true });
+  expect(mockVault.lastArgs.accounts_remove).toBeUndefined();
+  fireEvent.keyDown(grid, { key: "Delete" });
+  await waitFor(() => expect(mockVault.lastArgs.accounts_remove).toEqual({ ids: ["acc-3"] }));
+});
+
+test("More stays open from one account to the next", async () => {
+  const user = userEvent.setup();
+  setup();
+  await screen.findByRole("grid", { name: t("accounts.listLabel") });
+  await user.click(row("Orbit"));
+  await user.click(screen.getByRole("button", { name: t("inspector.more") }));
+  expect(await screen.findByLabelText(t("inspector.alias"))).toBeInTheDocument();
+  await user.click(row("Pylon"));
+  expect(screen.getByLabelText(t("inspector.alias"))).toBeInTheDocument();
+});
+
+test("removing from the side panel hands focus back to the list", async () => {
+  const user = userEvent.setup();
+  setup();
+  const grid = await screen.findByRole("grid", { name: t("accounts.listLabel") });
+  await user.click(row("Orbit"));
+  await user.click(row("Pylon"));
+  await user.keyboard("{Control>}");
+  await user.click(row("Orbit"));
+  await user.keyboard("{/Control}");
+  await user.click(screen.getByRole("button", { name: t("menu.removeN", { n: 2 }) }));
+  await waitFor(() => expect(grid).toHaveFocus());
+});
+
 test("F2 opens More and the alias field keeps focus after the request is consumed", async () => {
   const user = userEvent.setup();
   setup();
@@ -102,6 +138,20 @@ test("Ctrl+right-click (macOS context menu) on an unselected row replaces the se
   useUi.getState().setSel({ ids: ["acc-1", "acc-2"], anchor: "acc-1", cursor: "acc-1" });
   fireEvent.contextMenu(row("Pylon"), { ctrlKey: true });
   expect(useUi.getState().sel.ids).toEqual(["acc-3"]);
+});
+
+test("Alt+Down on a group header steps over empty groups, which have no header", async () => {
+  await ipc.call("groups_reorder", { groups: ["Main", "Empty", "Empty 2", "Alts", "Grinders"] });
+  setup();
+  const folder = await screen.findByRole("button", {
+    name: t("accounts.collapseGroup", { name: "Main" }),
+  });
+  fireEvent.keyDown(folder, { key: "ArrowDown", altKey: true });
+  await waitFor(() =>
+    expect(mockVault.lastArgs.groups_reorder).toEqual({
+      groups: ["Empty", "Empty 2", "Alts", "Main", "Grinders"],
+    }),
+  );
 });
 
 test("collapsed groups survive leaving the Accounts screen", async () => {
@@ -477,4 +527,14 @@ test("a saved group destination shows the game name, not Place N", async () => {
   await user.click(screen.getByRole("button", { name: t("dest.save") }));
   expect((await screen.findAllByText("Jailbreak")).length).toBeGreaterThan(1); // panel + row labels
   expect(screen.queryByText(/^Place \d+/)).toBeNull();
+});
+
+test("cookies dropped while the sheet is open leave the other tab's typed lines alone", async () => {
+  const user = userEvent.setup();
+  setup();
+  act(() => useUi.getState().openAdd("pending"));
+  await user.type(await screen.findByLabelText(t("add.pending.body")), "alice:pw");
+  act(() => useUi.getState().openAdd("cookies", "_|WARNING:x"));
+  expect(await screen.findByLabelText(t("add.cookies.body"))).toHaveValue("_|WARNING:x");
+  expect(screen.getByLabelText(t("add.pending.body"))).toHaveValue("alice:pw");
 });

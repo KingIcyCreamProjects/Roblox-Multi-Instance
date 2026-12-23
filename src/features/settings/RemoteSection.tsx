@@ -4,9 +4,10 @@ import clsx from "clsx";
 import { useEffect, useState } from "react";
 import { useSettings } from "@/app/useSettings";
 import { Button } from "@/components/ui/Button";
+import { Glider } from "@/components/ui/Glider";
 import { call, errMessage, type RemoteStatus } from "@/lib/ipc";
 import { LOCALE, t } from "@/lib/i18n";
-import { listRowCls, SubHeading } from "./controls";
+import { Confirm, listRowCls, SubHeading } from "./controls";
 import { useDraft } from "./draft";
 
 const when = (iso: string) =>
@@ -90,6 +91,7 @@ export function RemoteExtras() {
       .catch((e: unknown) => setErr(errMessage(e)))
       .finally(() => {
         setBusy(null);
+        setAsking((a) => (a === key ? null : a));
         refresh();
       });
   };
@@ -139,10 +141,7 @@ export function RemoteExtras() {
 
   return (
     <div
-      className={clsx(
-        "border-b border-hairline py-3.5 transition-opacity duration-[var(--dur-base)]",
-        !on && "opacity-60",
-      )}
+      className={clsx("pt-3.5 transition-opacity duration-[var(--dur-base)]", !on && "opacity-70")}
     >
       {isError ? (
         <div role="alert" className="flex items-center gap-3 text-13 text-error">
@@ -208,29 +207,22 @@ export function RemoteExtras() {
       <SubHeading>{t("rs.paired")}</SubHeading>
       {st?.paired.length === 0 && <p className="py-2.5 text-13 text-text-3">{t("rs.noPaired")}</p>}
       <ul className="-mx-3">
+        <Glider hoverOnly />
         {st?.paired.map((p) => (
-          <li key={p.id} className={clsx("flex items-center justify-between gap-6", listRowCls)}>
+          <li
+            key={p.id}
+            data-hov
+            className={clsx("flex items-center justify-between gap-6", listRowCls)}
+          >
             {asking === p.id ? (
-              // the same inline confirm as the Devices page
-              <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
-                <span role="status" className="mr-auto min-w-0 text-13 text-text-2">
-                  {t("rs.removeAsk", { name: p.name })}
-                </span>
-                <Button
-                  sm
-                  variant="danger"
-                  disabled={!!busy}
-                  onClick={() => {
-                    setAsking(null);
-                    act(p.id, () => call("remote_unpair", { id: p.id }));
-                  }}
-                >
-                  {t("rs.remove")}
-                </Button>
-                <Button autoFocus sm variant="ghost" onClick={() => setAsking(null)}>
-                  {t("set.cancel")}
-                </Button>
-              </div>
+              <Confirm
+                ask={t("rs.removeAsk", { name: p.name })}
+                yes={t("rs.remove")}
+                busy={!!busy}
+                back={`unpair-${p.id}`}
+                onYes={() => act(p.id, () => call("remote_unpair", { id: p.id }))}
+                onNo={() => setAsking(null)}
+              />
             ) : (
               <>
                 <div className="min-w-0">
@@ -241,6 +233,7 @@ export function RemoteExtras() {
                 </div>
                 <Button
                   sm
+                  id={`unpair-${p.id}`}
                   variant="ghost"
                   aria-label={t("rs.removeNamed", { name: p.name })}
                   disabled={!!busy}
@@ -257,6 +250,7 @@ export function RemoteExtras() {
       <SubHeading>{t("rs.log")}</SubHeading>
       {st?.log.length === 0 && <p className="py-2.5 text-13 text-text-3">{t("rs.noLog")}</p>}
       <ul className="-mx-3">
+        <Glider hoverOnly />
         {st?.log.map((l, i, all) => (
           <li
             // same start second and peer can repeat: count the older twins. Not the list index:
@@ -266,6 +260,7 @@ export function RemoteExtras() {
               all.slice(i + 1).filter((o) => o.startedAt === l.startedAt && o.peer === l.peer)
                 .length
             }`}
+            data-hov
             className={clsx("flex items-center justify-between gap-6", listRowCls)}
           >
             <div className="min-w-0">

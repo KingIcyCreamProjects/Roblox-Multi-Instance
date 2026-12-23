@@ -277,6 +277,24 @@ test("Games search: no-match line, then Escape clears the box", async () => {
   expect(box).toHaveValue("");
 });
 
+test("Favorites: a double-click on Remove takes one, and the next one is picked", async () => {
+  resetDiscoverMock(true);
+  const qc = new QueryClient();
+  render(
+    <QueryClientProvider client={qc}>
+      <Tooltip.Provider>
+        <Favorites />
+      </Tooltip.Provider>
+    </QueryClientProvider>,
+  );
+  const remove = await screen.findByRole("button", { name: t("favs.remove") });
+  const before = qc.getQueryData<Favorite[]>(FAV_KEY)!;
+  await userEvent.dblClick(remove);
+  await waitFor(() => expect(qc.getQueryData<Favorite[]>(FAV_KEY)).toHaveLength(before.length - 1));
+  await waitFor(() => expect(document.activeElement).toHaveAttribute("data-fav", before[1].id));
+  expect(qc.getQueryData<Favorite[]>(FAV_KEY)).toHaveLength(before.length - 1);
+});
+
 test("Recents: Clear empties the list and says so", async () => {
   resetDiscoverMock(true);
   render(

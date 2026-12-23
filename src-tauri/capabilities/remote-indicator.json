@@ -5,6 +5,8 @@
   "windows": ["remote-indicator"],
   "permissions": [
     "log:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "core:window:allow-start-dragging",
     "allow-remote-status",
     "allow-remote-stop"

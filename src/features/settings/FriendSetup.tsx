@@ -51,10 +51,10 @@ export function Step({
       data-state={state}
       aria-current={state === "current" ? "step" : undefined}
       className={clsx(
-        "flex items-start gap-3.5 border-b border-hairline px-3 py-3.5",
+        "flex items-start gap-3.5 border-b border-hairline px-3 py-3.5 last:border-b-0",
         state === "current" &&
           "rounded-control border-transparent bg-surface-2 shadow-[inset_0_0_0_1px_var(--hairline)]",
-        state === "upcoming" && "opacity-50",
+        state === "upcoming" && "opacity-60",
       )}
     >
       <span

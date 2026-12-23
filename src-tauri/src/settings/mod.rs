@@ -27,7 +27,7 @@ pub fn defaults() -> Value {
         "presence": { "enabled": true, "intervalSec": 30 },
         "session": { "validateIntervalMin": 30 },
         "images": { "enabled": true },
-        "ui": { "showUsernames": true, "density": "comfortable", "scale": 100, "reducedMotion": "system", "tabOrder": ["home", "accounts", "discover", "automation", "devices", "settings"] },
+        "ui": { "showUsernames": true, "density": "comfortable", "scale": 100, "reducedMotion": "system", "christmas": "auto", "snow": true, "tabOrder": ["home", "accounts", "discover", "automation", "devices", "settings"] },
         "vault": { "autoLockMin": 15, "lockOnSleep": true },
         // Opt-in: the default provider is plain HTTP and sees every server IP looked up.
         "geo": { "enabled": false, "urlTemplate": "http://ip-api.com/json/{ip}", "format": "{city}, {countryCode}" },
@@ -97,6 +97,7 @@ const ENUMS: &[(&str, &[&str])] = &[
     ("/theme", &["system", "dark", "light"]),
     ("/ui/density", &["comfortable", "compact"]),
     ("/ui/reducedMotion", &["system", "on", "off"]),
+    ("/ui/christmas", &["auto", "always", "never"]),
     ("/clients/closeScope", &["instance", "global"]),
 ];
 
@@ -343,7 +344,8 @@ fn quarantine(path: &Path, why: &str) -> LoadOutcome {
 /// Missing file -> defaults. Invalid file -> set aside, defaults. Unreadable -> defaults, read-only.
 pub fn load(path: &Path) -> LoadOutcome {
     match std::fs::read(path) {
-        Ok(b) => match serde_json::from_slice::<Value>(&b) {
+        // Notepad and Windows PowerShell can save a hand edit with a BOM.
+        Ok(b) => match serde_json::from_slice::<Value>(crate::import::strip_bom(&b)) {
             Ok(v) if v.is_object() => outcome(normalize(&v), None, false),
             Ok(_) => quarantine(path, "not a JSON object"),
             Err(e) => quarantine(path, &e.to_string()),
@@ -623,6 +625,16 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_edit_saved_with_a_bom_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        std::fs::write(&p, "\u{feff}{\"launch\":{\"delayMs\":4000}}").unwrap();
+        let o = load(&p);
+        assert_eq!(at(&o.value, "/launch/delayMs"), 4000);
+        assert!(o.recovered.is_none() && p.exists());
+    }
+
+    #[test]
     fn non_object_and_bad_utf8_quarantined() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("settings.json");
@@ -757,6 +769,40 @@ mod tests {
     }
 
     #[test]
+    fn every_switch_and_number_survives_a_reload() {
+        fn leaves(v: &Value, at: &str, out: &mut Vec<String>) {
+            match v {
+                Value::Object(m) => m
+                    .iter()
+                    .for_each(|(k, v)| leaves(v, &format!("{at}/{k}"), out)),
+                Value::Bool(_) | Value::Number(_) if at != "/version" => out.push(at.into()),
+                _ => {}
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let base = defaults();
+        let mut paths = Vec::new();
+        leaves(&base, "", &mut paths);
+        assert!(paths.len() > 50, "{paths:?}");
+        for path in paths {
+            // 4 up: inside every range, and past the ports of the other servers
+            let new = match at(&base, &path) {
+                Value::Bool(b) => json!(!b),
+                n => json!(n.as_i64().unwrap() + 4),
+            };
+            let patch = path[1..]
+                .rsplit('/')
+                .fold(new.clone(), |v, k| json!({ k: v }));
+            let v = apply_patch(&base, &patch).unwrap();
+            save(&p, &v).unwrap();
+            let back = load(&p).value;
+            assert_eq!(at(&back, &path), &new, "{path}");
+            assert_eq!(back, v, "{path}");
+        }
+    }
+
+    #[test]
     fn grid_default_roundtrips() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("settings.json");
@@ -777,10 +823,11 @@ mod tests {
     #[test]
     fn enums_fall_back_per_key() {
         let v = normalize(
-            &json!({"ui":{"density":"tiny","reducedMotion":"on"},"clients":{"closeScope":"all"},"theme":"light"}),
+            &json!({"ui":{"density":"tiny","reducedMotion":"on","christmas":"summer"},"clients":{"closeScope":"all"},"theme":"light"}),
         );
         assert_eq!(at(&v, "/ui/density"), "comfortable");
         assert_eq!(at(&v, "/ui/reducedMotion"), "on");
+        assert_eq!(at(&v, "/ui/christmas"), "auto");
         assert_eq!(at(&v, "/clients/closeScope"), "instance");
         assert_eq!(at(&v, "/theme"), "light");
         let p = apply_patch(&defaults(), &json!({"ui":{"density":"tiny"}})).unwrap();

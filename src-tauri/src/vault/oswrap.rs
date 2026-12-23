@@ -70,6 +70,9 @@ fn dpapi(data: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>> {
             )
         };
         r.map_err(|e| VaultError::OsWrap(e.to_string()))?;
+        if out.pbData.is_null() {
+            return Ok(Zeroizing::new(Vec::new()));
+        }
         let v =
             Zeroizing::new(std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec());
         std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);

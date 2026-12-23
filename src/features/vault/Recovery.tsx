@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { call, hasCode } from "@/lib/ipc";
 import { LOCALE, t } from "@/lib/i18n";
@@ -11,7 +11,7 @@ import { vaultError } from "./useVault";
  * Damaged-vault recovery on the locked screen: restore a backup (Rust only allows this
  * while the current file can't be opened, and keeps the damaged file) or open the folder.
  */
-export function Recovery({ onRestored }: { onRestored?: () => void } = {}) {
+export function Recovery({ onRestored }: { onRestored?: () => void }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [pw, setPw] = useState("");
@@ -19,6 +19,11 @@ export function Recovery({ onRestored }: { onRestored?: () => void } = {}) {
   const [pending, setPending] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [wrongPw, setWrongPw] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  // a refused password: back in the field, ready to retype (the pressed button was disabled)
+  useEffect(() => {
+    if (wrongPw && !pending) input.current?.focus();
+  }, [wrongPw, pending]);
   const { data: backups, isError } = useQuery({
     queryKey: ["vault", "backups"],
     queryFn: () => call("vault_backups"),
@@ -54,9 +59,11 @@ export function Recovery({ onRestored }: { onRestored?: () => void } = {}) {
   return (
     <section aria-label={t("vault.damaged.restore")} className="flex flex-col gap-4">
       <div className="flex flex-wrap justify-center gap-2">
-        <Button variant="primary" onClick={() => setOpen(true)} disabled={open}>
-          {t("vault.damaged.restore")}
-        </Button>
+        {!open && (
+          <Button variant="primary" onClick={() => setOpen(true)}>
+            {t("vault.damaged.restore")}
+          </Button>
+        )}
         <Button onClick={() => void openFolder()}>{t("vault.damaged.openFolder")}</Button>
       </div>
       {err && !wrongPw && (
@@ -67,8 +74,11 @@ export function Recovery({ onRestored }: { onRestored?: () => void } = {}) {
       {open && (
         <div className="flex flex-col gap-3">
           <PasswordField
+            ref={input}
+            autoFocus
             showLabel
             label={t("vault.damaged.pw")}
+            hint={t("vault.damaged.pwHint")}
             autoComplete="current-password"
             value={pw}
             onChange={(e) => {
@@ -87,11 +97,14 @@ export function Recovery({ onRestored }: { onRestored?: () => void } = {}) {
             </p>
           )}
           {backups?.length === 0 && <p className="text-13 text-text-3">{t("vs.backups.none")}</p>}
-          <ul className="flex flex-col gap-1">
+          <ul className="-mr-2 flex max-h-64 flex-col gap-1 overflow-y-auto pr-2">
             {backups?.map((b) => (
               <li key={b.name} className="flex items-center gap-3">
                 <span className="text-13 text-text-2 tabular-nums">
-                  {new Date(b.createdAt).toLocaleString(LOCALE)}
+                  {new Date(b.createdAt).toLocaleString(LOCALE, {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                  })}
                 </span>
                 <Button
                   className="ml-auto"

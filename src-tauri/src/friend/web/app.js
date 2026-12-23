@@ -187,7 +187,7 @@ function makeCard(acc) {
   const note = el("p", "note");
   note.setAttribute("role", "status");
   note.hidden = true;
-  li.append(av, head, detail, act, acts, note);
+  li.append(av, head, detail, act, note, acts); // the note first: it can ask for a link "below"
 
   const field = el("input");
   field.type = "url";
@@ -501,6 +501,8 @@ $("login").addEventListener("submit", async (ev) => {
   if (typeof t !== "string" || !t) {
     $("login-msg").textContent = loginError(status);
     $("login-msg").hidden = false;
+    (status === 401 ? $("pass") : btn).focus(); // the switched-off button dropped the focus
+    if (status === 401) $("pass").select();
     return;
   }
   $("pass").value = "";
@@ -558,7 +560,7 @@ function addButtons(state) {
   if (addState && state !== addState) addHold = Date.now() + HOLD_MS; // not on open: Cancel works at once
   addState = state;
   $("add-copy").disabled = !$("add-code").textContent;
-  $("add-copy").hidden = state !== "pending"; // a used or dead code is not worth copying
+  $("add-code").hidden = $("add-copy").hidden = state !== "pending"; // a used or dead code is not worth typing
   $("add-done").hidden = state !== "done";
   $("add-new").hidden = state !== "over";
   $("add-cancel").hidden = state === "done";

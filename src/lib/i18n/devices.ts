@@ -2,8 +2,7 @@ import { registerMessages } from "../i18n";
 
 export const devicesMessages = {
   "dev.title": "Devices",
-  "dev.desc":
-    "Your other computers on Tailscale. Pair once, then connect to see the screen and use the mouse and keyboard.",
+  "dev.desc": "Your other computers on Tailscale. Pair once, then see and control them from here.",
   "dev.refresh": "Refresh",
   "dev.loading": "Looking for your computers…",
   "dev.tsIntro":
@@ -12,6 +11,7 @@ export const devicesMessages = {
   "dev.empty.d":
     "Install RMI on your other computer, sign in to the same Tailscale, then switch on Remote access there.",
   "dev.offline": "Offline",
+  "dev.checking": "Online · Checking for RMI…",
   "dev.noRmi": "Online · Remote access and account sync are off, or RMI is not running",
   "dev.cantHost": "Online · Can't be controlled from RMI",
   "dev.paired": "Online · Paired",
@@ -32,7 +32,7 @@ export const devicesMessages = {
   "dev.pairedDesc": "You won't need a code for it again. Connect now, or later from Devices.",
   "dev.done": "Done",
   "dev.pairDesc":
-    "On that computer, open Settings > Remote access and choose Show pairing code. Type the code here.",
+    "On that computer, open Settings > Automation > Remote access and choose Show pairing code. Type the code here.",
   "dev.code": "Pairing code",
   "dev.codePlaceholder": "ABCD 2345",
   "dev.hint":

@@ -439,9 +439,17 @@ async fn scan(c: &RobloxClient, place_id: u64, mode: Mode, pages: u32) -> Result
     let mut all = vec![];
     let mut cursor: Option<String> = None;
     for _ in 0..pages.max(1) {
-        let (s, next) = servers::page(c, place_id, servers::Kind::Public, cursor.as_deref(), None)
-            .await
-            .map_err(|e| e.to_string())?;
+        let page = servers::page(c, place_id, servers::Kind::Public, cursor.as_deref(), None);
+        let (s, next) = match page.await {
+            Ok(r) => r,
+            // Roblox limits this list hard: an open server from the pages read so far is
+            // enough, the launch must not fail over a later page.
+            Err(e) if pick_server(&all, mode).is_some() => {
+                log::info!("server scan of {place_id} cut short: {e}");
+                break;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         all.extend(s);
         match next {
             Some(n) if !n.is_empty() => cursor = Some(n),
@@ -911,6 +919,30 @@ mod tests {
             panic!("share must go through resolve, which fails offline");
         };
         assert_eq!(e, SHARE_FAILED);
+    }
+
+    #[tokio::test]
+    async fn scan_uses_the_pages_it_got_when_a_later_one_fails() {
+        use axum::{extract::Query, http::StatusCode, response::IntoResponse, routing::get, Json};
+        let page = |playing: u32| {
+            move |Query(q): Query<HashMap<String, String>>| async move {
+                if q.contains_key("cursor") {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
+                let s = json!([{"id": "j1", "playing": playing, "maxPlayers": 10}]);
+                Json(json!({"nextPageCursor": "n", "data": s})).into_response()
+            }
+        };
+        let app = axum::Router::new()
+            .route("/v1/games/5/servers/Public", get(page(3)))
+            .route("/v1/games/6/servers/Public", get(page(10)));
+        let c = crate::roblox::mock(app).await;
+        for m in [Mode::Smallest, Mode::Random] {
+            assert_eq!(scan(&c, 5, m, 3).await.as_deref(), Ok("j1"));
+        }
+        // only full servers so far: the failure is the answer
+        let e = scan(&c, 6, Mode::Smallest, 3).await.unwrap_err();
+        assert!(!e.contains("No open server"), "{e}");
     }
 
     #[test]

@@ -245,7 +245,8 @@ fn keeps_clients(s: &serde_json::Value) -> bool {
     (on("/watcher/enabled") && on("/watcher/reconnect")) || on("/friend/enabled")
 }
 
-/// A Roblox client launched by RMI (a saved account's tracker) is running. Blocking.
+/// A Roblox client launched by RMI (a saved account's tracker) is running, or the watcher is
+/// about to bring one back. Blocking.
 fn clients_running(st: &crate::AppState) -> bool {
     let trackers: Vec<String> = st
         .vault
@@ -262,10 +263,11 @@ fn clients_running(st: &crate::AppState) -> bool {
         .unwrap_or_default();
     // An unreadable process list is unknown, not "none run": they may still need the vault.
     !trackers.is_empty()
-        && st
-            .platform
-            .tracked_clients(&trackers)
-            .is_none_or(|c| !c.is_empty())
+        && (crate::watcher::Rejoining::any()
+            || st
+                .platform
+                .tracked_clients(&trackers)
+                .is_none_or(|c| !c.is_empty()))
 }
 
 static AUTOLOCK_WAKE: std::sync::LazyLock<tokio::sync::Notify> =
@@ -628,6 +630,12 @@ mod tests {
             .accounts
             .push(a);
         assert!(!clients_running(&st), "its client is not running");
+        // The watcher closed the last client and its reconnect waits (network, a fullscreen
+        // game): a lock now would end it for good.
+        let waiting = crate::watcher::Rejoining::start();
+        assert!(clients_running(&st), "a reconnect is under way");
+        drop(waiting);
+        assert!(!clients_running(&st));
         st.vault
             .lock()
             .unwrap()

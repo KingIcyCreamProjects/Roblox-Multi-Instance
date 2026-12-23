@@ -68,6 +68,8 @@ fn main() {
             "vault_touch",
             "watcher_status",
             "watcher_kill",
+            "farm_summary",
+            "farm_clear",
             "accounts_list",
             "accounts_add_cookies",
             "accounts_add_pending",

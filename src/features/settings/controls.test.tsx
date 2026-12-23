@@ -97,3 +97,13 @@ test("an enum setting shows its options and reports the chosen one", () => {
   });
   expect(onChange).toHaveBeenCalledWith("dark");
 });
+
+test("the wheel lets go of a number field instead of changing it", () => {
+  const onChange = vi.fn();
+  render(<Setting item={scanSec} value={6} reason={null} onChange={onChange} />);
+  const input = screen.getByRole("spinbutton", { name: label(scanSec.path) });
+  input.focus();
+  fireEvent.wheel(input, { deltaY: 100 });
+  expect(input).not.toHaveFocus();
+  expect(onChange).not.toHaveBeenCalled();
+});

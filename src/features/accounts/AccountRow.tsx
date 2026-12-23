@@ -4,10 +4,11 @@ import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import { useSortable } from "@dnd-kit/sortable";
 import clsx from "clsx";
 import { Folder, FolderOpen, GripVertical, Pin } from "lucide-react";
-import { memo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { memo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/Button";
 import { runHere, useElsewhere, useMoving } from "@/features/devices/elsewhere";
 import { type AccountView, type LaunchTarget } from "@/lib/ipc";
+import { flow } from "@/lib/flow";
 import { t } from "@/lib/i18n";
 import { SORT } from "@/lib/sort";
 import { Avatar, presenceDot, presenceKey } from "./Avatar";
@@ -17,18 +18,15 @@ import { GroupMenu, MoreMenu, RowMenu } from "./AccountMenu";
 
 export { Avatar, presenceDot, presenceKey };
 
-export function SessionBadge({ a }: { a: AccountView }) {
-  if (a.session !== "expired" && a.session !== "pending") return null;
-  return (
-    <span
-      className={clsx(
-        "shrink-0 rounded-chip border px-1.5 py-px text-12 font-medium whitespace-nowrap",
-        a.session === "expired" ? "border-warn/40 text-warn" : "border-hairline-strong text-text-2",
-      )}
-    >
-      {a.session === "expired" ? t("session.expired") : t("session.pending")}
-    </span>
-  );
+/** What stops this account from playing, in the status column. */
+function problems(a: AccountView) {
+  return [
+    a.session === "expired" && t("session.expired"),
+    a.session === "pending" && t("session.pending"),
+    a.friendPaused && t("friend.paused"),
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 /** Group header height at 100% UI scale (3.25rem): 40px row plus the gap above it. */
@@ -47,21 +45,31 @@ function place(
   };
 }
 
-const ROW_BOX = "relative mx-2 flex h-full items-center gap-3 rounded-control pr-2 pl-[1.875rem]";
+/** Name, status, destination, buttons. Every width is fixed or a share of the row, never the
+ * content's, so the columns line up from row to row. A narrow list drops the destination first,
+ * then the status words (the dot on the avatar stays). */
+const COLS =
+  "grid grid-cols-[minmax(0,1.2fr)_8.5rem_minmax(0,1fr)_3rem] gap-x-3 @max-[44rem]:grid-cols-[minmax(0,1.1fr)_6.5rem_minmax(0,1fr)_3rem] @max-[30rem]:grid-cols-[minmax(0,1fr)_6.5rem_auto_3rem] @max-[26rem]:grid-cols-[minmax(0,1fr)_auto_auto_3rem]";
+const ROW_BOX = clsx("relative h-full items-center rounded-control pr-2 pl-[1.875rem]", COLS);
 
-/** A row's tag tick, identity and status cells: the list row and its drag ghost draw the same. */
+/** A row's tag tick, identity, status and destination cells: the list row and its drag ghost draw
+ * the same. */
 function RowCells({
   a,
   dest,
   device,
+  children,
 }: {
   a: AccountView;
   dest: LaunchTarget | null | undefined;
-  /** paired computer it runs on: presence still says "In game", so say where too */
+  /** paired computer it runs on: presence still says "In game", so say where instead */
   device?: string;
+  /** shown at the end of the destination cell */
+  children?: ReactNode;
 }) {
   const state = a.presence?.state ?? "offline";
   const game = state === "in_game" ? a.presence?.gameName : null;
+  const problem = problems(a);
   return (
     <>
       {a.color && (
@@ -71,8 +79,7 @@ function RowCells({
           style={{ background: `var(--tag-${a.color})` }}
         />
       )}
-      {/* the name keeps room first: presence text and destination give way when narrow */}
-      <span role="gridcell" className="flex min-w-[6rem] flex-1 items-center gap-3">
+      <span role="gridcell" className="flex min-w-0 items-center gap-3">
         <span className="relative shrink-0">
           <Avatar a={a} size={28} round />
           <span
@@ -83,7 +90,7 @@ function RowCells({
             )}
           />
         </span>
-        <span className="flex min-w-0 flex-1 items-baseline gap-3">
+        <span className="flex min-w-0 flex-1 items-center gap-2">
           <span data-pii className="truncate text-14 font-semibold text-text-1">
             {label(a)}
           </span>
@@ -91,34 +98,43 @@ function RowCells({
             <Pin
               size={12}
               strokeWidth={2}
-              className="shrink-0 self-center text-text-3"
+              className="shrink-0 text-text-3"
               aria-label={t("accounts.pinned")}
             />
           )}
-          <span className="shrink-0 text-12 text-text-3 @max-[26rem]:sr-only">
-            {t(presenceKey[state])}
-          </span>
-          {game && <span className="sr-only">, {game}</span>}
-          {device && (
-            // a long computer name gives way to the account name, not the other way round
-            <span className="max-w-[40%] min-w-0 truncate text-12 text-text-3 @max-[26rem]:sr-only">
-              {t("elsewhere.on", { device })}
-            </span>
-          )}
         </span>
       </span>
-      <span role="gridcell" className="flex max-w-[40%] min-w-0 shrink-[3] items-center gap-2">
-        {a.friendPaused && (
-          <span className="shrink-0 rounded-chip border border-warn/40 px-1.5 py-px text-12 font-medium whitespace-nowrap text-warn">
-            {t("friend.paused")}
+      <span role="gridcell" className="flex min-w-0 text-12">
+        {(problem || device) && <span className="sr-only">{t(presenceKey[state])}, </span>}
+        {problem ? (
+          <span
+            title={problem}
+            className={clsx(
+              "max-w-[8.5rem] truncate font-medium",
+              a.session === "pending" && !a.friendPaused ? "text-text-2" : "text-warn",
+            )}
+          >
+            {problem}
+          </span>
+        ) : (
+          <span
+            className={clsx(
+              "max-w-[8.5rem] truncate @max-[26rem]:sr-only",
+              state === "offline" && !device ? "text-text-3" : "text-text-2",
+            )}
+          >
+            {device ? t("elsewhere.on", { device }) : t(presenceKey[state])}
           </span>
         )}
-        <SessionBadge a={a} />
+        {game && <span className="sr-only">, {game}</span>}
+      </span>
+      <span role="gridcell" className="flex min-w-0 items-center gap-2">
         {dest && (
-          <span className="min-w-0 truncate text-12 text-text-3 @max-[30rem]:hidden">
+          <span className="min-w-0 flex-1 truncate text-12 text-text-3 @max-[30rem]:hidden">
             <DestLabel d={dest} />
           </span>
         )}
+        {children}
       </span>
     </>
   );
@@ -132,7 +148,7 @@ export function RowGhost({ a, dest }: { a: AccountView; dest: LaunchTarget | nul
     <div className="h-full">
       <div className={clsx(ROW_BOX, "drag-ghost")}>
         <RowCells a={a} dest={dest} device={where?.device} />
-        <span className="flex shrink-0 items-center pr-7 text-text-1">
+        <span className="flex items-center pr-7 text-text-1">
           <span className="inline-grid h-7 w-5 place-items-center">
             <GripVertical size={14} strokeWidth={1.75} />
           </span>
@@ -142,19 +158,23 @@ export function RowGhost({ a, dest }: { a: AccountView; dest: LaunchTarget | nul
   );
 }
 
+/** Group header bar: the folder sits over the avatars and the name over the account names. */
+const HEAD_BOX = "flex h-10 items-center gap-1.5 rounded-control pr-2 pl-7";
+const HEAD_NAME = "truncate text-13 font-semibold text-text-2";
+
 /** A group header in the air: its name and count. */
 export function GroupGhost({ name, count }: { name: string; count: number }) {
   return (
-    <div className="flex h-full items-end px-2">
-      <div className="drag-ghost flex h-10 flex-1 items-center gap-1 rounded-control px-2">
+    <div className="flex h-full items-end">
+      <div className={clsx("drag-ghost flex-1", HEAD_BOX)}>
         <span className="inline-grid size-8 shrink-0 place-items-center text-text-2">
           <Folder size={16} strokeWidth={1.75} aria-hidden />
         </span>
-        <span className="flex min-w-0 flex-1 items-center gap-2.5 px-1">
-          <span data-pii className="truncate text-14 font-semibold text-text-1">
+        <span className="flex min-w-0 flex-1 items-center gap-2 px-1">
+          <span data-pii className={HEAD_NAME}>
             {name}
           </span>
-          <span className="shrink-0 text-12 font-medium text-text-3 tnum">{count}</span>
+          <span className="shrink-0 text-12 text-text-3 tnum">{count}</span>
         </span>
         <span className="flex shrink-0 items-center pr-7 text-text-1">
           <span className="inline-grid h-7 w-5 place-items-center">
@@ -176,10 +196,13 @@ export const AccountRow = memo(function AccountRow({
   return (
     <div
       ref={s.setNodeRef}
-      className={clsx("absolute inset-x-0", s.isDragging && "drag-slot")}
+      className={clsx("fold-row absolute inset-x-0 [--slot-inset:0]", s.isDragging && "drag-slot")}
       style={{ ...place(start, s), height: "var(--row-h)" }}
     >
-      <Row {...row} gripRef={s.setActivatorNodeRef} grip={s.listeners} />
+      {/* its own box: dnd-kit measures the outer one */}
+      <div ref={flow} className="h-full">
+        <Row {...row} gripRef={s.setActivatorNodeRef} grip={s.listeners} />
+      </div>
     </div>
   );
 });
@@ -195,8 +218,9 @@ type RowProps = {
   whereDevice?: string;
   /** short saved-destination label: its own, else its group's */
   dest: LaunchTarget | null | undefined;
-  /** its group header is the selection: the header carries the highlight, not the rows */
-  calm: boolean;
+  /** what marks it as selected: the sliding highlight, its own (several are selected), or nothing
+   * (its group header is the selection and carries the highlight) */
+  mark: "slide" | "own" | null;
   dragDisabled: boolean;
   onPick: (e: MouseEvent, id: string, force?: "replace") => void;
   onOpen: (id: string) => void;
@@ -209,7 +233,7 @@ const Row = memo(function Row({
   active,
   whereDevice,
   dest,
-  calm,
+  mark,
   dragDisabled,
   onPick,
   onOpen,
@@ -234,27 +258,26 @@ const Row = memo(function Row({
             role="row"
             aria-rowindex={index + 1}
             aria-selected={selected}
+            data-hov
+            data-picked={mark === "slide" || undefined}
             onMouseDown={(e) => e.button === 0 && e.preventDefault()}
             onClick={(e) => onPick(e, a.id)}
-            onDoubleClick={() => onOpen(a.id)}
+            // Ctrl or Shift means picking rows, however fast the clicks come
+            onDoubleClick={(e) => !(e.ctrlKey || e.metaKey || e.shiftKey) && onOpen(a.id)}
             // replace: macOS Ctrl+click is a right-click and must not toggle into the selection
             onContextMenu={(e) => !selected && onPick(e, a.id, "replace")}
             className={clsx(
               ROW_BOX,
-              "group/row transition-colors duration-[var(--dur-quick)]",
-              selected && !calm
-                ? "bg-surface-3 shadow-[inset_0_0_0_1px_var(--hairline-strong)]"
-                : "hover:bg-surface-2",
+              "group/row",
+              mark === "own" && "pill-soft",
               active && "row-active",
             )}
           >
-            <RowCells a={a} dest={dest} device={whereDevice} />
-            <span role="gridcell" className="flex shrink-0 items-center">
+            <RowCells a={a} dest={dest} device={whereDevice}>
               {whereDevice && (
                 <Button
                   sm
-                  variant="primary"
-                  className="mr-1"
+                  className="ml-auto shrink-0"
                   tabIndex={active ? 0 : -1}
                   disabled={moving}
                   onClick={(e) => {
@@ -266,6 +289,8 @@ const Row = memo(function Row({
                   {t(moving ? "elsewhere.moving" : "elsewhere.runHere")}
                 </Button>
               )}
+            </RowCells>
+            <span role="gridcell" className="flex items-center justify-end">
               <button
                 type="button"
                 ref={gripRef}
@@ -274,7 +299,7 @@ const Row = memo(function Row({
                 aria-hidden
                 disabled={dragDisabled}
                 onClick={(e) => e.stopPropagation()}
-                className="inline-grid h-7 w-5 cursor-grab touch-none place-items-center text-text-3 opacity-0 transition-colors duration-[var(--dur-quick)] group-hover/row:opacity-100 hover:text-text-1 disabled:hidden"
+                className="inline-grid h-7 w-5 cursor-grab touch-none place-items-center text-text-3 opacity-0 transition-colors duration-[var(--dur-quick)] group-hover/row:opacity-100 hover:text-text-1 disabled:invisible"
               >
                 <GripVertical size={14} strokeWidth={1.75} />
               </button>
@@ -360,19 +385,17 @@ export const GroupHeader = memo(function GroupHeader({
       aria-rowindex={index + 1}
       className={clsx(
         // the slot covers the 40px bar, not the gap above it
-        "group/head absolute inset-x-0 flex items-end px-2 [--slot-inset:0.75rem_0.5rem_0]",
+        "group/head fold-row absolute inset-x-0 flex items-end [--slot-inset:0.75rem_0_0]",
         s.isDragging && "drag-slot",
       )}
       style={{ ...place(start, s), height: `${HEAD_H / 16}rem` }}
     >
       <div
+        ref={flow}
         role="gridcell"
-        className={clsx(
-          "flex h-10 flex-1 items-center gap-1 rounded-control pr-2 pl-2 transition-colors duration-[var(--dur-quick)]",
-          selected
-            ? "bg-surface-3 shadow-[inset_0_0_0_1px_var(--hairline-strong)]"
-            : "hover:bg-surface-2",
-        )}
+        data-hov
+        data-picked={selected || undefined}
+        className={clsx(HEAD_BOX, "flex-1")}
       >
         <button
           type="button"
@@ -405,19 +428,19 @@ export const GroupHeader = memo(function GroupHeader({
                 done(null);
               }
             }}
-            className="h-8 min-w-0 flex-1 rounded-control bg-field px-2 text-14 font-semibold text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)]"
+            className="-ml-1 h-8 min-w-0 flex-1 rounded-control bg-field px-2 text-13 font-semibold text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)]"
           />
         ) : (
           <button
             type="button"
             aria-pressed={selected}
             onClick={(e) => onSelect(name, ids, collapsed, e)}
-            className="flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-control px-1 text-left"
+            className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-control px-1 text-left"
           >
-            <span data-pii className="truncate text-14 font-semibold text-text-1">
+            <span data-pii className={HEAD_NAME}>
               {name}
             </span>
-            <span className="shrink-0 text-12 font-medium whitespace-nowrap text-text-3 tnum">
+            <span className="shrink-0 text-12 whitespace-nowrap text-text-3 tnum">
               {count === total ? total : t("accounts.countOf", { n: count, total })}
             </span>
           </button>
@@ -429,7 +452,7 @@ export const GroupHeader = memo(function GroupHeader({
           tabIndex={-1}
           aria-hidden
           disabled={dragDisabled}
-          className="inline-grid h-7 w-5 cursor-grab touch-none place-items-center text-text-3 opacity-0 group-hover/head:opacity-100 hover:text-text-1 disabled:hidden"
+          className="inline-grid h-7 w-5 cursor-grab touch-none place-items-center text-text-3 opacity-0 group-hover/head:opacity-100 hover:text-text-1 disabled:invisible"
         >
           <GripVertical size={14} strokeWidth={1.75} />
         </button>
@@ -453,23 +476,25 @@ export const GroupHeader = memo(function GroupHeader({
 
 export function SkeletonRows({ n = 8 }: { n?: number }) {
   return (
-    // same offsets as the loaded list: toolbar and the first group header, then rows (round
-    // avatar, name, trailing label)
-    <div aria-hidden className="flex flex-col pt-24">
+    // same offsets and columns as the loaded list: toolbar and the first group header, then rows
+    <div aria-hidden className="@container flex flex-col pt-24">
       {Array.from({ length: n }, (_, i) => (
         <div
           key={i}
-          className="mx-2 flex animate-pulse items-center gap-3 pr-2 pl-[1.875rem]"
+          className={clsx("animate-pulse items-center pr-2 pl-[1.875rem]", COLS)}
           style={{ height: "var(--row-h)" }}
         >
-          <span className="size-7 shrink-0 rounded-full bg-[var(--skeleton)]" />
+          <span className="flex items-center gap-3">
+            <span className="size-7 shrink-0 rounded-full bg-[var(--skeleton)]" />
+            <span
+              className="h-3 rounded-full bg-[var(--skeleton)]"
+              style={{ width: `${30 + ((i * 17) % 30)}%` }}
+            />
+          </span>
+          <span className="h-2.5 w-12 rounded-full bg-[var(--skeleton)] @max-[26rem]:hidden" />
           <span
-            className="h-3 rounded-full bg-[var(--skeleton)]"
-            style={{ width: `${22 + ((i * 17) % 20)}%` }}
-          />
-          <span
-            className="ml-auto h-2.5 rounded-full bg-[var(--skeleton)]"
-            style={{ width: `${12 + ((i * 11) % 12)}%` }}
+            className="h-2.5 rounded-full bg-[var(--skeleton)] @max-[30rem]:hidden"
+            style={{ width: `${45 + ((i * 11) % 30)}%` }}
           />
         </div>
       ))}

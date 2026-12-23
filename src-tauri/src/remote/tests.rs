@@ -253,6 +253,37 @@ async fn running_report_only_from_a_paired_computer() {
     assert!(r.running_elsewhere().is_empty());
 }
 
+/// Callers that send half a body and stall (gone, or a hostile device) give their request slot
+/// back: with all 16 held for good nobody could reach this computer again.
+#[tokio::test]
+async fn stalled_bodies_do_not_shut_the_computer_out() {
+    use tokio::io::AsyncWriteExt;
+    let (_d, r, _f) = setup(true);
+    let (addr, _stop) = serve_local(&r).await;
+    let mut stalled = Vec::new();
+    for path in ["pair", "running", "handover", "launch"].repeat(4) {
+        let mut s = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        let head = format!(
+            "POST /v1/remote/{path} HTTP/1.1\r\nHost: {addr}\r\n\
+             Content-Type: application/json\r\nContent-Length: 50\r\n\r\n{{"
+        );
+        s.write_all(head.as_bytes()).await.unwrap();
+        stalled.push(s);
+    }
+    let hello = reqwest::Client::new()
+        .get(format!("http://{addr}/v1/remote/hello"))
+        .timeout(Duration::from_secs(5))
+        .send();
+    assert_eq!(hello.await.expect("not shut out").status().as_u16(), 200);
+}
+
+/// The listener's own-address check: this computer's, and one it does not have.
+#[tokio::test]
+async fn has_ip_knows_this_computers_addresses() {
+    assert!(has_ip(Ipv4Addr::LOCALHOST));
+    assert!(!has_ip(Ipv4Addr::new(192, 0, 2, 1)), "TEST-NET-1");
+}
+
 /// `Local` that runs `running` (or is locked) and records every release.
 #[derive(Default)]
 struct FakeLocal {

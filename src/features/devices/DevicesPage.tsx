@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { Laptop, Monitor, RotateCw, Server, Smartphone } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
+import { Glider } from "@/components/ui/Glider";
 import { Sheet } from "@/components/ui/Sheet";
 import { openExternal } from "@/lib/events";
 import { reportError } from "@/lib/report";
@@ -34,9 +35,10 @@ function osIcon(os: RemotePeer["os"]) {
 /** Phones and Linux can't host a session (Linux can only view). */
 const cantHost = (p: RemotePeer) => !p.rmi && ["ios", "android", "linux"].includes(p.os);
 
-function statusKey(p: RemotePeer): MsgKey {
+function statusKey(p: RemotePeer, checking: boolean | undefined): MsgKey {
   if (!p.online) return "dev.offline";
-  if (!p.rmi) return cantHost(p) ? "dev.cantHost" : "dev.noRmi";
+  if (!p.rmi && cantHost(p)) return "dev.cantHost";
+  if (!p.rmi) return checking ? "dev.checking" : "dev.noRmi";
   if (!p.paired) return "dev.unpaired";
   if (p.screen === false) return "dev.pairedSync";
   return p.busy ? "dev.inUse" : "dev.paired";
@@ -154,7 +156,7 @@ function PairSheet({
           )}
         </div>
       ) : (
-        <form onSubmit={submit} className="flex flex-col gap-3">
+        <form onSubmit={submit} className="flex flex-col gap-3 pt-1">
           <input
             autoFocus
             value={code}
@@ -192,7 +194,12 @@ export function DevicesPage() {
   const [conn, setConn] = useState<{ c: RemoteConnect; name: string; ip: string } | null>(null);
   const { data, isError, error, refetch } = useQuery({
     queryKey: ["remotePeers"],
-    queryFn: () => call("remote_peers"),
+    // The full answer waits up to 1.5 s for computers without RMI: a first visit lists them at once
+    queryFn: async () => {
+      if (!qc.getQueryData(["remotePeers"]))
+        qc.setQueryData(["remotePeers"], await call("remote_peers", { quick: true }));
+      return call("remote_peers", {});
+    },
     // Pause 10 s Tailscale/DPAPI peer polling while hidden behind an active remote session.
     refetchInterval: conn ? false : 10_000,
     meta: { silent: true },
@@ -277,7 +284,8 @@ export function DevicesPage() {
     [data?.peers],
   );
   return (
-    <div className="mx-auto w-full max-w-[700px] px-10 pt-9 pb-16">
+    // the same column as Settings: rem, so it grows with the UI scale
+    <div className="mx-auto w-full max-w-[48.75rem] px-10 pt-9 pb-16">
       <div className="flex items-start gap-4">
         <div className="min-w-0 flex-1">
           <h2 className="text-20 font-semibold text-text-1">{t("dev.title")}</h2>
@@ -288,6 +296,8 @@ export function DevicesPage() {
             sm
             variant="ghost"
             data-dev-refresh
+            // its text ends where the rows' buttons end
+            className="-mr-3"
             disabled={refreshing}
             onClick={() => {
               setRefreshing(true);
@@ -329,12 +339,13 @@ export function DevicesPage() {
       )}
       {ready && peers && peers.length > 0 && (
         <ul className="-mx-3" aria-label={t("dev.title")}>
+          <Glider hoverOnly />
           {peers.map((p) => {
             const onPeer = byIp.get(p.ip);
             const onPeerCount = onPeer?.length ?? 0;
             const peerMoving = onPeer ? onPeer.some((a) => movingSet.has(a.id)) : false;
             return (
-              <li key={p.ip} className={clsx("flex items-center gap-3.5", listRowCls)}>
+              <li key={p.ip} data-hov className={clsx("flex items-center gap-3.5", listRowCls)}>
                 <span className="relative inline-grid size-9 shrink-0 place-items-center rounded-control bg-surface-3 text-text-2">
                   {osIcon(p.os)}
                   <i
@@ -388,9 +399,9 @@ export function DevicesPage() {
                 ) : (
                   <>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-14 text-text-1">{label(p)}</p>
+                      <p className="truncate text-14 font-medium text-text-1">{label(p)}</p>
                       <p id={`peer-${p.ip}`} className="text-13 text-text-3 tabular-nums">
-                        {t(statusKey(p))}
+                        {t(statusKey(p, data.checking))}
                         {onPeerCount > 0 && (
                           <>
                             {" · "}
@@ -408,7 +419,10 @@ export function DevicesPage() {
                           variant="ghost"
                           aria-label={t("dev.removeNamed", { name: label(p) })}
                           data-row-act={p.ip}
-                          onClick={() => setAsking(p.ip)}
+                          onClick={() => {
+                            setMsg(null); // the last failure is not about this try
+                            setAsking(p.ip);
+                          }}
                         >
                           {t("dev.remove")}
                         </Button>
@@ -441,7 +455,6 @@ export function DevicesPage() {
                         : p.rmi && (
                             <Button
                               sm
-                              variant="primary"
                               aria-label={t("dev.pairTitle", { name: label(p) })}
                               data-row-act={p.ip}
                               onClick={() => {
@@ -465,7 +478,9 @@ export function DevicesPage() {
           {msg}
         </p>
       )}
-      {ready && <p className="mt-5 text-13 text-text-3">{t("dev.hint")}</p>}
+      {ready && data.peers.length > 0 && (
+        <p className="mt-5 text-13 text-text-3">{t("dev.hint")}</p>
+      )}
       <PairSheet peer={pairing} onClose={() => setPairing(null)} onConnect={connect} />
       {conn && (
         <RemoteSession

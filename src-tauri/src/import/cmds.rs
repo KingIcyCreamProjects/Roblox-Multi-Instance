@@ -187,7 +187,7 @@ pub async fn import_preview(
     let td = thumbs_dir.clone();
     // Overlap settings/recents/favorites disk reads + thumbs scan with Argon2 account decrypt.
     let read_aux = tauri::async_runtime::spawn_blocking(move || {
-        let read: Vec<Option<Result<Vec<u8>, String>>> = files
+        let read: Vec<Option<Result<Zeroizing<Vec<u8>>, String>>> = files
             .into_iter()
             .map(|p| {
                 let p = p?;
@@ -213,7 +213,7 @@ pub async fn import_preview(
                 // The read (up to 32 MiB) and Argon2 (256 MiB) off the async runtime; the old
                 // password drops with the closure
                 tauri::async_runtime::spawn_blocking(move || {
-                    let bytes = Zeroizing::new(read_capped(&p)?);
+                    let bytes = read_capped(&p)?;
                     decrypt(&bytes, password.as_ref().map(|s| s.as_str()))
                 })
                 .await
@@ -233,7 +233,7 @@ pub async fn import_preview(
             "{skipped} account entries without a username were skipped."
         ));
     }
-    let mut text = |r: Option<Result<Vec<u8>, String>>| match r? {
+    let mut text = |r: Option<Result<Zeroizing<Vec<u8>>, String>>| match r? {
         Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
         Err(e) => {
             notes.push(e);

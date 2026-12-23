@@ -14,7 +14,7 @@ export const automationMessages = {
   "auto.launching": "Launching",
   "auto.noPlace": "No place yet",
   "auto.relaunch": "Auto-relaunch",
-  "auto.delay": "Delay (s)",
+  "auto.delay": "Relaunch delay (s)",
   "auto.pending": "Relaunch at {time}",
   "auto.lastRelaunch": "Last relaunch {time} · {count} total",
   "auto.cooldown": "Stopped after 5 relaunches in 10 min. Turn it off and on to resume.",

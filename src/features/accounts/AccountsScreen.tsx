@@ -26,9 +26,10 @@ import {
   type MouseEvent,
 } from "react";
 import { useSettings } from "@/app/useSettings";
-import { useUi } from "@/app/store";
+import { keyLetter, useUi } from "@/app/store";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
+import { Glider } from "@/components/ui/Glider";
 import { EmptyState } from "@/features/home/EmptyState";
 import { useElsewhere, useTargets } from "@/features/devices/elsewhere";
 import { usePlay } from "@/features/playbar/usePlay";
@@ -160,6 +161,7 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   const reduced = !!useReducedMotionConfig();
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const foldTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const groupOrder = useMemo(() => {
     const seen = new Set(list.groups);
@@ -196,6 +198,9 @@ function Loaded({ list: passed }: { list: AccountsList }) {
     estimateSize: (i) => (rows[i].kind === "group" ? headH : rowH),
     getItemKey: (i) => rows[i].key,
     overscan: 10,
+    // the list fades out over its first and last 24px: the cursor row stops clear of them
+    scrollPaddingStart: 24 * scale,
+    scrollPaddingEnd: 24 * scale,
     // the dragged row stays mounted when auto-scroll carries it out of the window: it is the
     // landing slot, and dnd-kit sorts around its node
     rangeExtractor: (range) => {
@@ -223,16 +228,18 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   useEffect(() => {
-    if (!sel.cursor) return;
+    // a clicked row is already under the pointer: moving it could put a double-click on its neighbour
+    if (!sel.cursor || scrollRef.current?.dataset.mouse) return;
     const i = rowsRef.current.findIndex((r) => r.key === sel.cursor);
-    if (i >= 0) v.scrollToIndex(i, { align: "auto" });
+    // the first account brings its group header with it
+    if (i >= 0) v.scrollToIndex(i === 1 ? 0 : i, { align: "auto" });
   }, [sel.cursor, v]);
 
   // Ctrl/Cmd+F, or just start typing, to search.
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && !e.shiftKey && e.key.toLowerCase() === "f") {
+      if (mod && !e.shiftKey && keyLetter(e) === "f") {
         e.preventDefault();
         searchRef.current?.focus();
         searchRef.current?.select();
@@ -249,6 +256,10 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   }, []);
 
   const focusList = () => scrollRef.current?.focus({ preventScroll: true });
+  const clearSearch = () => {
+    setQuery("");
+    searchRef.current?.focus();
+  };
 
   const pick = useCallback(
     (e: MouseEvent, id: string, force?: "replace") => {
@@ -276,7 +287,10 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   };
   const moveGroup = (name: string, d: number) => {
     const i = groupOrder.indexOf(name);
-    const j = i + d;
+    let j = i + d;
+    // empty groups have no header on screen: step over them, or the move looks like nothing happened
+    while (groupOrder[j] !== undefined && !list.accounts.some((a) => a.group === groupOrder[j]))
+      j += d;
     if (searching || j < 0 || j >= groupOrder.length) return;
     void act.reorderGroups(arrayMove(groupOrder, i, j));
   };
@@ -289,6 +303,13 @@ function Loaded({ list: passed }: { list: AccountsList }) {
     (name: string, wasCollapsed: boolean, ids: string[]) => {
       const cur = useUi.getState().sel;
       if (!wasCollapsed && cur.cursor && ids.includes(cur.cursor)) setSel({ ...cur, cursor: null });
+      // index.css slides the rows for this one change (never while scrolling or dragging)
+      const box = scrollRef.current;
+      if (box) {
+        box.dataset.folding = "";
+        clearTimeout(foldTimer.current);
+        foldTimer.current = setTimeout(() => delete box.dataset.folding, 220);
+      }
       useUi.setState(({ collapsed: c }) => {
         const n = new Set(c);
         if (n.has(name)) n.delete(name);
@@ -321,6 +342,8 @@ function Loaded({ list: passed }: { list: AccountsList }) {
     if (e.target !== e.currentTarget) return;
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key;
+    // a held key must not remove account after account, or launch over and over
+    if (e.repeat && ["Delete", "Backspace", "Enter"].includes(k)) return e.preventDefault();
     const cursor = sel.cursor;
     // a search hides rows; never delete or launch selected accounts the user can't see
     const shown = searching ? sel.ids.filter((id) => orderSet.has(id)) : sel.ids;
@@ -353,7 +376,7 @@ function Loaded({ list: passed }: { list: AccountsList }) {
       e.preventDefault();
       setSel(select(sel, order, cursor, "replace"));
       useUi.getState().focusField("alias", cursor);
-    } else if (mod && k.toLowerCase() === "a") {
+    } else if (mod && keyLetter(e) === "a") {
       e.preventDefault();
       setSel({ ids: order, anchor: order[0] ?? null, cursor: sel.cursor ?? order[0] ?? null });
     } else if (k === "Escape" && sel.ids.length) {
@@ -391,7 +414,8 @@ function Loaded({ list: passed }: { list: AccountsList }) {
   const onDragCancel = useCallback(() => setDragId(null), []);
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     setDragId(null);
-    if (!over || active.id === over.id) return;
+    // a search typed mid-drag hides rows: the order on screen is not the whole group
+    if (!over || active.id === over.id || searching) return;
     const from = String(active.id);
     const to = String(over.id);
     const groupOf = (key: string) =>
@@ -413,6 +437,16 @@ function Loaded({ list: passed }: { list: AccountsList }) {
 
   const newGroup = useCallback(() => startNewGroup(useUi.getState().sel.ids), []);
   const total = list.accounts.length;
+  // Remove (side panel, row menu) takes the focused button away with the account: carry on from
+  // the list instead of nowhere. The menu hands focus back a task later, so look after that.
+  const lastTotal = useRef(total);
+  useEffect(() => {
+    const fewer = total < lastTotal.current;
+    lastTotal.current = total;
+    if (!fewer) return;
+    const id = setTimeout(() => document.activeElement === document.body && focusList(), 50);
+    return () => clearTimeout(id);
+  }, [total]);
   const groupMode = useMemo(
     () => selGroup !== null && sel.ids.every((id) => byId.get(id)?.group === selGroup),
     [selGroup, sel.ids, byId],
@@ -428,14 +462,16 @@ function Loaded({ list: passed }: { list: AccountsList }) {
               size={14}
               strokeWidth={1.75}
               aria-hidden
-              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-text-3"
+              className="pointer-events-none absolute top-1/2 left-[10px] -translate-y-1/2 text-text-3"
             />
             <input
               ref={searchRef}
               type="search"
               value={query}
               aria-label={t("accounts.search")}
-              placeholder={t("accounts.searchShort")}
+              placeholder={
+                total > 1 ? t("accounts.searchN", { n: total }) : t("accounts.searchShort")
+              }
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
@@ -448,16 +484,13 @@ function Loaded({ list: passed }: { list: AccountsList }) {
                   if (!sel.cursor) setSel(move(sel, order, 1, "replace"));
                 }
               }}
-              className="h-[var(--control-h)] w-full rounded-control bg-field pr-8 pl-8 @[34rem]:pr-14 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] transition-shadow duration-[var(--dur-quick)] placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] [&::-webkit-search-cancel-button]:hidden"
+              className="h-[var(--control-h)] w-full rounded-control bg-field pr-8 pb-0.5 pl-8 @[34rem]:pr-14 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] transition-shadow duration-[var(--dur-quick)] placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)] [&::-webkit-search-cancel-button]:hidden"
             />
             {query ? (
               <button
                 type="button"
                 aria-label={t("accounts.clearSearch")}
-                onClick={() => {
-                  setQuery("");
-                  searchRef.current?.focus();
-                }}
+                onClick={clearSearch}
                 className="absolute top-1/2 right-1 inline-grid size-6 -translate-y-1/2 place-items-center rounded-chip text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 hover:text-text-1"
               >
                 <X size={14} strokeWidth={1.75} />
@@ -468,9 +501,11 @@ function Loaded({ list: passed }: { list: AccountsList }) {
               </kbd>
             )}
           </div>
-          <span className="shrink-0 text-12 whitespace-nowrap text-text-3 tnum">
-            {searching ? t("accounts.countOf", { n: order.length, total }) : total}
-          </span>
+          {searching && (
+            <span className="shrink-0 text-12 whitespace-nowrap text-text-3 tnum">
+              {t("accounts.countOf", { n: order.length, total })}
+            </span>
+          )}
           <Hint text={t("accounts.newGroup")}>
             <Button className={clsx("ml-auto", ICON_WHEN_NARROW)} onClick={newGroup}>
               <FolderPlus size={14} strokeWidth={1.75} />
@@ -511,11 +546,11 @@ function Loaded({ list: passed }: { list: AccountsList }) {
           }}
         >
           {rows.length === 0 ? (
-            <div className="flex flex-col items-start gap-3 px-6 pt-10">
+            <div className="flex flex-col items-start gap-3 pt-6">
               <p className="max-w-full text-14 [overflow-wrap:anywhere] text-text-1">
                 {t("accounts.noMatch", { q: query.trim() })}
               </p>
-              <Button onClick={() => setQuery("")}>{t("accounts.clearSearch")}</Button>
+              <Button onClick={clearSearch}>{t("accounts.clearSearch")}</Button>
             </div>
           ) : (
             <div
@@ -544,7 +579,12 @@ function Loaded({ list: passed }: { list: AccountsList }) {
                 if (cursor?.kind === "account") setSel({ ...sel, cursor: cursor.a.id });
               }}
               // stable gutter: rows do not shift when the list starts or stops overflowing
-              className="accounts-grid h-full overflow-y-auto pb-2 outline-none [scrollbar-gutter:stable]"
+              className={clsx(
+                // the scrollbar sits in the gap to the side panel, so rows end where the buttons do
+                "accounts-grid -mr-2.5 h-full overflow-y-auto pb-6 outline-none [scrollbar-gutter:stable]",
+                // a mask would clip the ghost dragged past the list's edge
+                !dragId && "fade-b",
+              )}
             >
               <DndContext
                 sensors={sensors}
@@ -556,6 +596,8 @@ function Loaded({ list: passed }: { list: AccountsList }) {
               >
                 <SortableContext items={keys} strategy={verticalListSortingStrategy}>
                   <div role="rowgroup" className="relative" style={{ height: v.getTotalSize() }}>
+                    {/* not while dragging: the rows move out from under it */}
+                    {!dragId && <Glider className="pill-soft" on="[data-picked]" />}
                     {v.getVirtualItems().map((vi) => {
                       const r = rows[vi.index];
                       if (r.kind === "group") {
@@ -593,7 +635,13 @@ function Loaded({ list: passed }: { list: AccountsList }) {
                           active={sel.cursor === r.a.id}
                           whereDevice={whereDevice}
                           dest={destOf(r.a)}
-                          calm={groupMode}
+                          mark={
+                            !selected || groupMode
+                              ? null
+                              : dragId || sel.ids.length > 1
+                                ? "own"
+                                : "slide"
+                          }
                           dragDisabled={searching}
                           onPick={pick}
                           onOpen={open}

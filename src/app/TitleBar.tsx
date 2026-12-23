@@ -1,4 +1,16 @@
-import { Copy, Eye, EyeOff, Lock, Megaphone, Minus, Search, Square, X } from "lucide-react";
+import {
+  Copy,
+  Eye,
+  EyeOff,
+  Lock,
+  Megaphone,
+  Minus,
+  Search,
+  Snowflake,
+  Square,
+  X,
+} from "lucide-react";
+import clsx from "clsx";
 import { useEffect, useState, type ReactNode } from "react";
 import { Mark } from "@/components/Mark";
 import { IconButton } from "@/components/ui/IconButton";
@@ -7,6 +19,7 @@ import { logError } from "@/lib/report";
 import { t } from "@/lib/i18n";
 import { useLock } from "@/features/vault/useVault";
 import { openUpdateLog } from "@/features/updates/store";
+import { isChristmas } from "./Festive";
 import { useUi } from "./store";
 import { useSettings, useSetSettings } from "./useSettings";
 
@@ -37,6 +50,8 @@ export function TitleBar({
   children?: ReactNode;
 }) {
   const { data: showUsernames } = useSettings((s) => s.ui.showUsernames);
+  const { data: christmas } = useSettings((s) => isChristmas(s.ui.christmas));
+  const snow = useSettings((s) => s.ui.snow).data !== false;
   const set = useSetSettings();
   const hidden = showUsernames === false;
   const lock = useLock();
@@ -51,7 +66,15 @@ export function TitleBar({
     let dead = false;
     void win()
       .then(async (w) => {
-        const sync = () => void w.isMaximized().then(setMax, () => {});
+        const sync = () =>
+          void w.isMaximized().then(
+            (m) => {
+              setMax(m);
+              // square corners, no edge (index.css .app-win)
+              document.documentElement.toggleAttribute("data-max", m);
+            },
+            () => {},
+          );
         sync();
         const un = await w.onResized(sync);
         if (dead) un();
@@ -68,15 +91,18 @@ export function TitleBar({
     <header
       data-tauri-drag-region
       data-modal-pass
-      className="titlebar @container/bar grid h-[var(--titlebar-h)] shrink-0 grid-cols-[auto_1fr_auto] items-center gap-3 pr-3 pl-5"
+      className="titlebar @container/bar grid h-[var(--titlebar-h)] shrink-0 grid-cols-[1fr_minmax(0,40rem)_1fr] items-center gap-3 px-7"
       // macOS: clears the traffic lights (trafficLightPosition x 20, three 14 px buttons 20 px apart) + 12 px
       style={mac ? { paddingLeft: 86 } : undefined}
     >
-      <div data-tauri-drag-region className="flex min-w-0 items-center gap-2 text-text-2">
-        <Mark size={16} className="shrink-0 text-text-2" />
-        {/* narrow window or big UI scale: keep the mark only, the tabs need the room
-            (58rem = the 960px minimum window at 100%, minus the bar's padding) */}
-        <span data-tauri-drag-region className="truncate text-12 @max-[57.9rem]/bar:hidden">
+      <div data-tauri-drag-region className="flex items-center gap-2 text-text-2">
+        <Mark size={20} className="shrink-0 text-text-1" />
+        {/* narrow window or big UI scale: keep the mark only, the tabs need the room for their
+            labels (all six fit beside the name from here on) */}
+        <span
+          data-tauri-drag-region
+          className={clsx("text-13 whitespace-nowrap", !minimal && "@max-[66.5rem]/bar:hidden")}
+        >
           {t("app.name")}
         </span>
       </div>
@@ -85,9 +111,18 @@ export function TitleBar({
         {children}
       </div>
 
-      <div data-tauri-drag-region className="flex items-center justify-end gap-0.5">
+      <div data-tauri-drag-region className="-mr-2 flex items-center justify-end gap-0.5">
         {!minimal && (
           <>
+            {christmas && (
+              <IconButton
+                label={t(snow ? "title.snowOff" : "title.snowOn")}
+                onClick={() => set.mutate({ ui: { snow: !snow } })}
+              >
+                {/* dimmed when off: a slash through all those arms is a blot */}
+                <Snowflake size={16} strokeWidth={1.75} className={clsx(!snow && "opacity-45")} />
+              </IconButton>
+            )}
             {/* a remote session holds the screen: no palette or update log over it */}
             <IconButton
               label={t("title.search")}

@@ -77,6 +77,12 @@ const RETRY: Duration = Duration::from_secs(15);
 const MAX_RUN_BODY: usize = 16 * 1024;
 /// Pair request body.
 const MAX_TEXT: usize = 4096;
+/// Longest wait for a small JSON body.
+const BODY_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(10)
+};
 /// One viewer text message (spec: hosts accept `text` up to 8 KB).
 const MAX_MSG: usize = 8192;
 /// One viewer binary message (`files`: `0x10`, id, a 256 KB chunk); after auth only.
@@ -1355,14 +1361,26 @@ async fn listen(c: Ctx, port: u16, mut stop: oneshot::Receiver<()>) {
     }
 }
 
+/// This computer still has the address `ip`: one bind (never listening, no process started).
+fn has_ip(ip: Ipv4Addr) -> bool {
+    tokio::net::TcpSocket::new_v4().is_ok_and(|s| s.bind((ip, 0).into()).is_ok())
+}
+
 /// The Tailscale IPv4 now differs from `ip` (checked every `RETRY`). Never for addresses
 /// outside 100.64/10 (tests on 127.0.0.1).
 async fn ip_changed(ip: std::net::IpAddr) {
-    if !matches!(ip, std::net::IpAddr::V4(v4) if bind_ok(v4)) {
+    let std::net::IpAddr::V4(v4) = ip else {
+        return std::future::pending().await;
+    };
+    if !bind_ok(v4) {
         return std::future::pending().await;
     }
     loop {
         tokio::time::sleep(RETRY).await;
+        // The Tailscale CLI (a new process each time) only once the address is gone.
+        if has_ip(v4) {
+            continue;
+        }
         // Share the 5 s status cache with the viewer push loop so Tailscale CLI is not spawned twice.
         let now = tokio::task::spawn_blocking(viewer::cached_self_ipv4)
             .await
@@ -1419,8 +1437,7 @@ async fn serve(c: Ctx, l: tokio::net::TcpListener, stop: &mut oneshot::Receiver<
 }
 
 fn router(c: Ctx) -> Router {
-    Router::new()
-        .route("/v1/remote/hello", get(hello))
+    let small = Router::new()
         .route("/v1/remote/pair", post(pair))
         .route(
             "/v1/remote/running",
@@ -1434,6 +1451,10 @@ fn router(c: Ctx) -> Router {
             "/v1/remote/launch",
             post(launch).layer(DefaultBodyLimit::max(MAX_RUN_BODY)),
         )
+        .layer(middleware::from_fn(whole_body));
+    Router::new()
+        .route("/v1/remote/hello", get(hello))
+        .merge(small)
         // a whole account list: reads its own body, up to mirror::MAX_BYTES, after the token
         .route("/v1/remote/accounts", post(accounts))
         .route("/v1/remote/ws", get(ws))
@@ -1443,6 +1464,18 @@ fn router(c: Ctx) -> Router {
         .layer(middleware::from_fn_with_state(c.clone(), host_guard))
         .layer(middleware::map_response(crate::friend::harden))
         .with_state(c)
+}
+
+/// The small JSON bodies are read in full, within `BODY_WAIT`, before their route runs. A
+/// caller that stalls halfway (gone, or on purpose) would else keep one of the 16 request
+/// slots for good, and with all of them gone nobody reaches this computer until RMI restarts.
+async fn whole_body(req: Request, next: Next) -> Response {
+    let (p, b) = req.into_parts();
+    match tokio::time::timeout(BODY_WAIT, axum::body::to_bytes(b, MAX_RUN_BODY)).await {
+        Ok(Ok(b)) => next.run(Request::from_parts(p, b.into())).await,
+        Ok(Err(_)) => ApiError::new(400, "bad_request", "Bad request").into_response(),
+        Err(_) => ApiError::new(408, "timeout", "The request took too long.").into_response(),
+    }
 }
 
 /// A page origin may call the host: RMI's own webview only (the dev server in debug builds).

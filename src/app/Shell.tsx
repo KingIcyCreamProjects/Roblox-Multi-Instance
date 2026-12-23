@@ -1,9 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import clsx from "clsx";
 import { TriangleAlert } from "lucide-react";
-import { Suspense, lazy, useEffect, useRef } from "react";
-import { call, errMessage, onEvent } from "@/lib/ipc";
+import { memo, useDeferredValue, useEffect, useState, type CSSProperties } from "react";
+import { call, errMessage, inTauri, onEvent } from "@/lib/ipc";
 import { namesHidden, useAccounts } from "@/features/accounts/useAccounts";
 import { t } from "@/lib/i18n";
+import { lazyReady } from "@/lib/lazyReady";
+import { useSeen } from "@/lib/useSeen";
 import { toast, Toaster } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
 import { Home } from "@/features/home/Home";
@@ -16,47 +19,43 @@ import { UpdateBanner } from "@/features/updates/UpdateBanner";
 import { Palette } from "./Palette";
 import { Tabs, tabOrder } from "./Tabs";
 import { TitleBar } from "./TitleBar";
+import { FarmCard } from "./FarmCard";
+import { Festive, isChristmas } from "./Festive";
 import { useSettings, useSetSettings } from "./useSettings";
 import { keyLetter, useUi, type Route } from "./store";
 
-// Non-default routes, modals, and one-time onboarding are code-split so cold boot parses only Home + chrome.
-const Tour = lazy(() => import("@/features/onboarding/Tour").then((m) => ({ default: m.Tour })));
-const UpdateLog = lazy(() =>
-  import("@/features/updates/UpdateLog").then((m) => ({ default: m.UpdateLog })),
+// Non-default routes, modals, and one-time onboarding are code-split so cold boot parses only Home + chrome;
+// main.tsx warms up all but the tour once the first screen is up.
+const Tour = lazyReady(() => import("@/features/onboarding/Tour").then((m) => m.Tour), false);
+const UpdateLog = lazyReady(() => import("@/features/updates/UpdateLog").then((m) => m.UpdateLog));
+const AccountsScreen = lazyReady(() =>
+  import("@/features/accounts/AccountsScreen").then((m) => m.AccountsScreen),
 );
-const AccountsScreen = lazy(() =>
-  import("@/features/accounts/AccountsScreen").then((m) => ({ default: m.AccountsScreen })),
+const AutomationPage = lazyReady(() =>
+  import("@/features/automation/AutomationPage").then((m) => m.AutomationPage),
 );
-const AutomationPage = lazy(() =>
-  import("@/features/automation/AutomationPage").then((m) => ({ default: m.AutomationPage })),
+const Discover = lazyReady(() => import("@/features/discover/Discover").then((m) => m.Discover));
+const DevicesPage = lazyReady(() =>
+  import("@/features/devices/DevicesPage").then((m) => m.DevicesPage),
 );
-const Discover = lazy(() =>
-  import("@/features/discover/Discover").then((m) => ({ default: m.Discover })),
+const SettingsPage = lazyReady(() =>
+  import("@/features/settings/SettingsPage").then((m) => m.SettingsPage),
 );
-const DevicesPage = lazy(() =>
-  import("@/features/devices/DevicesPage").then((m) => ({ default: m.DevicesPage })),
+const AddSheet = lazyReady(() => import("@/features/accounts/AddSheet").then((m) => m.AddSheet));
+const ImportSheet = lazyReady(() =>
+  import("@/features/import/ImportSheet").then((m) => m.ImportSheet),
 );
-const SettingsPage = lazy(() =>
-  import("@/features/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })),
-);
-const AddSheet = lazy(() =>
-  import("@/features/accounts/AddSheet").then((m) => ({ default: m.AddSheet })),
-);
-const ImportSheet = lazy(() =>
-  import("@/features/import/ImportSheet").then((m) => ({ default: m.ImportSheet })),
-);
-const ToolsSheet = lazy(() =>
-  import("@/features/tools/ToolsSheet").then((m) => ({ default: m.ToolsSheet })),
-);
+const ToolsSheet = lazyReady(() => import("@/features/tools/ToolsSheet").then((m) => m.ToolsSheet));
 
 export function useApplyAppearance() {
   const { data: appearance } = useSettings(
     (s) =>
-      `${s.theme}|${s.ui.density}|${s.ui.showUsernames ? 1 : 0}|${s.ui.reducedMotion}|${s.ui.scale}`,
+      `${s.theme}|${s.ui.density}|${s.ui.showUsernames ? 1 : 0}|${s.ui.reducedMotion}|${s.ui.scale}|${s.ui.christmas}|${s.ui.snow === false ? 0 : 1}`,
   );
   useEffect(() => {
     if (!appearance) return;
-    const [rawTheme, density, show, reducedMotion, scaleStr] = appearance.split("|");
+    const [rawTheme, density, show, reducedMotion, scaleStr, christmas, snow] =
+      appearance.split("|");
     const root = document.documentElement;
     const apply = () => {
       const theme =
@@ -73,12 +72,27 @@ export function useApplyAppearance() {
           requestAnimationFrame(() => delete root.dataset.themeSwitching),
         );
       }
+      // ponytail: the date is read here only, so an app left open past January keeps the look
+      // until its next start or settings change
+      const xmas = isChristmas(christmas);
+      if (xmas) root.dataset.christmas = snow === "1" ? "snow" : "";
+      else delete root.dataset.christmas;
       try {
-        localStorage.setItem("rmi.theme", theme); // read by main.tsx before first paint
+        localStorage.setItem("rmi.theme", theme); // both read by main.tsx before first paint
+        localStorage.setItem("rmi.christmas", xmas ? snow! : "");
       } catch {
         /* storage unavailable: next start may flash, nothing else */
       }
     };
+    // the window's own glass too: Windows tints it by the PC's theme unless told otherwise
+    if (inTauri)
+      void import("@tauri-apps/api/window")
+        .then((w) =>
+          w
+            .getCurrentWindow()
+            .setTheme(rawTheme === "system" ? null : (rawTheme as "dark" | "light")),
+        )
+        .catch(() => {});
     apply();
     root.dataset.density = density;
     root.dataset.privacy = show === "1" ? "off" : "on";
@@ -115,7 +129,8 @@ function SelectionPruner() {
     const cur = useUi.getState().sel;
     if (!cur.ids.length && !cur.cursor && !cur.anchor) return;
     const live = new Set(list.accounts.map((a) => a.id));
-    if (cur.ids.some((id) => !live.has(id)) || (cur.cursor && !live.has(cur.cursor)))
+    const gone = (id: string | null) => !!id && !live.has(id);
+    if (cur.ids.some(gone) || gone(cur.cursor) || gone(cur.anchor))
       useUi.getState().setSel({
         ids: cur.ids.filter((id) => live.has(id)),
         anchor: cur.anchor && live.has(cur.anchor) ? cur.anchor : null,
@@ -140,18 +155,14 @@ function PlaybarSlot({ route }: { route: Route }) {
   const playbar = (route === "accounts" || route === "home") && hasAccounts !== false;
   return (
     <>
-      {playbar ? <PlayBar /> : running && <RunningBar />}
+      {(playbar || running) && (
+        <div className="flex shrink-0 animate-[fade-in_var(--dur-base)] flex-col">
+          {playbar ? <PlayBar /> : <RunningBar />}
+        </div>
+      )}
       <Toaster playbar={playbar || running} />
     </>
   );
-}
-
-/** Mounts a lazy modal only once opened so closed modals don't parse chunks on startup, while
- * staying mounted afterward so Radix's onCloseAutoFocus restores focus cleanly. */
-function useSeen(open: boolean) {
-  const seen = useRef(false);
-  if (open) seen.current = true;
-  return seen.current;
 }
 
 function LazySheets() {
@@ -160,12 +171,12 @@ function LazySheets() {
   const toolsSeen = useSeen(useUi((u) => u.toolsOpen));
   const logSeen = useSeen(useUpdateLog((u) => u.open));
   return (
-    <Suspense fallback={null}>
+    <>
       {addSeen && <AddSheet />}
       {importSeen && <ImportSheet />}
       {toolsSeen && <ToolsSheet />}
       {logSeen && <UpdateLog />}
-    </Suspense>
+    </>
   );
 }
 
@@ -203,6 +214,17 @@ const start = { done: false, route: useUi.getState().route };
 
 let recoveredShown = false;
 
+/** One page. `memo`: a tab click first redraws the Shell for the pill alone. */
+const Page = memo(function Page({ page, autoOff }: { page: Route; autoOff: boolean }) {
+  if (page === "home") return <Home />;
+  if (page === "accounts") return <AccountsScreen />;
+  if (page === "automation" && !autoOff) return <AutomationPage />;
+  if (page === "discover") return <Discover />;
+  if (page === "devices") return <DevicesPage />;
+  if (page === "settings") return <SettingsPage />;
+  return <div className="p-8 text-text-3" />;
+});
+
 export function Shell() {
   // appearance: App applies it (gates included); the Shell always renders inside App
   // once per app start (a lock/unlock remounts the Shell): corrupt settings were reset
@@ -239,6 +261,14 @@ export function Shell() {
     void qc.refetchQueries({ queryKey: ["caps"] });
   };
   const route = useUi((u) => u.route);
+  // deferred: the tab pill slides off at once, and a tab that is only clicked past is never built
+  const page = useDeferredValue(route);
+  // a page glides in from the side of its tab
+  const [at, setAt] = useState({ page, dx: 0 });
+  if (at.page !== page) {
+    const order = tabOrder(s);
+    setAt({ page, dx: order.indexOf(page) < order.indexOf(at.page) ? -28 : 28 });
+  }
   // Automation switched off (here, by the API or an import) while on its page: leave it.
   const autoOff = s?.automation.enabled === false;
   useEffect(() => {
@@ -276,7 +306,7 @@ export function Shell() {
 
   return (
     <div className="app-win flex flex-col">
-      <div className="grain" aria-hidden />
+      <Festive />
       <SelectionPruner />
       <WhatsNewEffect />
       <TitleBar os={caps?.os}>
@@ -289,35 +319,32 @@ export function Shell() {
           <ErrorBanner queryError={settingsErr ?? capsErr} retry={retry} />
           <UpdateBanner />
           <TosNote />
-          <div className="min-h-0 flex-1 overflow-auto">
-            <Suspense fallback={<div data-route-loading className="p-8 text-text-3" />}>
-              {route === "home" ? (
-                <Home />
-              ) : route === "accounts" ? (
-                <AccountsScreen />
-              ) : route === "automation" && !autoOff ? (
-                <AutomationPage />
-              ) : route === "discover" ? (
-                <Discover />
-              ) : route === "devices" ? (
-                <DevicesPage />
-              ) : route === "settings" ? (
-                <SettingsPage />
-              ) : (
-                <div className="p-8 text-text-3" />
-              )}
-            </Suspense>
+          {/* clipped: a page gliding in must not give its scroller a scrollbar for that moment,
+              which squeezes the whole page and lets it snap back */}
+          <div className="relative min-h-0 flex-1 overflow-clip">
+            <FarmCard />
+            <div
+              key={page}
+              className="page-in h-full"
+              style={{ "--dx": `${at.dx}px` } as CSSProperties}
+            >
+              <div
+                className={clsx(
+                  "h-full overflow-auto",
+                  // no scrollbar: it would cut the art off 10px before the window's edge
+                  page === "home" && "fade-b [scrollbar-width:none]",
+                )}
+              >
+                <Page page={page} autoOff={!!autoOff} />
+              </div>
+            </div>
           </div>
-          <PlaybarSlot route={route} />
+          <PlaybarSlot route={page} />
         </main>
         <Palette />
         <ReauthSheet />
         <LazySheets />
-        {s && caps && tourSteps(s, caps).length > 0 && (
-          <Suspense fallback={null}>
-            <Tour caps={caps} />
-          </Suspense>
-        )}
+        {s && caps && tourSteps(s, caps).length > 0 && <Tour caps={caps} />}
       </div>
     </div>
   );

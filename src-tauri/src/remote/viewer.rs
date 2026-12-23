@@ -44,6 +44,8 @@ pub struct Peer {
 pub struct Peers {
     pub installed: bool,
     pub running: bool,
+    /// The `quick` answer: no computer was asked for its RMI yet.
+    pub checking: bool,
     pub peers: Vec<Peer>,
 }
 
@@ -762,8 +764,10 @@ fn add_gone(peers: &mut Vec<Peer>, keys: &Keys) {
     }
 }
 
+/// `quick`: only what Tailscale knows. Asking each computer takes up to `PROBE`.
 #[tauri::command]
-pub async fn remote_peers(app: tauri::AppHandle) -> Result<Peers, String> {
+pub async fn remote_peers(app: tauri::AppHandle, quick: Option<bool>) -> Result<Peers, String> {
+    let quick = quick == Some(true);
     let (installed, parsed, keys) = blocking(&app, |st| {
         let status = crate::friend::tailscale::status_json();
         let (installed, parsed) = match status.as_deref() {
@@ -783,6 +787,7 @@ pub async fn remote_peers(app: tauri::AppHandle) -> Result<Peers, String> {
         return Ok(Peers {
             installed,
             running: false,
+            checking: false,
             peers: Vec::new(),
         });
     };
@@ -791,7 +796,9 @@ pub async fn remote_peers(app: tauri::AppHandle) -> Result<Peers, String> {
     let port = app.state::<AppState>().remote.port();
     let c = client_from(me)?;
     let mut set = tokio::task::JoinSet::new();
-    for (i, p) in peers.iter().enumerate().filter(|(_, p)| p.online) {
+    // there is no RMI for phones: asking one only waits `PROBE` out
+    let asked = |p: &Peer| !quick && p.online && !matches!(p.os.as_str(), "ios" | "android");
+    for (i, p) in peers.iter().enumerate().filter(|(_, p)| asked(p)) {
         let (c, ip) = (c.clone(), p.ip.clone());
         set.spawn(async move { (i, hello(&c, &ip, port).await) });
     }
@@ -809,6 +816,7 @@ pub async fn remote_peers(app: tauri::AppHandle) -> Result<Peers, String> {
     Ok(Peers {
         installed,
         running: true,
+        checking: quick,
         peers,
     })
 }
@@ -833,6 +841,8 @@ pub async fn remote_pair(
     let r = client_from(Some(self_ip))?
         .post(format!("http://{ip}:{port}/v1/remote/pair"))
         .json(&json!({ "code": code, "name": me }))
+        // the code works once: a slow answer must not cost it (`PROBE` is for quick checks)
+        .timeout(Duration::from_secs(10))
         .send()
         .await
         .map_err(|_| {

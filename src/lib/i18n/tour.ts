@@ -10,7 +10,7 @@ export const tourMessages = {
   "tour.welcome.title": "Welcome to RMI",
   "tour.welcome.sub": "Run several Roblox accounts at once, from one place.",
   "tour.welcome.vault": "Accounts stay on this computer",
-  "tour.welcome.vaultD": "Saved in an encrypted vault on this computer.",
+  "tour.welcome.vaultD": "Saved in an encrypted vault.",
   "tour.welcome.play": "One Play bar",
   "tour.welcome.playD": "Pick where to go (game, server) and launch every selected account.",
   "tour.welcome.grid": "Grid Arrange",
@@ -34,34 +34,28 @@ export const tourMessages = {
   "tour.pick.startup": "Start on login",
   "tour.pick.startupD": "Opens RMI when you sign in to your computer.",
   "tour.pick.tray": "Keep running when closed",
-  "tour.pick.trayD":
-    "Closing the window leaves RMI running, with its icon in the tray or menu bar.",
+  "tour.pick.trayD": "Closing the window leaves RMI running in the tray or menu bar.",
   "tour.tabs.title": "Arrange your tabs",
-  "tour.tabs.sub":
-    "Put the pages you use most first. RMI opens on the first one, skipping Automation while it is off.",
+  "tour.tabs.sub": "Put the pages you use most first. RMI opens on the first one.",
   "tour.friend.title": "Let a friend restart their accounts",
   "tour.friend.sub":
-    "Optional. One link lets a friend disconnect and reconnect the accounts you pick, for example when a client freezes while you are away.",
+    "Optional. With one link a friend can disconnect and reconnect the accounts you pick, even while you are away.",
   "tour.friend.pick": "You choose the accounts",
-  "tour.friend.pickD":
-    "Only accounts you switch on can be touched. Nothing else on this computer is shared.",
+  "tour.friend.pickD": "Nothing else on this computer is shared.",
   "tour.friend.browser": "Your friend only needs a browser",
-  "tour.friend.browserD":
-    "They open your link and log in with the username and password you give them. Nothing to install.",
+  "tour.friend.browserD": "They open your link and log in. Nothing to install.",
   "tour.friend.off": "Off until you turn it on",
-  "tour.friend.offD":
-    "The link runs through your own free Tailscale account. Without the password only the login page loads.",
+  "tour.friend.offD": "The link runs through your own free Tailscale account.",
   "tour.friend.where": "Set it up in Settings",
-  "tour.friend.whereD":
-    "Settings > Friend remote walks you through it in a few minutes, whenever you want. Letting your friend add their own accounts is a separate switch there.",
+  "tour.friend.whereD": "Settings > Automation > Friend remote guides you in a few minutes.",
   "tour.remote.title": "Use your other computers from here",
   "tour.remote.sub": "Optional. Skip this if you only use one PC.",
   "tour.remote.find": "The Devices tab",
   "tour.remote.findD":
-    "Lists your computers on Tailscale. Pair once with a code, then connect to see and control the screen.",
+    "Lists your computers on Tailscale. Pair once with a code, then see and control the screen.",
   "tour.remote.safe": "Off until you switch it on",
   "tour.remote.safeD":
-    "Each computer decides in Settings > Remote access, and shows a bar with Stop while it is controlled.",
+    "Each computer decides in Settings > Automation > Remote access, and shows a bar with Stop while it is controlled.",
   "tour.remote.safeD.linux":
     "This computer can view and control your others. Being controlled needs Windows or macOS.",
   "tour.perf.title": "Graphics and FPS",
@@ -91,7 +85,7 @@ export const tourMessages = {
   "tour.def.title": "A heads-up about Windows Security",
   "tour.def.sub": "Defender may flag RMI. Here is why, and a quick fix.",
   "tour.def.why":
-    "RMI is free and open source, but it is not code-signed. A signing certificate costs money every year. Defender's AI is wary of new unsigned apps that launch Roblox and handle login cookies. Anyone can read the code on GitHub.",
+    "RMI is free and open source, but not code-signed: a certificate costs money every year. Defender is wary of new unsigned apps that launch Roblox and handle login cookies. Anyone can read the code on GitHub.",
   "tour.def.add": "Add RMI to Windows Security",
   "tour.def.fine": "Asks for admin once. Adds the RMI folder ({dir}) as an exclusion.",
   "tour.def.fineNoDir": "Asks for admin once. Adds the RMI folder as an exclusion.",

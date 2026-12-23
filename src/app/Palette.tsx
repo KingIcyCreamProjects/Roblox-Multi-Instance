@@ -1,9 +1,8 @@
-import { Suspense, lazy, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
+import { lazyReady } from "@/lib/lazyReady";
 import { keyLetter, useUi } from "./store";
 
-const PaletteDialog = lazy(() =>
-  import("./PaletteDialog").then((m) => ({ default: m.PaletteDialog })),
-);
+const PaletteDialog = lazyReady(() => import("./PaletteDialog").then((m) => m.PaletteDialog));
 
 /** Ctrl/Cmd+K command palette: closed state loads no Dialog bundle, query subscriptions, or command arrays. */
 export function Palette() {
@@ -30,9 +29,5 @@ export function Palette() {
   }, []);
 
   if (!seen.current) return null;
-  return (
-    <Suspense fallback={null}>
-      <PaletteDialog open={open} setOpen={setOpen} />
-    </Suspense>
-  );
+  return <PaletteDialog open={open} setOpen={setOpen} />;
 }

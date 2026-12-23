@@ -7,8 +7,6 @@ import * as m from "motion/react-m";
 import { createPortal } from "react-dom";
 import { toast } from "@/components/Toasts";
 import {
-  Suspense,
-  lazy,
   memo,
   useCallback,
   useEffect,
@@ -30,12 +28,14 @@ import {
   type LaunchMode,
   type LaunchTarget,
 } from "@/lib/ipc";
+import { lazyReady } from "@/lib/lazyReady";
 import { MotionFeatures } from "@/lib/motion";
+import { useSeen } from "@/lib/useSeen";
 
-const GridPopover = lazy(() =>
-  import("@/features/grid/GridPopover").then((m) => ({ default: m.GridPopover })),
+const GridPopover = lazyReady(() =>
+  import("@/features/grid/GridPopover").then((m) => m.GridPopover),
 );
-const PlayOnce = lazy(() => import("./PlayOnce").then((m) => ({ default: m.PlayOnce })));
+const PlayOnce = lazyReady(() => import("./PlayOnce").then((m) => m.PlayOnce));
 import { t } from "@/lib/i18n";
 import { namesServer, targetFromBar, usePlayBar } from "./store";
 import { launchBlocked, useBatchStates, useLaunch, usePlay } from "./usePlay";
@@ -194,7 +194,10 @@ function Capsule({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.18, delay: 0.06 }}
-      className="flex min-w-0 items-center gap-3 pr-1.5 pl-2 text-13 font-medium text-accent-ink @max-[52rem]:gap-2"
+      className={clsx(
+        "flex min-w-0 items-center gap-3 pr-1.5 text-13 font-medium text-accent-ink @max-[52rem]:gap-2",
+        stack.length ? "pl-2" : "pl-4",
+      )}
     >
       {/* clipped first when the bar is tight; text and Cancel never are */}
       {stack.length > 0 && (
@@ -285,7 +288,7 @@ function PlayButton({
         layout
         transition={{ duration: MORPH_S, ease: EXPO }}
         className={clsx(
-          "flex h-10 max-w-80 items-center overflow-hidden shadow-[inset_0_1px_0_rgb(255_255_255/0.3)] transition-colors duration-[var(--dur-base)]",
+          "flex h-10 max-w-80 items-center overflow-hidden transition-colors duration-[var(--dur-base)]",
           running ? "min-w-42 shrink" : "shrink-0", // min fits one avatar + "n of N" + Cancel
           // blocked drops the accent, like Button's disabled primary (low-opacity accent reads muddy)
           reason && !running ? "bg-surface-3" : "bg-accent",
@@ -403,6 +406,7 @@ export const PlayBar = memo(function PlayBar() {
   });
   const qc = useQueryClient();
   const [gridOpen, setGridOpen] = useState(false);
+  const gridSeen = useSeen(gridOpen);
   const reason = blockReason(
     selCount,
     allPending,
@@ -449,21 +453,20 @@ export const PlayBar = memo(function PlayBar() {
       >
         {/* outside the bar: a nested backdrop-filter would blur only the bar */}
         {onceOpen && !running && (
-          <Suspense fallback={null}>
-            <PlayOnce
-              reasonFor={(bar) =>
-                blockReason(selCount, allPending, bar, caps, rbx?.installed) ??
-                // a server with no destination would be dropped (home screen): ask for the game
-                (bar.mode === "specific" && bar.server.trim() && !bar.destination.trim()
-                  ? t("dest.invalid")
-                  : null)
-              }
-              onPlay={(bar) => {
-                setOnceOpen(false);
-                play(ids, { dest: bar.destination, mode: bar.mode, server: bar.server });
-              }}
-            />
-          </Suspense>
+          <PlayOnce
+            reasonFor={(bar) =>
+              blockReason(selCount, allPending, bar, caps, rbx?.installed) ??
+              // a server with no destination would be dropped (home screen): ask for the game
+              (bar.mode === "specific" && bar.server.trim() && !bar.destination.trim()
+                ? t("dest.invalid")
+                : null)
+            }
+            onPlay={(bar) => {
+              setOnceOpen(false);
+              // focus: the popover's Play is gone, so focus goes on to Cancel, then back to Play
+              play(ids, { dest: bar.destination, mode: bar.mode, server: bar.server, focus: true });
+            }}
+          />
         )}
         <div className="@container glass-panel mx-7 mb-5 flex h-14 shrink-0 items-center gap-2.5 rounded-full pr-2 pl-6">
           <span className="shrink-0 text-13 font-semibold tnum">
@@ -477,14 +480,17 @@ export const PlayBar = memo(function PlayBar() {
                 {t("playbar.dest", { dest: destName ?? destination.trim() })}
               </span>
               {mode !== "any" && (
-                <span className="shrink-0 rounded-chip bg-surface-3 px-1.5 py-0.5 text-11 font-medium text-text-2">
+                <span className="shrink-0 rounded-chip bg-surface-3 px-1.5 py-0.5 text-12 font-medium text-text-2">
                   {t(`mode.${mode}`)}
                 </span>
               )}
               <button
                 type="button"
                 aria-label={t("playbar.destClear")}
-                onClick={() => usePlayBar.getState().setDestination("")}
+                onClick={() => {
+                  usePlayBar.getState().setDestination("");
+                  chevron.current?.focus(); // this button goes away with the destination
+                }}
                 className="inline-grid size-6 shrink-0 place-items-center rounded-control text-text-3 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1"
               >
                 <X size={13} strokeWidth={1.75} />
@@ -511,7 +517,7 @@ export const PlayBar = memo(function PlayBar() {
                 aria-label={t("playbar.once")}
                 aria-expanded={onceOpen}
                 onClick={() => setOnceOpen((o) => !o)}
-                className="-ml-1 inline-grid size-10 shrink-0 place-items-center rounded-full bg-surface-3 text-text-1 shadow-[inset_0_1px_0_rgb(255_255_255/0.14)] transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 focus-visible:shadow-[var(--focus-ring)] active:bg-surface-2"
+                className="-ml-1 inline-grid size-10 shrink-0 place-items-center rounded-full bg-surface-3 text-text-1 shadow-[inset_0_1px_0_var(--sheen)] transition-colors duration-[var(--dur-quick)] hover:bg-surface-4 focus-visible:shadow-[var(--focus-ring)] active:bg-surface-2"
               >
                 <ChevronUp size={16} strokeWidth={1.75} aria-hidden />
               </button>
@@ -519,11 +525,7 @@ export const PlayBar = memo(function PlayBar() {
           )}
         </div>
       </div>
-      {gridOpen && (
-        <Suspense fallback={null}>
-          <GridPopover open={gridOpen} onOpenChange={setGridOpen} />
-        </Suspense>
-      )}
+      {gridSeen && <GridPopover open={gridOpen} onOpenChange={setGridOpen} />}
     </>
   );
 });

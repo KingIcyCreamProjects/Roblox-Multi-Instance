@@ -232,6 +232,25 @@ export function usePlay(): { play: Play; cancel: () => void } {
   return { play, cancel };
 }
 
+/** Bigger batches get one result toast at the end: the Toaster shows 3 at a time, so one per
+ * account would push the first failures off screen. */
+const BIG_BATCH = 3;
+
+/** "10 launched, 2 not. Orbit, Pylon: Sign in again." Same reasons share their names. */
+function batchResult(d: LaunchDone, fails: { name: string; why: string }[]) {
+  const bad = d.failed + d.cancelled;
+  if (!bad) return t("launch.batchOk", { n: d.launched });
+  const by = new Map<string, string[]>();
+  for (const f of fails) by.set(f.why, [...(by.get(f.why) ?? []), f.name]);
+  const why = [...by].map(([why, names]) => {
+    const more = names.length - 3;
+    const shown = names.slice(0, 3).join(", ");
+    const name = more > 0 ? t("launch.batchMore", { names: shown, n: more }) : shown;
+    return t("launch.failed", { name, why });
+  });
+  return [`${t("launch.summary", { ok: d.launched, bad })}.`, ...why].join(" ");
+}
+
 /** Mount once (App, so it survives a lock): turns launch events into store state and result
  * toasts, and resyncs live batches from Rust on mount (after a reload). */
 export function useLaunchEvents() {
@@ -248,6 +267,10 @@ export function useLaunchEvents() {
       const a = cachedMap.get(id);
       return a && !namesHidden(qc) ? label(a) : t("launch.anAccount");
     };
+    const fails = new Map<string, { name: string; why: string }[]>();
+    // every account is reported as queued before the first one launches, so the size is known
+    const isBig = (batchId: string) =>
+      Object.keys(useLaunch.getState().states[batchId] ?? {}).length > BIG_BATCH;
     const offP = onEvent<LaunchProgress>(LAUNCH_PROGRESS, (p) => {
       useLaunch.setState((s) => {
         const states = {
@@ -260,18 +283,27 @@ export function useLaunchEvents() {
           return { states, batch: { ...b, ids: [...b.ids, p.accountId] } };
         return { states, ...adopt({ ...s, states }) };
       });
+      if (p.state !== "launched" && p.state !== "failed") return;
       const name = nameOf(p.accountId);
-      if (p.state === "launched")
+      const why = p.message ? codeText(p.message) : t("launch.unknown");
+      if (isBig(p.batchId)) {
+        if (p.state === "failed")
+          fails.set(p.batchId, [...(fails.get(p.batchId) ?? []), { name, why }]);
+      } else if (p.state === "failed") toast(t("launch.failed", { name, why }));
+      else
         toast(
           p.gameName ? t("launch.ok", { name, game: p.gameName }) : t("launch.okNoGame", { name }),
-        );
-      else if (p.state === "failed")
-        toast(
-          t("launch.failed", { name, why: p.message ? codeText(p.message) : t("launch.unknown") }),
         );
     });
     const offD = onEvent<LaunchDone>(LAUNCH_DONE, (d) => {
       void qc.invalidateQueries({ queryKey: ["recents"] });
+      if (isBig(d.batchId))
+        toast(
+          batchResult(d, fails.get(d.batchId) ?? []),
+          undefined,
+          d.failed + d.cancelled ? 10_000 : undefined,
+        );
+      fails.delete(d.batchId);
       // accounts refetch comes from accounts://changed (launch_one), which waits for saves in flight
       ended.add(d.batchId);
       // the oldest goes past ENDED_MAX: its late reply came long ago

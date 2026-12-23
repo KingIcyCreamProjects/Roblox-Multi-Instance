@@ -24,12 +24,12 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent,
 } from "react";
-import { useUi } from "@/app/store";
+import { keyLetter, useUi } from "@/app/store";
 import { useSettings } from "@/app/useSettings";
 import { toast } from "@/components/Toasts";
+import { Glider } from "@/components/ui/Glider";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { placeIdOf, saveLaunchSet, usePlayBar } from "@/features/playbar/store";
@@ -42,16 +42,19 @@ import {
   usePlay,
 } from "@/features/playbar/usePlay";
 import { call, errMessage, type ServerKind, type ServerRow } from "@/lib/ipc";
+import { flow } from "@/lib/flow";
 import { fmtInt, t, type MsgKey } from "@/lib/i18n";
 import { reportError } from "@/lib/report";
 import {
   filterRows,
+  idle,
   nextSort,
   noFilters,
   sortRows,
   useFindPlayer,
   useServerStream,
   type Filters,
+  type ListState,
   type Regions,
   type Sort,
   type SortKey,
@@ -65,15 +68,17 @@ import {
   PanelTitle,
   Split,
   useDiscover,
+  useKept,
   useRateLimited,
 } from "./shared";
 
 /** Row and header height at 100% UI scale (2.25rem); the virtualizer needs it in px. */
 const ROW_H = 36;
 const ROW_CSS = "2.25rem";
-// rem tracks: they grow with the rem text at a bigger UI scale instead of overlapping
+// shares of the width, so the columns never move; the rem floors grow with the text at a bigger
+// UI scale instead of overlapping
 const COLS =
-  "grid grid-cols-[minmax(6.5rem,1.2fr)_3.5rem_2.5rem_var(--region-col,minmax(7rem,1fr))_minmax(3.5rem,0.7fr)] items-center gap-2.5 px-3";
+  "grid grid-cols-[minmax(6.5rem,1.5fr)_minmax(3.5rem,1fr)_minmax(2.5rem,1fr)_minmax(4rem,1.7fr)_minmax(3.5rem,1fr)] items-center gap-2.5 px-3";
 
 const HEADERS: [SortKey, MsgKey][] = [
   ["players", "servers.col.players"],
@@ -85,9 +90,11 @@ const HEADERS: [SortKey, MsgKey][] = [
 
 const menuContent = "menu z-50 min-w-[13.75rem] glass rounded-panel p-1 text-13 text-text-1";
 const menuItem =
-  "flex h-8 cursor-default items-center gap-2 rounded-chip px-2.5 outline-none select-none focus-visible:shadow-none data-[highlighted]:bg-surface-4 data-[disabled]:text-text-3";
+  "flex h-8 cursor-default items-center gap-2 rounded-chip px-2.5 outline-none select-none focus-visible:shadow-none data-[disabled]:text-text-3";
 
 const num = (s: string) => (s.trim() === "" || !Number.isFinite(+s) ? null : Math.max(0, +s));
+
+const LIST_KEY = ["kept", "servers.list"];
 
 export function Servers() {
   const place = useDiscover((d) => d.place);
@@ -97,24 +104,29 @@ export function Servers() {
   const account = selIds[0] ?? null;
   const { play } = usePlay();
   const qc = useQueryClient();
-  const list = useServerStream();
+  const [kind, setKind] = useKept<ServerKind>("servers.kind", "public");
+  const list = useServerStream(qc.getQueryData<ListState>(LIST_KEY));
+  // kept like useKept, but not on every page that streams in. Private servers belong to the
+  // account they were listed with: that list is not kept
+  const keep = useRef(list.state);
+  keep.current = kind === "private" ? idle() : list.state;
+  useEffect(() => () => void qc.setQueryData(LIST_KEY, keep.current), [qc]);
   const find = useFindPlayer();
-  const [kind, setKind] = useState<ServerKind>("public");
-  const [f, setF] = useState<Filters>(noFilters);
-  const [minS, setMinS] = useState("");
-  const [maxS, setMaxS] = useState("");
-  const [sort, setSort] = useState<Sort>(null);
-  const [regions, setRegions] = useState<Regions>({});
+  const [f, setF] = useKept<Filters>("servers.filters", noFilters);
+  const [minS, setMinS] = useKept("servers.min", "");
+  const [maxS, setMaxS] = useKept("servers.max", "");
+  const [sort, setSort] = useKept<Sort>("servers.sort", null);
+  const [regions, setRegions] = useKept<Regions>("servers.regions", {});
   const [regionsBusy, setRegionsBusy] = useState(false);
   /** Epoch of the region load in flight, if any. */
   const regionsLoading = useRef<number | null>(null);
-  const [username, setUsername] = useState("");
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [username, setUsername] = useKept("servers.find", "");
+  const [activeId, setActiveId] = useKept<string | null>("servers.active", null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridId = useId();
   const placeId = placeIdOf(place);
   /** place the current rows belong to */
-  const [rowsPlace, setRowsPlace] = useState<number | null>(null);
+  const [rowsPlace, setRowsPlace] = useKept<number | null>("servers.rowsPlace", null);
 
   // Split filter and sort memos so loading regions doesn't refilter or resort up to 10k rows
   // unless region filtering or region sorting is actually active.
@@ -150,6 +162,8 @@ export function Servers() {
     // rows sit below the sticky header (same height) inside the same scroller
     scrollMargin: rowH,
     scrollPaddingStart: rowH,
+    // the list fades out over its last 24px
+    scrollPaddingEnd: 24 * ((uiScale ?? 100) / 100),
     // the tab stays mounted while hidden, where it measures 0: keep the last size, so the rows
     // are still there when the tab comes back
     observeElementRect: (inst, cb) => observeElementRect(inst, (r) => r.height && cb(r)),
@@ -186,12 +200,15 @@ export function Servers() {
     ? `${geoCfg.enabled ? 1 : 0}\0${geoCfg.urlTemplate ?? ""}\0${geoCfg.format ?? ""}`
     : "";
   const geoOn = geoCfg?.enabled === true;
-  const geoSeen = useRef(geo);
+  // kept with the regions: the change can happen in Settings, while this page is away
+  const [geoSeen, setGeoSeen] = useKept("servers.geo", geo);
   useEffect(() => {
-    if (geo === geoSeen.current) return;
-    geoSeen.current = geo;
+    if (geo === geoSeen) return;
+    setGeoSeen(geo);
     clearRegions();
-  }, [geo]);
+    // clearRegions only calls setters
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geo, geoSeen, setGeoSeen]);
 
   // "View servers" from Games: refresh for the new place (now, or when this tab mounts).
   // If Private was left picked while no account can sign, fall back to Public so refresh works.
@@ -231,15 +248,11 @@ export function Servers() {
     },
     [rowsPlace],
   );
-  const onPickRow = useCallback((jobId: string) => setActiveId(jobId), []);
+  const onPickRow = useCallback((jobId: string) => setActiveId(jobId), [setActiveId]);
   const onOpenRow = useCallback((jobId: string) => toBar(jobId), [toBar]);
-  const join = (r: ServerRow) => {
-    // before the bar changes: a refused launch must not leave the server in it
-    const why = launchBlocked(qc) ?? (launchBusy() ? t("launch.busy") : null);
-    if (why) return void toast(why);
-    toBar(r.jobId);
-    play(selIds, { here: true });
-  };
+  // play() writes the server into the bar only once the launch is accepted
+  const join = (r: ServerRow) =>
+    play(selIds, { here: true, dest: String(rowsPlace), mode: "specific", server: r.jobId });
   /** Reserves the server per account (sub-places need it), then the batch joins it.
    * Promotes the reserve placeholder straight to the returned batchId (no idle gap). */
   const reserveJoin = (r: ServerRow) => {
@@ -342,7 +355,7 @@ export function Servers() {
     } else if (e.key === "Enter" && row) {
       e.preventDefault();
       toBar(row.jobId);
-    } else if (row && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+    } else if (row && (e.ctrlKey || e.metaKey) && keyLetter(e) === "c") {
       e.preventDefault();
       void copyText(row.jobId, t("copy.jobId"));
     }
@@ -350,8 +363,7 @@ export function Servers() {
 
   // a 429 mid-scan can stall it for minutes: say so instead of a frozen count
   const slowed = useRateLimited();
-  const findErr =
-    find.error ?? (find.done && !find.found ? t("servers.find.none", { n: find.scanned }) : null);
+  const findErr = find.error ?? (find.done && !find.found ? t("servers.find.none") : null);
 
   const findForm = (
     <form
@@ -372,7 +384,7 @@ export function Servers() {
             size={14}
             strokeWidth={1.75}
             aria-hidden
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-text-3"
+            className="pointer-events-none absolute top-1/2 left-[10px] -translate-y-1/2 text-text-3"
           />
           <input
             id={`${gridId}-find`}
@@ -398,13 +410,13 @@ export function Servers() {
           </Button>
         </span>
       </div>
-      {/* keeps its line when empty: the form above is bottom-aligned and must not move on Find */}
+      {/* keeps its line when empty: what is below must not move on Find */}
       <p role="status" className="min-h-[1.45em] text-12 text-text-2 tnum">
         {find.running
           ? t(slowed ? "servers.find.slowed" : "servers.find.scanned", { n: find.scanned })
           : find.found
             ? foundInView
-              ? t("servers.find.found", { n: find.scanned })
+              ? t("servers.find.found")
               : find.placeId === rowsPlace && list.has(find.found)
                 ? t("servers.find.foundHidden", { job: find.found.slice(0, 8) })
                 : t("servers.find.foundUnlisted", { job: find.found.slice(0, 8) })
@@ -419,17 +431,21 @@ export function Servers() {
   );
 
   const region = row ? regions[row.jobId] : undefined;
+  // a private server's name is the owner's own words
+  const typeText = row && (
+    <span data-pii={row.kind === "private" || undefined}>
+      {row.kind === "private" ? (row.name ?? t("servers.private")) : t("servers.public")}
+    </span>
+  );
   const panel = (
     <>
+      {findForm}
+      <div className="h-px shrink-0 bg-hairline" />
       {row ? (
         <>
           <PanelTitle
             title={
-              region
-                ? region.label
-                : row.kind === "private"
-                  ? (row.name ?? t("servers.private"))
-                  : row.jobId.slice(0, 8)
+              region ? region.label : row.kind === "private" ? typeText : row.jobId.slice(0, 8)
             }
             sub={t("servers.playersOf", { n: row.playing, max: row.maxPlayers })}
           />
@@ -440,10 +456,7 @@ export function Servers() {
                 row.ping === null ? t("servers.unknown") : t("servers.ms", { n: row.ping }),
               ],
               [t("servers.col.fps"), row.fps === null ? t("servers.unknown") : row.fps.toFixed(0)],
-              [
-                t("servers.col.type"),
-                row.kind === "private" ? (row.name ?? t("servers.private")) : t("servers.public"),
-              ],
+              [t("servers.col.type"), typeText],
               [
                 t("servers.col.jobId"),
                 <span className="font-mono text-12 break-all whitespace-normal">{row.jobId}</span>,
@@ -466,7 +479,7 @@ export function Servers() {
               <Link2 size={14} strokeWidth={1.75} />
               {t("servers.reserveJoin")}
             </Button>
-            <div className="flex flex-wrap gap-1">
+            <div className="-mx-3.5 flex flex-wrap">
               <Button variant="ghost" onClick={() => void copyText(row.jobId, t("copy.jobId"))}>
                 <Copy size={14} strokeWidth={1.75} />
                 {t("servers.copyJob")}
@@ -485,10 +498,8 @@ export function Servers() {
           </div>
         </>
       ) : (
-        // nothing to pick before a lookup: the list's prompt says what to do
-        list.rows.length > 0 && <PanelEmpty>{t("discover.pick")}</PanelEmpty>
+        <PanelEmpty>{t("servers.pick")}</PanelEmpty>
       )}
-      <div className="mt-auto border-t border-hairline pt-4">{findForm}</div>
     </>
   );
 
@@ -518,15 +529,16 @@ export function Servers() {
               value={kind}
               onValueChange={(k) => k && pickKind(k as ServerKind)}
               aria-label={t("servers.kind")}
-              className="flex gap-0.5 rounded-full bg-surface-3 p-0.5 shadow-[inset_0_0_0_1px_var(--hairline)]"
+              className="relative flex gap-0.5 rounded-full bg-surface-3 p-0.5 shadow-[inset_0_0_0_1px_var(--hairline)]"
             >
+              <Glider />
               {(["public", "private"] as const).map((k) => (
                 <ToggleGroup.Item
                   key={k}
                   value={k}
                   disabled={k === "private" && !account}
                   title={k === "private" && !account ? t("servers.privateNeedsAccount") : undefined}
-                  className="h-7 rounded-full px-3 text-12 font-medium text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 disabled:opacity-40 data-[state=on]:bg-surface-4 data-[state=on]:text-text-1"
+                  className="relative h-7 rounded-full px-3 text-12 font-medium text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 disabled:opacity-40 data-[state=on]:text-text-1"
                 >
                   {t(k === "public" ? "servers.public" : "servers.private")}
                 </ToggleGroup.Item>
@@ -556,17 +568,7 @@ export function Servers() {
           </form>
 
           {/* filters */}
-          <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 px-1 pb-2 text-12 text-text-2">
-            {/* own line, so the filters below always start at the left edge */}
-            {/* always there: a refresh empties the rows, and the table must not jump up and back */}
-            <p className="min-h-[1.45em] w-full text-text-3 tnum">
-              {list.rows.length > 0 &&
-                t(list.streaming ? "servers.countStreaming" : "servers.count", {
-                  shown: fmtInt(view.length),
-                  n: fmtInt(list.rows.length),
-                  pages: list.pages,
-                })}
-            </p>
+          <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5 pb-2 text-12 text-text-2">
             {(
               [
                 ["hideFull", "servers.hideFull"],
@@ -606,41 +608,53 @@ export function Servers() {
                 />
               </label>
             </span>
-            <input
-              aria-label={t("servers.regionFilter")}
-              placeholder={t("servers.regionFilter")}
-              value={f.region}
-              onChange={(e) => setF({ ...f, region: e.target.value })}
-              className={clsx(inputCls, "h-7! w-28 text-12!")}
-            />
-            <span
-              title={
-                !account ? t("servers.needsAccount") : !geoOn ? t("servers.geoOff") : undefined
-              }
-            >
-              <Button
-                sm
-                variant="ghost"
-                disabled={!account || !geoOn || !hasUnloadedVisible || regionsBusy}
-                onClick={() => void loadRegions(visibleIds())}
+            {/* so do the region box and its button */}
+            <span className="flex items-center gap-1">
+              <input
+                aria-label={t("servers.regionFilter")}
+                placeholder={t("servers.regionFilter")}
+                value={f.region}
+                onChange={(e) => setF({ ...f, region: e.target.value })}
+                className={clsx(inputCls, "h-7! w-28 text-12!")}
+              />
+              <span
+                title={
+                  !geoOn ? t("servers.geoOff") : !account ? t("servers.needsAccount") : undefined
+                }
               >
-                <MapPin size={14} strokeWidth={1.75} />
-                {regionsBusy ? t("servers.loadingRegions") : t("servers.loadRegions")}
-              </Button>
-            </span>
-            {/* why Load regions is off, readable without hovering */}
-            {list.rows.length > 0 && (!account || !geoOn) && (
-              <span className="text-text-3">
-                {!account ? t("servers.needsAccount") : t("servers.geoOff")}
+                <Button
+                  sm
+                  variant="ghost"
+                  disabled={!account || !geoOn || !hasUnloadedVisible || regionsBusy}
+                  onClick={() => void loadRegions(visibleIds())}
+                >
+                  <MapPin size={14} strokeWidth={1.75} />
+                  {regionsBusy ? t("servers.loadingRegions") : t("servers.loadRegions")}
+                </Button>
               </span>
-            )}
+            </span>
+            {/* always there: a refresh empties the rows, and the table must not jump up and back */}
+            <p className="flex min-h-[1.45em] w-full gap-4 text-text-3 tnum">
+              {list.rows.length > 0 && (
+                <>
+                  <span className="flex-1">
+                    {t(list.streaming ? "servers.countStreaming" : "servers.count", {
+                      shown: fmtInt(view.length),
+                      n: fmtInt(list.rows.length),
+                      pages: list.pages,
+                    })}
+                  </span>
+                  {/* why Load regions is off, readable without hovering */}
+                  {(!geoOn || !account) && (
+                    <span>{t(geoOn ? "servers.needsAccount" : "servers.geoOff")}</span>
+                  )}
+                </>
+              )}
+            </p>
           </div>
 
           {list.error && list.rows.length > 0 && (
-            <div
-              role="alert"
-              className="flex shrink-0 items-center gap-3 px-1 pb-2 text-13 text-text-1"
-            >
+            <div role="alert" className="flex shrink-0 items-center gap-3 pb-2 text-13 text-text-1">
               <p>{t("servers.streamErr", { error: list.error })}</p>
               <Button onClick={() => refresh()}>{t("error.retry")}</Button>
             </div>
@@ -669,13 +683,7 @@ export function Servers() {
                   if (active < 0) setActiveId(view[0].jobId);
                   else reveal(active);
                 }}
-                className="servers-grid relative min-h-0 flex-1 overflow-auto pb-2 outline-none"
-                // the Region column stays narrow until regions are loaded
-                style={
-                  {
-                    "--region-col": Object.keys(regions).length ? undefined : "4rem",
-                  } as CSSProperties
-                }
+                className="servers-grid fade-b relative min-h-0 flex-1 overflow-auto pb-6 outline-none"
               >
                 <div
                   role="row"
@@ -683,7 +691,7 @@ export function Servers() {
                   onContextMenu={(e) => e.stopPropagation()}
                   className={clsx(
                     COLS,
-                    "sticky top-0 z-10 border-b border-hairline bg-[var(--glass)] backdrop-blur-md",
+                    "sticky top-0 z-10 rounded-control bg-[linear-gradient(var(--surface-1),var(--surface-1)),linear-gradient(var(--glass),var(--glass))]",
                   )}
                   style={{ height: ROW_CSS }}
                 >
@@ -722,12 +730,14 @@ export function Servers() {
                         streaming={list.streaming}
                         error={list.error}
                         hasRows={list.rows.length > 0}
+                        searched={list.version > 0 && !list.stopped}
                         retry={() => refresh()}
                       />
                     </div>
                   </div>
                 ) : (
                   <div style={{ height: v.getTotalSize() }} className="relative">
+                    <Glider className="pill-soft" />
                     {virtualItems.map((vi) => {
                       const r = view[vi.index];
                       return (
@@ -752,6 +762,7 @@ export function Servers() {
             <ContextMenu.Portal>
               {row && (
                 <ContextMenu.Content className={menuContent} collisionPadding={8}>
+                  <Glider hoverOnly />
                   <ContextMenu.Item
                     className={menuItem}
                     disabled={!selIds.length}
@@ -808,11 +819,14 @@ function Empty({
   streaming,
   error,
   hasRows,
+  searched,
   retry,
 }: {
   streaming: boolean;
   error: string | null;
   hasRows: boolean;
+  /** a list was fetched to the end */
+  searched: boolean;
   retry: () => void;
 }) {
   if (error)
@@ -840,7 +854,7 @@ function Empty({
     );
   return (
     <p className="px-3 py-8 text-14 text-text-2">
-      {hasRows ? t("servers.noMatch") : t("servers.empty")}
+      {t(hasRows ? "servers.noMatch" : searched ? "servers.none" : "servers.empty")}
     </p>
   );
 }
@@ -869,6 +883,7 @@ const Row = memo(function Row({
   const pct = r.maxPlayers ? Math.min(1, r.playing / r.maxPlayers) : 0;
   return (
     <div
+      ref={flow}
       id={id}
       role="row"
       aria-rowindex={index + 2}
@@ -878,11 +893,12 @@ const Row = memo(function Row({
       onDoubleClick={() => onOpen(r.jobId)}
       className={clsx(
         COLS,
-        "absolute inset-x-0 text-13 text-text-1 tnum",
-        found ? "bg-[var(--selection-bg)]" : active ? "bg-surface-3" : "hover:bg-surface-3/60",
+        "absolute inset-x-0 rounded-control text-13 text-text-1 tnum",
+        found && "bg-[var(--selection-bg)]",
         active && "row-active",
       )}
-      style={{ height: ROW_CSS, transform: `translateY(${top}px)` }}
+      data-hov
+      style={{ height: ROW_CSS, top }}
     >
       <div role="gridcell" className="flex min-w-0 items-center gap-2.5 overflow-hidden">
         <span className="h-1 w-10 shrink-0 overflow-hidden rounded-full bg-surface-4">
@@ -919,7 +935,11 @@ const Row = memo(function Row({
           </>
         )}
       </div>
-      <div role="gridcell" className="truncate text-text-2">
+      <div
+        role="gridcell"
+        data-pii={(r.kind === "private" && !!r.name) || undefined}
+        className="truncate text-text-2"
+      >
         {r.kind === "private" ? (r.name ?? t("servers.private")) : t("servers.public")}
       </div>
     </div>

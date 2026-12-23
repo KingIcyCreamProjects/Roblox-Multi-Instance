@@ -1,9 +1,8 @@
-import { Suspense, lazy, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { create } from "zustand";
+import { lazyReady } from "@/lib/lazyReady";
 
-const ReauthDialog = lazy(() =>
-  import("./ReauthDialog").then((m) => ({ default: m.ReauthDialog })),
-);
+const ReauthDialog = lazyReady(() => import("./ReauthDialog").then((m) => m.ReauthDialog));
 
 const useReauth = create<{ resolve: ((ok: boolean) => void) | null }>(() => ({ resolve: null }));
 
@@ -37,12 +36,10 @@ export function ReauthSheet() {
   );
   if (!seen.current) return null;
   return (
-    <Suspense fallback={null}>
-      <ReauthDialog
-        resolve={resolve}
-        currentResolve={() => useReauth.getState().resolve}
-        clear={() => useReauth.setState({ resolve: null })}
-      />
-    </Suspense>
+    <ReauthDialog
+      resolve={resolve}
+      currentResolve={() => useReauth.getState().resolve}
+      clear={() => useReauth.setState({ resolve: null })}
+    />
   );
 }

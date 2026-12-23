@@ -49,7 +49,6 @@ export const toolsMessages = {
   "tools.priv.invite": "Who can invite me to private servers",
   "tools.priv.keep": "Do not change",
   "tools.priv.cta": "Save privacy",
-  "tools.priv.nothing": "Pick at least one setting to change.",
   "tools.sess.body":
     "Signs this account out of every other browser and device. RMI keeps the new session.",
   "tools.sess.cta": "Sign out everywhere else",
@@ -93,7 +92,7 @@ export const toolsMessages = {
   "tools.pin.chip": "PIN unlocked · {time}",
   "tools.info.exportCancelled": "Export cancelled. Nothing was saved.",
   "tools.signFirst": "Sign in first",
-  "tools.signFirstBody": "Tools need a working session. Sign in again, then reopen this sheet.",
+  "tools.signFirstBody": "The tools unlock here once every selected account is signed in.",
   "tools.pin.cancelled": "PIN not entered, nothing changed.",
 } as const;
 
