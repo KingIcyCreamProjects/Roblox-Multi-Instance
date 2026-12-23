@@ -191,6 +191,7 @@ export const lights: Scene = (ctx, w, h, k, light, still, melt) => {
       };
     });
     for (const b of hung) {
+      if (b.out) continue;
       ctx.setTransform(k, 0, 0, k, b.x * k, (b.y + 9) * k);
       ctx.globalAlpha = b.lit;
       stamp(b.look.glow);
@@ -210,7 +211,9 @@ export const lights: Scene = (ctx, w, h, k, light, still, melt) => {
       ctx.setTransform(k, 0, 0, k, b.x * k, b.y * k);
       ctx.rotate(b.turn);
       ctx.scale(b.size, b.size);
-      stamp(b.out ? b.look.dead : b.look.off);
+      // fully lit, as most of them are, it hides the dark one under it
+      if (b.lit < 1) stamp(b.out ? b.look.dead : b.look.off);
+      if (b.out) continue;
       ctx.globalAlpha = b.lit;
       stamp(b.look.on);
       ctx.globalAlpha = 1;

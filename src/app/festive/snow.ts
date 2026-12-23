@@ -43,8 +43,9 @@ const SHEETS = [
   [610, 50, 4.6, 0.55],
 ] as const;
 /** Where the window has something to read: panels, controls and every line of text, in CSS px. Snow
- * is only a trace behind them, so nothing is harder to read than without it. */
-function occupied(win: HTMLElement) {
+ * is only a trace behind them, so nothing is harder to read than without it. `radii`: a corner is
+ * asked for once, not 5 times a second. */
+function occupied(win: HTMLElement, radii: WeakMap<Element, number>) {
   const boxes: { left: number; right: number; top: number; bottom: number }[] = [];
   const area = new Path2D();
   const add = ({ left, top, width, height }: DOMRect, r: number) => {
@@ -56,8 +57,11 @@ function occupied(win: HTMLElement) {
   for (const el of win.querySelectorAll(
     // the last one: the tile behind the big Mark
     ".glass-panel, .titlebar nav, button, input, select, textarea, span:has(> svg > .santa-hat)",
-  ))
-    add(el.getBoundingClientRect(), parseFloat(getComputedStyle(el).borderRadius) || 0);
+  )) {
+    let r = radii.get(el);
+    if (r === undefined) radii.set(el, (r = parseFloat(getComputedStyle(el).borderRadius) || 0));
+    add(el.getBoundingClientRect(), r);
+  }
   const texts = document.createTreeWalker(win, NodeFilter.SHOW_TEXT);
   const line = document.createRange();
   while (texts.nextNode()) {
@@ -137,14 +141,15 @@ export const snow: Scene = (ctx, w, h, k, light, still, melt) => {
   const px = devicePixelRatio;
   const unit = k / px; // CSS px per layout px
   const win = ctx.canvas.parentElement!;
+  const radii = new WeakMap<Element, number>();
   let seen: ReturnType<typeof occupied> = { boxes: [], area: new Path2D() };
   let look = -1;
   const lie = lying(ctx, k, light, still, melt);
   return (t) => {
     // often enough to follow scrolling and page changes (0.4 ms)
-    if (!still && Math.abs(t - look) >= 0.15) {
+    if (!still && Math.abs(t - look) >= 0.2) {
       look = t;
-      seen = occupied(win);
+      seen = occupied(win, radii);
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
