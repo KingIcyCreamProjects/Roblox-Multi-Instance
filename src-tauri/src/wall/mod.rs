@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 #[cfg(windows)]
-pub use sys::{aside, quit, rescue};
+pub use sys::{aside, quit, rescue, showing};
 
 /// Where a client's picture goes, in pixels of RMI's window.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -157,7 +157,13 @@ pub fn wall_stop() {
 /// Brings a client to the front.
 #[tauri::command]
 pub async fn wall_front(app: AppHandle, pid: u32) -> CmdResult<()> {
-    blocking(&app, move |_| sys::front(pid)).await
+    blocking(&app, move |st| {
+        if guard(&st.vault).is_none() {
+            return Err(LOCKED.into());
+        }
+        sys::front(pid)
+    })
+    .await
 }
 
 /// The newest picture of a client as JPEG, about `width` pixels wide. Empty: nothing new.

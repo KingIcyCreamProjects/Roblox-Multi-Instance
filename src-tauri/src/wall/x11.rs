@@ -210,6 +210,8 @@ pub fn front(pid: u32) -> CmdResult<()> {
     let all = l::running();
     let at = with(|s| Ok(windows(s, &all)?.into_iter().find(|w| w.0 == pid)))
         .flatten()
-        .ok_or("This window runs on Wayland, where no program may bring another one to the front.")?;
+        .ok_or(
+            "This window runs on Wayland, where no program may bring another one to the front.",
+        )?;
     with(|s| s.raise(at.1)).ok_or_else(|| super::GONE.into())
 }

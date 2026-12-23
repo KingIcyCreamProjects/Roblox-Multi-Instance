@@ -114,6 +114,11 @@ pub fn clients() -> Vec<Seen> {
         .collect()
 }
 
+/// Somebody can see the pictures.
+pub fn showing() -> bool {
+    lock(&STATE).as_ref().is_some_and(|s| !s.shown.is_empty())
+}
+
 /// `old`: this Windows cannot hand out pictures of windows.
 pub fn note() -> Option<&'static str> {
     let ok = GraphicsCaptureSession::IsSupported().unwrap_or(false);

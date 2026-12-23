@@ -172,6 +172,16 @@ impl Client {
         self.quiet = true;
     }
 
+    /// The plain cap stops a client for up to 0.4 s at a time, which looks broken on the wall.
+    /// There it runs in short beats instead. `None`: the plain cap.
+    pub fn beat(&self, run: Option<bool>) {
+        if self.quiet && !self.job.0.is_null() {
+            let plain = self.cores.map_or(1.0, share);
+            let cores = run.map_or(Some(plain), |run| (!run).then_some(0.001));
+            cap(self.job.0, cores);
+        }
+    }
+
     /// Back at full.
     pub fn wake(&mut self) {
         if self.quiet {
