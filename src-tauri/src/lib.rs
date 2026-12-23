@@ -578,8 +578,8 @@ pub fn run() {
                 tauri::RunEvent::Exit => {
                     #[cfg(windows)]
                     {
+                        quiet::stop(); // first: clients at full move faster
                         wall::quit();
-                        quiet::stop();
                     }
                     tauri::async_runtime::block_on(shell::shutdown(app));
                     // RMI's graphics / FPS override must not outlive RMI

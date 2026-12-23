@@ -3,6 +3,7 @@
 //! as before. Its own place comes back with it.
 
 use std::mem::{size_of, zeroed};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows_sys::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONULL};
@@ -14,10 +15,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WPF_RESTORETOMAXIMIZED,
 };
 
+/// Longer than a client needs to move, also a quiet one. Windows says after 5 s that it hangs.
+const MOVING: Duration = Duration::from_secs(6);
+
 /// A client that stands past the edge, and where it belongs.
 pub struct Parked {
     pub hw: HWND,
     home: WINDOWPLACEMENT,
+    sent: Instant,
+    there: bool,
 }
 
 /// No flight from the taskbar and back for this window.
@@ -41,6 +47,7 @@ pub fn past_the_edge(hw: HWND) -> bool {
 }
 
 /// Open, not in front, past the right edge of every monitor. False: it does not let RMI move it.
+/// Only asks for it: a client that is busy or quiet must not hold up the others.
 fn send_away(hw: HWND, home: &WINDOWPLACEMENT) -> bool {
     let r = home.rcNormalPosition;
     // SAFETY: plain queries and a placement on the stack; a stale window fails the calls.
@@ -49,7 +56,7 @@ fn send_away(hw: HWND, home: &WINDOWPLACEMENT) -> bool {
         let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
         let away = WINDOWPLACEMENT {
             showCmd: SW_SHOWNOACTIVATE as u32,
-            flags: 0,
+            flags: WPF_ASYNCWINDOWPLACEMENT,
             // Windows moves a window that would land on no monitor back onto one: one pixel is
             // left over, and gone with the next call
             rcNormalPosition: RECT {
@@ -77,18 +84,35 @@ impl Parked {
         };
         still(hw, true);
         if send_away(hw, &home) {
-            return Some(Self { hw, home });
+            return Some(Self {
+                hw,
+                home,
+                sent: Instant::now(),
+                there: false,
+            });
         }
         still(hw, false);
         None
     }
 
+    /// It did what `send_away` asked for. Before that nothing else may be asked of it: Windows
+    /// looks at the window at once but moves it later, and its own place would get lost.
+    pub fn settled(&mut self) -> bool {
+        // SAFETY: plain query, false for a window that is gone.
+        let answers = || unsafe { IsHungAppWindow(self.hw) == 0 };
+        self.there |= past_the_edge(self.hw) || (self.sent.elapsed() > MOVING && answers());
+        self.there
+    }
+
     /// Sends it away again if it was minimized meanwhile. False: somebody moved it onto a
     /// monitor, where it stays.
-    pub fn stay(&self) -> bool {
+    pub fn stay(&mut self) -> bool {
+        if past_the_edge(self.hw) {
+            return true;
+        }
+        (self.sent, self.there) = (Instant::now(), false);
         // SAFETY: plain query.
-        past_the_edge(self.hw)
-            || (unsafe { IsIconic(self.hw) } != 0 && send_away(self.hw, &self.home))
+        unsafe { IsIconic(self.hw) != 0 && send_away(self.hw, &self.home) }
     }
 
     /// Back where it was: minimized, or open in its own place.
