@@ -46,7 +46,7 @@ Uninstalling RMI leaves the exclusion in place. To remove it, run `Remove-MpPref
 
 ### macOS
 
-Download the `.dmg` (universal, Apple silicon and Intel). The app is not notarized by Apple, so Gatekeeper will warn the first time. Right-click the app, choose Open, then Open again. If macOS offers no Open button (newer versions), go to System Settings, Privacy & Security, and click Open Anyway for RMI. Core features work and multi-instance is best effort. macOS is newer than Windows and less tested.
+Download the `.dmg` (universal, Apple silicon and Intel). The app is not notarized by Apple, so Gatekeeper will warn the first time. Right-click the app, choose Open, then Open again. If macOS offers no Open button (newer versions), go to System Settings, Privacy & Security, and click Open Anyway for RMI. Core features work and multi-instance is best effort. macOS is newer than Windows and less tested. How it is signed: [docs/mac-signing.md](docs/mac-signing.md).
 
 ### Linux
 
@@ -64,7 +64,9 @@ Download the `.deb` (Debian, Ubuntu, Mint), the `.rpm` (Fedora, openSUSE) or the
 - Adds accounts through a Roblox sign-in window, a pasted cookie, or an import from another account manager. Groups keep them sorted.
 - Launches several accounts at once into a game or private server. Groups and accounts each get a saved destination (the account's wins) and a server choice: Any, Smallest, Random or a specific one. Clients start one after another, cancellable.
 - Holds Roblox's singleton mutex so more than one client can run. Since 0.2.0 a small helper process holds it, so open clients survive RMI closing or crashing.
-- Auto-reconnect, off by default. It watches the Roblox client log for disconnects (Wi-Fi drops, error 277, idle kicks) and relaunches that account into the game without touching your mouse or keyboard. Relaunches are rate limited.
+- Auto-reconnect, off by default. It watches the Roblox client log for disconnects (Wi-Fi drops, error 277, idle kicks) and relaunches that account into the game without touching your mouse or keyboard. Relaunches are rate limited. Accounts that are already playing keep rejoining while the vault is locked.
+- AFK without clicks, off by default. Nothing clicks: when Roblox kicks an idle account after 20 minutes, RMI puts it right back. That costs about 30 seconds 3 times an hour, and it may land in another server.
+- Account history: hours played and every drop with its reason, per account, plus a recap of the week on Mondays. It stays on your computer.
 - Discover: game search, a server browser with players, ping and region, favorites, recents and outfits. Anything there can become a destination.
 - Per-account tools (display name, password, sessions, blocks and more), a watcher that closes stuck or hung clients, a privacy mode that blurs names, and a tray icon.
 - An automation API (WebSocket plus a local web API, token required) for your own scripts. Off until you enable it. See [docs/AUTOMATION.md](docs/AUTOMATION.md).
@@ -137,11 +139,13 @@ The session cookie is the sensitive part, since whoever has it is that account. 
 
 - One vault file, `vault.rmiv`, encrypted with XChaCha20-Poly1305 under a random 32-byte key.
 - In OS mode that key is wrapped with DPAPI on Windows, or a device key held in the OS keyring (Keychain, Secret Service) on macOS and Linux. If the keyring refuses the device key, RMI saves it as a `device.key` file (owner-only permissions) in the data folder instead, and then only those file permissions protect an OS-mode vault. In password mode it comes from Argon2id (256 MiB, 3 passes) and is then wrapped the same way, so a copied vault is useless on another machine. `--portable` only moves the data folder: a vault in it stays tied to the computer that made it. To carry accounts to another computer, use an exported portable vault.
-- Writes are atomic with rolling backups. Locking wipes the key from memory, on idle and, by default, on sleep or Windows lock.
+- Writes are atomic with rolling backups. Locking wipes the key from memory, on idle and, by default, on sleep or Windows lock. If auto-reconnect or "AFK without clicks" is on, RMI keeps the session cookies of the accounts that are playing at that moment, and only those, in memory so they can rejoin; the unlock screen says how many. No password, note or other account stays, nothing of it is written to disk, and it goes when you unlock, when RMI closes, or 15 minutes after that account's Roblox is gone.
 - Changing the vault password re-wraps the same key: backups made before the change still open with the old password. Delete old backups if the old password leaked.
 - Cookies only reach the UI through an explicit copy or reveal. Both first ask for the vault password (password mode), or for Windows Hello or a confirm prompt (OS mode), and then work without asking for 2 minutes. Logs are redacted (cookies, tokens, your home folder), but account names can appear in them. No telemetry.
 - Outbound traffic goes to Roblox, the sign-in captcha (`arkoselabs.com`, `funcaptcha.com`), GitHub (updates), ip-api.com and, for Devices, your own computers on your Tailscale network. Nothing else.
-- The automation servers bind to `127.0.0.1` unless you turn on LAN access, and always need the token.
+- The automation servers bind to `127.0.0.1`. "Who can connect" in Settings can add your own Tailscale devices or the whole network. They always need the token.
+- `history.json` in the data folder holds the last 5 weeks of played time and drops, by RMI's own account ids: no names, cookies or games.
+- Every 12 hours RMI deletes logs of Roblox clients that closed more than 3 days ago (they can take over a gigabyte). Never Studio's, and never one that is newer than the oldest running client.
 - The friend remote server binds to `127.0.0.1` only. Tailscale Funnel is what exposes it, only if you turn it on. Without logging in, only the login page loads. Logins are limited to 10 failures per address per minute, and the friend password and token are stored encrypted with DPAPI (Windows) or a device key held in the OS keyring (macOS, Linux; a `device.key` file in the data folder if the keyring refuses it). "New password" signs the friend out everywhere.
 - Remote access listens only on this computer's Tailscale address (100.64.0.0/10), never on all interfaces and never through Funnel or the friend server. It is off by default and only the local Settings page can switch it on. A paired computer holds a random token; this computer keeps only its SHA-256. One session at a time, every session is logged, and closing the "being controlled" bar ends it.
 - Account sync (off by default, and it must be on on both computers) sends your saved accounts with their session cookies to the computers you paired, over that same Tailscale connection with the same token. Saved passwords never leave. Turn it on only on computers you trust as much as this one. Removing a pairing stops it.

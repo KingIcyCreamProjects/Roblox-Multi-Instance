@@ -22,10 +22,14 @@ settings (`ws.port`, `api.port`).
 
 ## Security model
 
-- **Loopback by default.** Both servers bind `127.0.0.1`. LAN access is an
-  explicit opt-in (`net.allowLan`). With it on, anyone on your network who has
-  the token can control your accounts, so the Automation page shows a warning
-  while it is on. Leave it off unless you know why you need it.
+- **Loopback by default.** "Who can connect" in Settings (`net.scope`) has three
+  steps. `pc`: both servers bind `127.0.0.1` only. `tailscale`: they also bind this
+  computer's Tailscale address and take connections from Tailscale addresses only,
+  so your phone or laptop reaches them from anywhere and the Wi-Fi around you does
+  not. If Tailscale starts later or its address changes, RMI follows by itself.
+  `lan`: every network this computer is on. Anyone there who has the token can
+  control your accounts, so the Automation page shows a warning while it is on.
+  (Before 1.4 this was `net.allowLan`; if it was on, it became `tailscale`.)
 - **Token always required.** Every HTTP request needs
   `Authorization: Bearer <token>`. Every WebSocket needs `?token=<token>`. There
   is no unauthenticated mode, not even for 404s.
@@ -54,9 +58,10 @@ settings (`ws.port`, `api.port`).
   `null` is rejected with `403 forbidden_origin`, so web pages cannot reach the
   server. Non-browser clients send no Origin. `Origin: null` is accepted
   because some script runtimes send it; sandboxed iframes and `file://` pages
-  send it too, so against those the token is the only defence. With LAN off, the `Host` header
-  must be `127.0.0.1`, `localhost` or `[::1]` (any port), otherwise
-  `403 forbidden_host`. This blocks DNS rebinding.
+  send it too, so against those the token is the only defence. The `Host` header
+  must be `127.0.0.1`, `localhost` or `[::1]` (any port), and with `tailscale` also a
+  Tailscale address, a `*.ts.net` name or a plain computer name, otherwise
+  `403 forbidden_host`. This blocks DNS rebinding. With `lan` any `Host` is accepted.
 - Constant-time token comparison; the token is 32 random bytes (64 hex chars).
 
 ## Control server (WebSocket)
@@ -134,7 +139,7 @@ Examples:
 |---|---|
 | 4401 | missing or wrong token |
 | 1013 | server full (64 connections, or 100 accounts known and none can be evicted: all connected or with auto-relaunch on), or this client was too slow to read and was dropped |
-| 1001 | server stopped (also when Automation is turned off or a port or LAN change rebinds it) or token regenerated |
+| 1001 | server stopped (also when Automation is turned off or a change of the port or of who can connect rebinds it) or token regenerated |
 
 A message or frame over the 64 KiB limit drops the client without one of these codes.
 
@@ -156,7 +161,29 @@ TOKEN=<token from Settings, Automation>
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7811/v1/accounts
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7811/v1/accounts/Alice
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7811/v1/accounts/Alice/presence
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7811/v1/status
 ```
+
+`/v1/status` says what every account does right now:
+
+```json
+{ "vaultLocked": false, "accounts": [
+  { "name": "alice", "alias": "Main", "state": "playing", "game": "Doors", "since": 1798059000000, "reason": null },
+  { "name": "bob", "alias": null, "state": "dropped", "game": null, "since": 1798059300000, "reason": "lost the connection" }
+] }
+```
+
+| state | meaning |
+|---|---|
+| `off` | not running |
+| `starting` | RMI is launching or rejoining it |
+| `playing` | its client runs |
+| `dropped` | it fell out and is not back; `reason` says why |
+| `check` | Roblox asks for the bot check in its window |
+
+`since` is when that state began (Unix ms, or `null`). With the watcher off RMI only
+knows which clients run, so there is no `dropped` and no `check`. While the vault is
+locked it still answers `200`, with `"vaultLocked": true` and no accounts.
 
 An account has: `userId` (`null` until known), `username`, `displayName`, `alias`,
 `note`, `group`, `session`, `extra`. It never includes the cookie.
@@ -182,6 +209,18 @@ truth:
 ```sh
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7811/v1/launches/<launchId>
 ```
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7811/v1/accounts/Alice/restart
+```
+
+Closes that account's client and starts it again where it was: the same server if it
+was still in one, else the same game. Returns `{ "ok": true }` once it is on its way;
+`/v1/status` shows how it goes. The old client only closes when Roblox accepted the new
+launch, so a refused one changes nothing. `409` codes: `busy` (it is starting already),
+`no_game` (nothing to go back to), `bot_check` (Roblox asks for the bot check, so a
+restart would not help), `friend_paused` and `handed_over` (your friend or another
+computer has it).
 
 ### Edit family
 
@@ -228,7 +267,9 @@ Returns `{ "cookie": "..." }`. Logged on every call; RMI toasts each use.
 | GET | `/v1/accounts` | Read | 200 |
 | GET | `/v1/accounts/{name}` | Read | 200 |
 | GET | `/v1/accounts/{name}/presence` | Read | 200 |
+| GET | `/v1/status` | Read | 200 |
 | POST | `/v1/accounts/{name}/launch` | Launch | 202 |
+| POST | `/v1/accounts/{name}/restart` | Launch | 200 |
 | GET | `/v1/launches/{id}` | Launch | 200 |
 | PATCH | `/v1/accounts/{name}` | Edit | 200 |
 | POST | `/v1/accounts/import-cookie` | Edit | 200 |

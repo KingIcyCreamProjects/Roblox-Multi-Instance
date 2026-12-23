@@ -78,6 +78,34 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
 
+      # macOS ties Accessibility and Screen Recording to the app's signature. An ad hoc one changes
+      # with every build, so every update lost them. The same self-made certificate each time keeps
+      # them (docs/mac-signing.md). Without the secrets the app stays signed ad hoc.
+      # Not named APPLE_*: Tauri would import those itself and only takes certificates from Apple.
+      - name: Mac signing certificate
+        if: runner.os == 'macOS'
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATE }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then
+            echo "::warning::No MACOS_CERTIFICATE secret: this build is signed ad hoc and Mac users have to allow RMI again after the update."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/rmi-signing.keychain-db"
+          pass=$(openssl rand -hex 16)
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/rmi.p12"
+          security import "$RUNNER_TEMP/rmi.p12" -f pkcs12 -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/rmi.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          name="RMI Self-Signed"
+          security find-certificate -c "$name" "$keychain" > /dev/null || { echo "::error::The certificate is not called $name"; exit 1; }
+          echo "APPLE_SIGNING_IDENTITY=$name" >> "$GITHUB_ENV" # wins over "-" in tauri.macos.conf.json
+
       # Windows builds MSI + NSIS, macOS a universal DMG, Linux AppImage + deb + rpm
       # (bundle.targets = "all"), each updater file with its .sig.
       # Pinned by commit: this step sees the updater signing key. Without a tagName it only builds.
@@ -87,6 +115,16 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           args: ${{ matrix.args }}
+
+      - name: The Mac app says who it is by its certificate
+        if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
+        run: |
+          mkdir "$RUNNER_TEMP/app"
+          tar xzf src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz -C "$RUNNER_TEMP/app"
+          codesign --verify --deep --strict "$RUNNER_TEMP"/app/*.app
+          # the rule macOS stores with each permission: it must name the certificate, not this build
+          codesign -d -r- "$RUNNER_TEMP"/app/*.app 2>&1 | tee "$RUNNER_TEMP/rule"
+          grep -Eq 'identifier "com\.kingicycreamprojects\.robloxmultiinstance" and certificate (leaf|root) = H"' "$RUNNER_TEMP/rule"
 
       - name: Collect the installers
         shell: bash

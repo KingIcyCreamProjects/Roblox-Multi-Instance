@@ -75,7 +75,8 @@ Segoe UI Variable for everything, Geist where it is missing, Geist Mono only for
 - **Sheet**: right side or centred, `.glass`, 20px title, 24px padding. The scrim dims the title bar too, but the window still drags, minimizes and closes.
 - **Palette** (Ctrl/Cmd+K): 560px, 48px input, 36px options.
 - **Toast**: bottom right above the Play bar, 4s, or 8s with an action. Hover and focus pause it.
-- **Summary card** (`app/FarmCard.tsx`): "While you were away", a float at the top right of the page, as wide as the Accounts panel. Trouble first. It stays until it is closed.
+- **Summary card** (`app/FarmCard.tsx`): "While you were away", a float at the top right of the page, as wide as the Accounts panel. Trouble first. It stays until it is closed. The weekly recap (`app/RecapCard.tsx`) uses the same place and shape and waits until this one is closed.
+- **Account history** (`features/accounts/History.tsx`): in the panel of one account. Seven thin bars, today in the accent, the rest grey; the numbers are in the tooltips. Drops below as plain lines, newest first, three before "Show all".
 - **Banner**: one `.glass-panel` line under the title bar, with one action.
 - **Fields**: `--field` well with a hairline. Focus is the global ring (`--focus-ring`).
 - **Account row**: tag tick, avatar with presence dot, name, state, game. Actions show on hover and focus. Selected is the sliding highlight, the keyboard cursor is an accent ring.
