@@ -59,7 +59,7 @@ export const settingsMessages = {
   "set.antiAfk.rejoin.d":
     "Nothing clicks. When Roblox kicks an idle account after 20 minutes, RMI puts it right back. Only accounts RMI started.",
   "set.antiAfk.rejoin.warn":
-    "Costs about half a minute out of the game 3 times an hour. It may land in another server, and a new Roblox window opens each time.",
+    "Costs about 30 seconds 3 times an hour. A new window opens, maybe in another server.",
   "set.antiAfk.enabled": "Anti-AFK",
   "set.antiAfk.enabled.d":
     "While you are away, clicks the chat button in every Roblox so the 20 minute idle kick never hits. Each window gets the focus for half a second.",
@@ -312,6 +312,9 @@ export const settingsMessages = {
   "set.watcher.waitForGame": "Wait while a game is in front",
   "set.watcher.waitForGame.d":
     "Hold a reconnect while a fullscreen app is in front, so it cannot take the focus.",
+  "set.history.enabled": "Account history",
+  "set.history.enabled.d":
+    "Hours played and every drop per account, for 5 weeks, on this computer only. On Mondays you get a recap.",
   "alert.title": "Phone alert",
   "alert.d":
     "One short Discord message when an account drops out and stays out for 3 minutes, when it waits at Roblox's bot check, and when it is back.",
