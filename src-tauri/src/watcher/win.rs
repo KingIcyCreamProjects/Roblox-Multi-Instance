@@ -2,9 +2,12 @@
 
 use super::{
     is_game_client, is_player_log, log_settled,
-    logparse::{LogRules, Srv},
+    logparse::{joined_user, rejoin_events, LogRules, Srv},
     persist_rect, pick_log,
-    rules::{cooldown_open, decide, is_game_title, keep_skipped, rejoin, Cfg, Rejoin, Snap},
+    rules::{
+        cooldown_open, decide, is_game_title, joined_elsewhere, keep_skipped, rejoin,
+        wrong_account, Cfg, Rejoin, Snap, REASON_DROPPED, REASON_LEFT, REASON_WRONG_ACCOUNT,
+    },
     tracker_from_cmdline, ClientInfo, VaultLookup, PROCESS_NAME,
 };
 use std::collections::{HashMap, HashSet};
@@ -13,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 struct Win {
     /// left, top, right, bottom; `None` while minimized.
@@ -58,7 +61,12 @@ mod sys {
     }
 
     pub fn close_verified(pid: u32, started: i64) -> Result<bool, String> {
-        w::close_verified(pid, Some(started), None)
+        w::close_verified(pid, Some(started), None, true)
+    }
+
+    /// At once: see `platform::windows::close_verified`.
+    pub fn kill_verified(pid: u32, started: i64) -> Result<bool, String> {
+        w::close_verified(pid, Some(started), None, false)
     }
 
     pub fn cmdline(pid: u32) -> Option<Zeroizing<String>> {
@@ -321,6 +329,10 @@ mod sys {
     }
 }
 
+#[cfg(not(windows))]
+use sys::close_verified as kill_verified;
+#[cfg(windows)]
+use sys::kill_verified;
 pub(crate) use sys::start_ms;
 use sys::{close_verified, cmdline, retitle, windows_of};
 
@@ -459,9 +471,30 @@ pub fn kill_client(pid: u32) -> Result<(), String> {
     }
 }
 
+/// A saved account as one scan sees it.
+#[derive(Clone)]
+struct Acc {
+    id: String,
+    name: String,
+    friend_paused: bool,
+    user: Option<u64>,
+}
+
+#[derive(Default)]
 struct Track {
     pre: bool,
+    /// The account RMI launched it for (its tracker id).
+    launched: Option<Acc>,
+    /// Who plays in it: `launched`, or whoever it joined as instead (`None`: not saved here).
     account: Option<(String, String)>,
+    /// User id of its last join, from the log.
+    user: Option<u64>,
+    /// It joined as another account than `launched`.
+    wrong: bool,
+    /// The owner knows it stays the wrong account (said once).
+    told: bool,
+    /// Its bot check is on screen: hands off.
+    at_check: bool,
     srv: Srv,
     /// When the client last became idle (start, or last left/disconnect).
     idle_since: i64,
@@ -471,6 +504,8 @@ struct Track {
     log_settled: bool,
     /// Bytes of `log` already parsed.
     log_pos: u64,
+    /// Bytes of `log` already looked at between scans (`Scanner::peek`).
+    peek_pos: u64,
     /// The log has been read and had content.
     evidence: bool,
     /// The first read skipped the log's start (a long log): a join may sit in the part not
@@ -489,6 +524,8 @@ struct Track {
     marked: bool,
     /// Disconnect reason not yet acted on (kept until a reconnect close succeeds).
     reason: Option<u32>,
+    /// Disconnect reason this scan read.
+    fresh: Option<u32>,
     /// Cut off from its server since its last join, or closed by the watcher: down for the farm
     /// summary, though the client may still show its error screen.
     lost: bool,
@@ -504,11 +541,21 @@ impl Track {
         self.evidence && self.log_settled && !home && !(self.cut && self.srv == Srv::Unknown)
     }
 
+    /// Its bot check is on screen: not in a server, and it opened a web page since it is not. An
+    /// older page (`web`: its start, secs) is a check it passed before it joined and dropped.
+    fn checking(&self, home: bool, web: Option<i64>) -> bool {
+        self.no_server_evidence(home)
+            && self.srv != Srv::Joined
+            && web.is_some_and(|s| s >= self.idle_since)
+    }
+
     /// A new log guess: everything read from the old log goes with it.
     fn repick(&mut self, log: Option<PathBuf>, settled: bool, started: i64) {
         self.log = log;
         self.log_settled = settled;
         self.log_pos = 0;
+        self.peek_pos = 0;
+        self.user = None;
         self.evidence = false;
         self.cut = false;
         self.srv = Srv::Unknown;
@@ -519,6 +566,55 @@ impl Track {
         self.marked = false;
         self.reason = None;
         self.lost = false;
+    }
+
+    /// A join or a drop in the log text since the last look.
+    fn news(&mut self) -> bool {
+        self.peek_pos = self.peek_pos.max(self.log_pos);
+        let new = |p: &PathBuf| read_new(p, &mut self.peek_pos);
+        let Some((text, _)) = self.log.as_ref().and_then(new) else {
+            return false;
+        };
+        let (join, reason, _) = rejoin_events(&text);
+        join.is_some() || reason.is_some()
+    }
+
+    /// Take in new log text.
+    fn read(&mut self, text: &str, rules: &LogRules, now: i64) {
+        self.evidence = true;
+        let (join, r, marked) = rejoin_events(text);
+        self.marked |= marked;
+        if let Some(j) = join {
+            self.start_place.get_or_insert(j.0);
+            self.last_join = Some(j);
+            self.reason = None; // a later join supersedes an old disconnect
+            self.lost = false;
+        }
+        self.user = joined_user(text).or(self.user);
+        self.lost |= r.is_some_and(|r| r != REASON_LEFT);
+        self.reason = r.or(self.reason);
+        self.fresh = r;
+        let new = rules.state_of(text, self.srv);
+        if new != self.srv {
+            self.srv = new;
+            self.last_event = Some(now);
+            if matches!(new, Srv::Left | Srv::Disconnected) {
+                self.idle_since = now;
+            }
+        }
+    }
+
+    /// Who it was launched for, and who really plays in it (`saved`: every account).
+    fn identify(&mut self, launched: Option<&Acc>, saved: &HashMap<String, Acc>) {
+        self.launched = launched.cloned();
+        self.wrong = wrong_account(launched.and_then(|a| a.user), self.user);
+        let plays = if self.wrong {
+            saved.values().find(|a| a.user == self.user)
+        } else {
+            launched
+        };
+        self.account = plays.map(|a| (a.id.clone(), a.name.clone()));
+        self.told &= self.wrong;
     }
 
     /// The last join was a plain public join of the start place, so its jobId is rejoinable.
@@ -564,8 +660,13 @@ fn cmd_info(
     info
 }
 
+/// While clients run, this often between two scans: did one go, join or drop?
+const PEEK: std::time::Duration = std::time::Duration::from_millis(500);
+
 struct Scanner {
     sys: System,
+    /// Roblox processes at the last scan.
+    pids: HashSet<u32>,
     /// Keyed by (pid, start time) so a reused pid is a new client.
     tracks: HashMap<(u32, i64), Track>,
     /// Cached immutable command-line parse + precise start time per live client.
@@ -660,8 +761,23 @@ fn closed_normally(log: &Path) -> bool {
     tail().unwrap_or(false)
 }
 
+/// Start time (secs) of the newest web page process of each program, by its pid. A Roblox client
+/// opens one for its bot check.
+fn web_pages(sys: &System) -> HashMap<u32, i64> {
+    let mut m = HashMap::new();
+    for p in sys.processes().values() {
+        if p.name().eq_ignore_ascii_case("msedgewebview2.exe") {
+            if let Some(parent) = p.parent() {
+                let t: &mut i64 = m.entry(parent.as_u32()).or_default();
+                *t = (*t).max(p.start_time() as i64);
+            }
+        }
+    }
+    m
+}
+
 /// Player/crash logs with creation time in ms.
-fn logs_created() -> Vec<(PathBuf, i64)> {
+pub(super) fn logs_created() -> Vec<(PathBuf, i64)> {
     log_dirs()
         .into_iter()
         .filter_map(|d| std::fs::read_dir(d).ok())
@@ -744,6 +860,7 @@ impl Scanner {
             .filter(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
             .map(|p| p.pid())
             .collect();
+        self.pids = pids.iter().map(|p| p.as_u32()).collect();
         // Fast idle path on all OSes when no Roblox processes exist and nothing is tracked.
         if pids.is_empty() && self.tracks.is_empty() {
             self.cmd_cache.clear();
@@ -757,19 +874,21 @@ impl Scanner {
             return;
         }
         // Single vault snapshot per scan (only when Roblox processes or active tracks exist).
-        let vault_snap: Option<HashMap<String, (String, String, bool)>> =
-            super::lock(&st.vault).as_ref().map(|v| {
-                v.payload()
-                    .accounts
-                    .iter()
-                    .map(|a| {
-                        (
-                            a.tracker_id.clone(),
-                            (a.id.clone(), a.username.clone(), a.friend_paused),
-                        )
-                    })
-                    .collect()
-            });
+        let vault_snap: Option<HashMap<String, Acc>> = super::lock(&st.vault).as_ref().map(|v| {
+            v.payload()
+                .accounts
+                .iter()
+                .map(|a| {
+                    let acc = Acc {
+                        id: a.id.clone(),
+                        name: a.username.clone(),
+                        friend_paused: a.friend_paused,
+                        user: a.user_id,
+                    };
+                    (a.tracker_id.clone(), acc)
+                })
+                .collect()
+        });
         let unlocked = vault_snap.is_some();
         // Pass 2: memory only for Roblox clients.
         #[cfg(not(windows))]
@@ -810,12 +929,12 @@ impl Scanner {
             let alive = keys.contains(k);
             if !alive {
                 emit_rect(app, &cfg, t);
-                if let Some((id, _)) = t
-                    .account
+                if let Some(a) = t
+                    .launched
                     .as_ref()
                     .filter(|_| t.log.as_deref().is_some_and(closed_normally))
                 {
-                    w.closing(id);
+                    w.closing(&a.id);
                 }
                 super::lock(&w.shared)
                     .fires
@@ -846,24 +965,8 @@ impl Scanner {
                 .entry((*pid, *started))
                 .or_insert_with(|| Track {
                     pre,
-                    account: None,
-                    srv: Srv::Unknown,
                     idle_since: *started,
-                    last_event: None,
-                    log: None,
-                    log_settled: false,
-                    log_pos: 0,
-                    evidence: false,
-                    cut: false,
-                    rect: None,
-                    game_title_seen: false,
-                    close_failed: None,
-                    last_join: None,
-                    start_place: None,
-                    marked: false,
-                    reason: None,
-                    lost: false,
-                    looked: false,
+                    ..Default::default()
                 });
         }
         // Logs: look at the directory only if some client has no confirmed log yet, and only
@@ -932,6 +1035,31 @@ impl Scanner {
                 }
             }
         }
+        // Every client's log first: one that joined as another account explains that account's
+        // own kick, whichever comes first below.
+        let web = web_pages(&self.sys);
+        for (pid, started, _, info) in &live {
+            let Some(t) = self.tracks.get_mut(&(*pid, *started)) else {
+                continue;
+            };
+            t.fresh = None;
+            if let Some((text, cut)) = t.log.as_deref().and_then(|p| read_new(p, &mut t.log_pos)) {
+                t.cut |= cut;
+                if !text.is_empty() {
+                    t.read(&text, &self.rules, t_now);
+                    self.proven |= t.srv == Srv::Joined;
+                }
+            }
+            // Fresh each scan while unlocked: a renamed or deleted account must not act on a
+            // stale match.
+            if let Some(map) = &vault_snap {
+                t.identify(info.tracker.as_deref().and_then(|k| map.get(k)), map);
+            }
+            if let (true, Some((id, _))) = (t.wrong, &t.account) {
+                super::lock(&w.shared).kicked.insert(id.clone(), t_now);
+            }
+            t.at_check = t.checking(info.home, web.get(pid).copied());
+        }
         let (epoch, my) = (self.epoch.clone(), self.my);
         let is_live = || epoch.load(Ordering::SeqCst) == my;
         let mut infos = vec![];
@@ -948,53 +1076,26 @@ impl Scanner {
                     started_at: *started,
                     game_client: false,
                     last_server_event: None,
+                    at_check: false,
+                    lost: false,
                 });
                 continue;
             }
             let Some(t) = self.tracks.get_mut(&(*pid, *started)) else {
                 continue;
             };
-            // Fresh each scan while unlocked: a renamed or deleted account must not act on a
-            // stale match.
-            let mut snap_paused = false;
-            if let Some(ref map) = vault_snap {
-                match tracker.as_deref().and_then(|k| map.get(k)) {
-                    Some((id, name, fp)) => {
-                        t.account = Some((id.clone(), name.clone()));
-                        snap_paused = *fp;
-                    }
-                    None => t.account = None,
-                }
-            }
             // Locked vault: no names on screen, even cached ones.
             let shown = t.account.as_ref().filter(|_| unlocked);
-            let mut reason = None;
-            if let Some((text, cut)) = t.log.as_deref().and_then(|p| read_new(p, &mut t.log_pos)) {
-                t.cut |= cut;
-                if !text.is_empty() {
-                    t.evidence = true;
-                    let (join, r, marked) = super::logparse::rejoin_events(&text);
-                    t.marked |= marked;
-                    if let Some(j) = join {
-                        t.start_place.get_or_insert(j.0);
-                        t.last_join = Some(j);
-                        t.reason = None; // a later join supersedes an old disconnect
-                        t.lost = false;
-                    }
-                    t.lost |= r.is_some_and(|r| r != super::rules::REASON_LEFT);
-                    t.reason = r.or(t.reason);
-                    reason = r;
-                    let new = self.rules.state_of(&text, t.srv);
-                    if new != t.srv {
-                        t.srv = new;
-                        self.proven |= new == Srv::Joined;
-                        t.last_event = Some(t_now);
-                        if matches!(new, Srv::Left | Srv::Disconnected) {
-                            t.idle_since = t_now;
-                        }
-                    }
-                }
+            // Kicked by our own client that had joined as it: nobody else plays it.
+            let ours = |a: &Acc| {
+                let sh = super::lock(&w.shared);
+                sh.kicked.get(&a.id).is_some_and(|k| t_now - k < 120)
+            };
+            if t.reason.is_some_and(joined_elsewhere) && t.launched.as_ref().is_some_and(ours) {
+                t.reason = Some(REASON_DROPPED);
+                t.fresh = t.fresh.and(t.reason);
             }
+            let reason = t.fresh;
             let main = main_win.get(pid);
             if cfg.save_window_rects && main.is_some_and(|w| w.is_game) {
                 t.rect = main.and_then(|w| w.rect).or(t.rect);
@@ -1002,15 +1103,15 @@ impl Scanner {
             let title = main.map(|w| w.title.clone());
             // Re-apply the launch title (as settings::window_title) whenever Roblox reset it
             // or privacy mode flipped since.
-            if let (Some((_, name)), Some(cur)) = (shown, title.as_deref()) {
-                let want = if names_hidden {
-                    "Roblox"
-                } else {
-                    name.as_str()
+            let launched = t.launched.as_ref().filter(|_| unlocked);
+            if let (Some(l), Some(cur)) = (launched, title.as_deref()) {
+                let want = match shown {
+                    Some((_, name)) if !names_hidden => name.as_str(),
+                    _ => "Roblox",
                 };
-                if needs_retitle(cur, name, want) && retitle(*pid, name, want) {
+                if needs_retitle(cur, &l.name, want) && retitle(*pid, &l.name, want) {
                     if !names_hidden && lookup.unlocked() {
-                        log::info!("watcher: window of {name} retitled");
+                        log::info!("watcher: window of {want} retitled");
                     } else {
                         log::info!("watcher: window of pid {pid} retitled");
                     }
@@ -1018,11 +1119,17 @@ impl Scanner {
             }
             // Launch and Grid Arrange title the window with the username ("Roblox" in privacy
             // mode): not a wrong title.
-            let rule_title = title.clone().map(|x| match &t.account {
-                Some(a) if a.1 == x.trim() || (names_hidden && x.trim() == "Roblox") => {
+            let rule_title = title.clone().map(|x| {
+                let ours = |n: &String| n == x.trim() || (names_hidden && x.trim() == "Roblox");
+                let names = [
+                    t.account.as_ref().map(|a| &a.1),
+                    t.launched.as_ref().map(|a| &a.name),
+                ];
+                if names.into_iter().flatten().any(ours) {
                     cfg.expected_title.clone()
+                } else {
+                    x
                 }
-                _ => x,
             });
             t.game_title_seen |= rule_title
                 .as_deref()
@@ -1036,11 +1143,13 @@ impl Scanner {
                 started_at: *started,
                 game_client: true,
                 last_server_event: t.last_event,
+                at_check: t.at_check,
+                lost: t.lost,
             });
             if cfg.reconnect
                 && !unlocked
-                && t.account.is_none()
-                && reason.is_some_and(|r| r != super::rules::REASON_LEFT)
+                && t.launched.is_none()
+                && reason.is_some_and(|r| r != REASON_LEFT)
             {
                 log::info!("watcher: vault locked; not reconnecting pid {pid}");
             }
@@ -1049,46 +1158,62 @@ impl Scanner {
                 .is_some_and(|f| t_now - f < RETRY_FAILED_CLOSE_SECS);
             // Handed over: another computer runs it now, so no rejoin here either.
             let paused = t
-                .account
+                .launched
                 .as_ref()
-                .is_some_and(|(id, _)| snap_paused || st.automation.handed_over(id));
+                .is_some_and(|a| a.friend_paused || st.automation.handed_over(&a.id));
             if paused {
                 // Drop it: a later unpause or take-back must not fire a stale rejoin.
                 t.reason = None;
-                if let Some((id, _)) = t.account.as_ref().filter(|_| t.lost) {
-                    w.closing(id);
+                if let Some(a) = t.launched.as_ref().filter(|_| t.lost) {
+                    w.closing(&a.id);
                 }
             }
             // Kicked because the account joined elsewhere (another device, a hand-over):
             // auto-relaunch must not start it here again and kick that session in turn.
-            if let (Some(r), Some((_, name))) = (reason, t.account.as_ref()) {
-                if super::rules::joined_elsewhere(r) {
+            if let (Some(r), Some(a), false) = (reason, t.launched.as_ref(), t.wrong) {
+                if joined_elsewhere(r) {
                     st.automation
                         .relaunch
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .quiet(name);
+                        .quiet(&a.name);
                 }
             }
-            // Home-screen clients are never closed and relaunched as dropped either.
-            if let (true, Some(r), Some((id, name)), Some(tr), false) = (
-                cfg.reconnect && !home && !paused,
-                t.reason,
-                t.account.clone(),
+            // It plays as another account than it was launched for: close it and join as the
+            // right one, whatever `watcher.reconnect` says.
+            let wrong = t.wrong && !(cfg.ignore_existing && t.pre);
+            let why = if wrong {
+                Some(REASON_WRONG_ACCOUNT)
+            } else {
+                t.reason.filter(|_| cfg.reconnect)
+            };
+            // Home-screen clients are never closed and relaunched as dropped either, nor is one
+            // while the person answers its bot check.
+            if let (true, Some(r), Some(Acc { id, name, .. }), Some(tr), false) = (
+                !home && !paused && !t.at_check,
+                why,
+                t.launched.clone(),
                 tracker,
                 backoff,
             ) {
-                t.reason = None;
+                if !wrong {
+                    t.reason = None;
+                }
                 let now_unlocked = lookup.unlocked();
-                let d = rejoin(
-                    r,
-                    now_unlocked,
-                    super::lock(&w.shared)
-                        .rejoins
-                        .entry(id.clone())
-                        .or_default(),
-                    t_now,
-                );
+                let d = {
+                    let mut sh = super::lock(&w.shared);
+                    let hist = sh.history(wrong).entry(id.clone()).or_default();
+                    rejoin(r, now_unlocked, hist, t_now)
+                };
+                let tell = |rejoining: bool| {
+                    if lookup.unlocked() {
+                        let joined = t.account.as_ref().map(|a| &a.1);
+                        let _ = app.emit(
+                            "watcher://wrong-account",
+                            serde_json::json!({ "username": name, "joined": joined, "rejoining": rejoining }),
+                        );
+                    }
+                };
                 let dest = || {
                     super::saved_target(&st, &id).is_some_and(|tg| {
                         super::has_destination(
@@ -1105,7 +1230,7 @@ impl Scanner {
                     // Rate limit: keep it too (rechecked each scan, uncounted), so the client
                     // reconnects once the hour frees up; see `keep_skipped`.
                     Rejoin::Skip(why) => {
-                        if keep_skipped(r, now_unlocked) {
+                        if !wrong && keep_skipped(r, now_unlocked) {
                             t.reason = Some(r);
                         }
                         // Locked: the cached name stays out of the log.
@@ -1114,15 +1239,25 @@ impl Scanner {
                         } else {
                             format!("pid {pid}")
                         };
-                        if reason.is_some() {
+                        if reason.is_some() || (wrong && !t.told) {
                             log::info!("watcher: not reconnecting {who}: {why}");
                         } else {
                             log::debug!("watcher: not reconnecting {who} yet: {why}");
                         }
+                        if wrong && now_unlocked && !t.told {
+                            tell(false);
+                            t.told = true;
+                        }
                     }
                     Rejoin::Go { .. } if !dest() => {
-                        let who = super::log_who(&st, &id, &name);
-                        log::info!("watcher: not reconnecting {who}: no destination known");
+                        if !(wrong && t.told) {
+                            let who = super::log_who(&st, &id, &name);
+                            log::info!("watcher: not reconnecting {who}: no destination known");
+                        }
+                        if wrong && !t.told {
+                            tell(false);
+                            t.told = true;
+                        }
                     }
                     Rejoin::Go {
                         delay_s,
@@ -1132,7 +1267,11 @@ impl Scanner {
                             return;
                         }
                         let who = super::log_who(&st, &id, &name);
-                        log::info!("watcher: {who} disconnected (reason {r}); reconnecting");
+                        if wrong {
+                            log::warn!("watcher: the client of {who} joined as another account; rejoining as {who}");
+                        } else {
+                            log::info!("watcher: {who} disconnected (reason {r}); reconnecting");
+                        }
                         // Before the close: auto-relaunch must not read this exit as a crash
                         // and launch a second client.
                         st.automation
@@ -1140,11 +1279,14 @@ impl Scanner {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .quiet(&name);
-                        let elsewhere = super::rules::joined_elsewhere(r);
-                        match close_verified(*pid, *started) {
+                        let elsewhere = joined_elsewhere(r);
+                        match kill_verified(*pid, *started) {
                             Ok(true) => {
+                                if wrong {
+                                    tell(true);
+                                }
                                 super::lock(&w.shared)
-                                    .rejoins
+                                    .history(wrong)
                                     .entry(id.clone())
                                     .or_default()
                                     .push(t_now);
@@ -1160,6 +1302,7 @@ impl Scanner {
                                         same_server,
                                         delay_s,
                                         elsewhere,
+                                        wrong,
                                         epoch: self.epoch.clone(),
                                         my_epoch: self.my,
                                     },
@@ -1170,7 +1313,9 @@ impl Scanner {
                             Ok(false) => log::warn!("watcher: pid {pid} survived the close"),
                             Err(e) => log::warn!("watcher: close pid {pid} failed: {e}"),
                         }
-                        t.reason = Some(r);
+                        if !wrong {
+                            t.reason = Some(r);
+                        }
                         t.close_failed = Some(t_now);
                         // Hand the account back to auto-relaunch unless quieted for joined_elsewhere.
                         if !elsewhere {
@@ -1182,6 +1327,9 @@ impl Scanner {
                         }
                     }
                 }
+            }
+            if t.at_check {
+                continue; // the person answers it: never closed under their hands
             }
             let snap = Snap {
                 age_s: (t_now - started).max(0) as u64,
@@ -1259,7 +1407,7 @@ impl Scanner {
         let playing = self
             .tracks
             .values()
-            .filter(|t| !t.lost)
+            .filter(|t| !t.lost && !t.wrong)
             .filter_map(|t| Some(t.account.as_ref()?.0.clone()))
             .collect();
         if super::lock(&w.farm).scan(crate::vault::mono_now(), &playing) {
@@ -1268,6 +1416,20 @@ impl Scanner {
         if !fired.is_empty() {
             crate::commands::state_changed(app, &["watcherStatus"]);
         }
+    }
+
+    /// Something to act on since the last scan? Only new log text is read and nothing is taken
+    /// in, so the scan that follows sees it all.
+    fn peek(&mut self) -> bool {
+        // ponytail: elsewhere a process list costs far more than this one snapshot; a client
+        // that exits there waits for the next scan.
+        #[cfg(windows)]
+        if crate::platform::windows::process_ids(PROCESS_NAME).is_some_and(|now| {
+            now.len() != self.pids.len() || now.iter().any(|p| !self.pids.contains(p))
+        }) {
+            return true;
+        }
+        self.tracks.values_mut().any(Track::news)
     }
 
     /// On stop: live clients' last rects are handed over too.
@@ -1286,8 +1448,8 @@ impl Scanner {
 
 /// Blocking (vault save): call from the scan thread or `spawn_blocking`.
 fn emit_rect(app: &AppHandle, cfg: &Cfg, t: &Track) {
-    if let (true, Some(rect), Some((id, _))) = (cfg.save_window_rects, t.rect, &t.account) {
-        persist_rect(app, id, rect);
+    if let (true, Some(rect), Some(a)) = (cfg.save_window_rects, t.rect, &t.launched) {
+        persist_rect(app, &a.id, rect);
     }
 }
 
@@ -1304,6 +1466,7 @@ pub async fn run(app: AppHandle, epoch: Arc<AtomicU64>, my: u64, wake: Arc<tokio
     log::info!("watcher: started ({src} rules)");
     let mut sc = Scanner {
         sys: System::new(),
+        pids: HashSet::new(),
         tracks: HashMap::new(),
         cmd_cache: HashMap::new(),
         isolated_linux: None,
@@ -1339,8 +1502,32 @@ pub async fn run(app: AppHandle, epoch: Arc<AtomicU64>, my: u64, wake: Arc<tokio
             .pointer("/watcher/scanSec")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(6);
-        // Woken early by a settings save or stop.
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(secs), wake.notified()).await;
+        // Woken early by a settings save or stop, or by what a client does (`peek`).
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+        loop {
+            let next = if sc.tracks.is_empty() {
+                until
+            } else {
+                until.min(tokio::time::Instant::now() + PEEK)
+            };
+            if tokio::time::timeout_at(next, wake.notified()).await.is_ok() || next == until {
+                break;
+            }
+            let Ok((news, back)) = tauri::async_runtime::spawn_blocking(move || {
+                let news = sc.peek();
+                (news, sc)
+            })
+            .await
+            else {
+                log::error!("watcher: look between scans failed; stopping");
+                app.state::<crate::AppState>().watcher.ended(my);
+                return;
+            };
+            sc = back;
+            if news {
+                break;
+            }
+        }
     }
     let a = app.clone();
     if let Err(e) = tauri::async_runtime::spawn_blocking(move || sc.flush(&a)).await {
@@ -1508,26 +1695,106 @@ mod tests {
     ) -> super::Track {
         use crate::watcher::logparse::Srv;
         super::Track {
-            pre: false,
             account: Some(("id".into(), "name".into())),
             srv: Srv::Joined,
-            idle_since: 0,
             last_event: Some(9),
             log: Some(std::path::PathBuf::from("a.log")),
             log_settled: true,
             log_pos: 42,
+            user: Some(7),
             evidence: true,
-            cut: false,
             rect: Some([1, 2, 3, 4]),
             game_title_seen: true,
-            close_failed: None,
             last_join,
             start_place,
             marked,
             reason: Some(277),
             lost: true,
             looked: true,
+            ..Default::default()
         }
+    }
+
+    const JOIN: &str = "2026-12-23T02:19:16.015Z,5.0,6974,6 [FLog::Output] ! Joining game '00000000-0000-4000-8000-000000000000' place 1 at 10.0.0.1\n";
+    fn plays(user: u64) -> String {
+        format!("{JOIN}2026-12-23T02:19:16.015Z,5.0,6974,6 [FLog::GameJoinLoadTime] Report game_join_loadtime: placeid:1, userid:{user}, \n")
+    }
+
+    /// Two accounts share one web folder: after a bot check the client of `a` went on as `b`.
+    #[test]
+    fn a_client_that_joined_as_another_account_is_known_by_its_log() {
+        let acc = |id: &str, user| super::Acc {
+            id: id.into(),
+            name: format!("name-{id}"),
+            friend_paused: false,
+            user,
+        };
+        let saved = std::collections::HashMap::from([
+            ("1".to_owned(), acc("a", Some(11))),
+            ("2".to_owned(), acc("b", Some(22))),
+        ]);
+        let rules = crate::watcher::logparse::LogRules::embedded();
+        let mut t = super::Track::default();
+        let mut joined = |text: String| {
+            t.read(&text, &rules, 5);
+            t.identify(saved.get("1"), &saved);
+            let who = t.account.as_ref().map(|a| a.1.clone());
+            (t.wrong, who, t.launched.as_ref().unwrap().id.clone())
+        };
+        let a = "a".to_owned();
+        let right = (false, Some("name-a".into()), a.clone());
+        assert_eq!(joined(JOIN.into()), right, "no id read yet");
+        assert_eq!(joined(plays(11)), right);
+        assert_eq!(joined(plays(22)), (true, Some("name-b".into()), a.clone()));
+        assert_eq!(joined("nothing new\n".into()).0, true, "still wrong");
+        assert_eq!(joined(plays(33)), (true, None, a), "not saved here");
+        assert_eq!(joined(plays(11)), right);
+    }
+
+    #[test]
+    fn news_is_a_join_or_a_drop_and_the_scan_still_reads_it() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a_Player_1_last.log");
+        std::fs::write(&p, "start\n").unwrap();
+        let add = |s: &str| {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+            f.write_all(s.as_bytes()).unwrap();
+        };
+        let mut t = super::Track {
+            log: Some(p.clone()),
+            ..Default::default()
+        };
+        assert!(!t.news());
+        add("chatter\n");
+        assert!(!t.news());
+        add(JOIN);
+        assert!(t.news());
+        assert!(!t.news(), "said once");
+        add("x [FLog::Network] Lost connection with reason : Lost connection to the game server\n");
+        assert!(t.news());
+        let (text, _) = read_new(&p, &mut t.log_pos).unwrap();
+        assert!(text.starts_with("start") && text.contains("Lost connection"));
+        assert!(!t.news(), "the scan took it");
+    }
+
+    #[test]
+    fn a_web_page_is_a_bot_check_only_before_the_join() {
+        use crate::watcher::logparse::Srv;
+        let mut t = track(None, None, false);
+        (t.srv, t.idle_since) = (Srv::Unknown, 100);
+        assert!(t.checking(false, Some(103)));
+        assert!(!t.checking(false, None), "still loading");
+        assert!(!t.checking(true, Some(103)), "home screen");
+        t.srv = Srv::Joined;
+        assert!(!t.checking(false, Some(103)), "in the game");
+        // dropped: the page of the check it passed at 103 must not hold up the rejoin
+        (t.srv, t.idle_since) = (Srv::Disconnected, 900);
+        assert!(!t.checking(false, Some(103)));
+        assert!(
+            t.checking(false, Some(905)),
+            "it rejoins by itself: a new one"
+        );
     }
 
     #[test]
@@ -1572,7 +1839,7 @@ mod tests {
         assert_eq!(t.idle_since, 500);
         assert_eq!(t.last_event, None);
         assert!(t.last_join.is_none() && t.start_place.is_none());
-        assert!(!t.marked && t.reason.is_none());
+        assert!(!t.marked && t.reason.is_none() && t.user.is_none());
         assert!(t.account.is_some() && t.game_title_seen);
     }
 }

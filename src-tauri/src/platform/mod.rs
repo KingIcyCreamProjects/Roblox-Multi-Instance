@@ -49,6 +49,15 @@ pub trait Platform: Send + Sync {
     fn capabilities(&self) -> Capabilities;
     fn roblox_install(&self) -> Option<RobloxInstall>;
     fn open_uri(&self, uri: &str) -> std::io::Result<()>;
+    /// `open_uri` for one account's client, which keeps its web pages (Roblox's bot check) in
+    /// `web` where the OS can do that: clients sharing one web folder share its sign-in too.
+    fn open_client(&self, uri: &str, _web: &Path) -> std::io::Result<()> {
+        self.open_uri(uri)
+    }
+    /// Bring the window of client `pid`, re-checked as `tracker_id`'s, to the front.
+    fn show_client(&self, _pid: u32, _tracker_id: &str) -> bool {
+        false
+    }
     /// `None`: the process list could not be read. Unknown is never "nothing runs": callers
     /// keep the mutex, launch nothing and report no close.
     fn roblox_running(&self) -> Option<bool> {

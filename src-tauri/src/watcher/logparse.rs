@@ -127,7 +127,7 @@ pub fn rejoin_events(text: &str) -> (Option<(u64, String)>, Option<u32>, bool) {
             reason = Some(if t.as_str().contains("another device") {
                 264
             } else {
-                277
+                super::rules::REASON_DROPPED
             });
         } else {
             marked = true;
@@ -136,9 +136,43 @@ pub fn rejoin_events(text: &str) -> (Option<(u64, String)>, Option<u32>, bool) {
     (join, reason, marked)
 }
 
+/// The user id of the last join in `text`: who the client really plays as. Roblox writes it
+/// right after the join line of `rejoin_events`.
+pub fn joined_user(text: &str) -> Option<u64> {
+    text.lines()
+        .rev()
+        .filter(|l| l.contains("[FLog::GameJoinLoadTime]"))
+        .find_map(|l| {
+            let id = l.rsplit_once("userid:")?.1;
+            let end = id.find(|c: char| !c.is_ascii_digit()).unwrap_or(id.len());
+            id[..end].parse().ok().filter(|u| *u > 0)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joined_user_is_the_last_join() {
+        let l = |u: &str| {
+            format!("2026-12-23T02:19:16.015Z,205615.015625,6974,6 [FLog::GameJoinLoadTime] Report game_join_loadtime: placeid:1, join_time:0, universeid:2, referral_page:, sid:x, clienttime:3.5, userid:{u}, ")
+        };
+        assert_eq!(joined_user(&l("42")), Some(42));
+        assert_eq!(
+            joined_user(&[l("42"), JOINING.into(), l("7"), ACCEPTED.into()].join("\n")),
+            Some(7)
+        );
+        for no in [
+            l("0"),
+            l(""),
+            l("99999999999999999999999"),
+            JOINING.into(),
+            "userid:5".into(),
+        ] {
+            assert_eq!(joined_user(&no), None, "{no}");
+        }
+    }
 
     #[test]
     fn rejoin_events_join_then_reason() {

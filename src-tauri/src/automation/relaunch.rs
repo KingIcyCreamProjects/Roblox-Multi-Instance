@@ -21,6 +21,9 @@ use tokio::time::{Duration, Instant};
 /// Stop relaunching an account after this many relaunches inside `COOLDOWN_WINDOW`.
 pub const COOLDOWN_MAX: usize = 5;
 pub const COOLDOWN_WINDOW: Duration = Duration::from_secs(600);
+/// `relaunch.defaultDelaySec` nobody changed. It is there for a socket that only dropped (a
+/// teleport drops it too); a client known to be gone comes back sooner (`Engine::tick`).
+const DEFAULT_DELAY: u64 = 60;
 
 /// One account's relaunch config (hub `relaunch` object, `seconds` = delay).
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -60,8 +63,11 @@ pub struct Obs {
     pub cfg: Cfg,
     /// Socket connected (or, with `relaunch.usePresence`, presence in game).
     pub up: bool,
-    /// Its tracked client process was running and now is not.
+    /// Its tracked client process was running and now is not, or the watcher just read in its
+    /// log that it lost its server.
     pub exited: bool,
+    /// No client of it runs, as of the last process poll.
+    pub gone: bool,
     /// An RMI launch of it is running or just ended (its own close is not a crash).
     pub own: bool,
 }
@@ -84,6 +90,8 @@ struct St {
     prev_up: Option<bool>,
     /// `Obs::own` last tick: its rise clears `quiet`.
     prev_own: bool,
+    /// Its client ran at some point while `Obs::own`.
+    own_ran: bool,
     prev_enabled: bool,
     /// Due time; `true` = a re-arm after our failed relaunch (the batch's own-launch
     /// grace must not cancel it). One field, so clearing the pending clears both.
@@ -98,6 +106,19 @@ struct St {
     handback: bool,
     /// Our relaunch is running: `(launch_id, history_ts)`; cleared by `finished`/`retry`/`reset`.
     inflight: Option<(u64, Instant)>,
+}
+
+impl St {
+    /// How long a drop waits. A client `known` to be gone comes back at once, then 15 s later
+    /// for each relaunch in the last minutes. A delay the owner picked always holds.
+    fn wait(&self, now: Instant, delay: Duration, known: bool) -> Duration {
+        if !known || delay != Duration::from_secs(DEFAULT_DELAY) {
+            return delay;
+        }
+        let recent = |t: &&Instant| **t + COOLDOWN_WINDOW > now;
+        let n = self.history.iter().filter(recent).count() as u32;
+        delay.min(Duration::from_secs(15) * n)
+    }
 }
 
 #[derive(Default)]
@@ -138,6 +159,10 @@ impl Engine {
             if (o.up && s.prev_up != Some(true)) || (o.own && !s.prev_own) {
                 s.quiet = false;
             }
+            // It crashed right after our own launch: that exit was ours to ignore then, but
+            // nothing else would ever bring it back.
+            let died = s.prev_own && !o.own && s.own_ran && o.gone && !o.up;
+            s.own_ran = o.own && (s.own_ran || !o.gone);
             s.prev_own = o.own;
             if o.up {
                 s.handback = false;
@@ -159,21 +184,28 @@ impl Engine {
                         "Launched from RMI; relaunch cancelled",
                     );
                 }
-            } else if (fell || o.exited || s.handback)
-                && s.pending.is_none()
+            } else if (fell || o.exited || died || s.handback)
                 && !s.stopped
                 && !s.quiet
                 && s.inflight.is_none()
             {
-                s.handback = false;
-                s.pending = Some((now + o.cfg.delay, false));
-                let why = if o.exited {
-                    "Client exited"
-                } else {
-                    "Disconnected"
-                };
-                let msg = format!("{why}; relaunching in {} s", o.cfg.delay.as_secs());
-                note(&mut out, &o.account, &msg);
+                let known = o.exited || died;
+                let wait = s.wait(now, o.cfg.delay, known);
+                // A drop seen first by its socket: the exit that follows brings it forward.
+                if s.pending.is_none_or(|(at, re)| !re && now + wait < at) {
+                    s.handback = false;
+                    s.pending = Some((now + wait, false));
+                    let why = if known {
+                        "Client exited"
+                    } else {
+                        "Disconnected"
+                    };
+                    let msg = match wait.as_secs() {
+                        0 => format!("{why}; relaunching now"),
+                        n => format!("{why}; relaunching in {n} s"),
+                    };
+                    note(&mut out, &o.account, &msg);
+                }
             }
         }
         let mut due: Vec<(Instant, &Obs)> = obs
@@ -389,14 +421,29 @@ impl Engine {
 
 // ---- App loop ----------------------------------------------------------------------------
 
-/// Process poll / helper cadence, in loop ticks (1 s each).
-const POLL_EVERY: u64 = 5;
+/// Process poll / helper cadence, in loop ticks (1 s each). One look at the processes is cheap
+/// on Windows, so an exit is seen at once there.
+const POLL_EVERY: u64 = if cfg!(windows) { 1 } else { 5 };
+/// Offline: ask again after this long, however long the relaunch delay is.
+const OFFLINE_RETRY: Duration = Duration::from_secs(5);
 /// Stop following a relaunch batch after this long (counts as failed).
 const FOLLOW_MAX: Duration = Duration::from_secs(600);
 
 /// Any HTTP answer from roblox.com within 5 s counts as online. The app has no proxy
-/// setting, so a plain client matches how the Roblox client itself connects.
+/// setting, so a plain client matches how the Roblox client itself connects. One question at
+/// a time, its answer good for a second: accounts that drop together ask once.
 pub(crate) async fn online() -> bool {
+    static LAST: tokio::sync::Mutex<Option<(Instant, bool)>> = tokio::sync::Mutex::const_new(None);
+    let mut last = LAST.lock().await;
+    if let Some((_, up)) = last.filter(|(t, _)| t.elapsed() < Duration::from_secs(1)) {
+        return up;
+    }
+    let up = ask_roblox().await;
+    *last = Some((Instant::now(), up));
+    up
+}
+
+async fn ask_roblox() -> bool {
     static C: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
         reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
@@ -436,6 +483,8 @@ struct Loop {
     serving: bool,
     /// Trackers whose client was running at the last poll.
     had: HashSet<String>,
+    /// Accounts whose client had lost its server at the last tick (`Watcher::lost`).
+    lost: HashSet<String>,
     seen: HashMap<u32, Seen>,
     global_since: Option<Instant>,
     last_min: Option<Instant>,
@@ -551,16 +600,17 @@ async fn relaunch<H: Host>(h: H, r: Relaunch) {
         done: false,
     };
     if r.check && !online().await {
+        let wait = r.delay.min(OFFLINE_RETRY);
         let rearmed = eng().retry_id(
             &r.account,
             Instant::now(),
-            Some(r.delay),
+            Some(wait),
             r.epoch,
             Some(r.launch_id),
         );
         fin.done = true;
         if rearmed {
-            let msg = format!("Offline; retrying in {} s", r.delay.as_secs());
+            let msg = format!("Offline; retrying in {} s", wait.as_secs());
             hub.note(&r.account, "warn", &msg);
         }
         return;
@@ -712,8 +762,8 @@ impl StepSettings {
             max_instances,
             use_presence: s.pointer("/relaunch/usePresence") == Some(&Value::Bool(true))
                 && s.pointer("/presence/enabled") != Some(&Value::Bool(false)),
-            default_delay: num(s, "/relaunch/defaultDelaySec", 60),
-            spacing_sec: num(s, "/relaunch/spacingSec", 9),
+            default_delay: num(s, "/relaunch/defaultDelaySec", DEFAULT_DELAY),
+            spacing_sec: num(s, "/relaunch/spacingSec", 0),
             check_internet: s.pointer("/relaunch/checkInternet") != Some(&Value::Bool(false)),
         }
     }
@@ -825,6 +875,10 @@ impl Loop {
             return vec![];
         }
 
+        let lost = st.watcher.lost();
+        let dropped: HashSet<String> = lost.difference(&self.lost).cloned().collect();
+        self.lost = lost;
+
         // Presence switched off empties the presence map: fall back to the socket, else
         // every account would look disconnected.
         let presence = if cfg.use_presence {
@@ -853,7 +907,7 @@ impl Loop {
         for a in &moved {
             e.quiet(a);
         }
-        let obs: Vec<Obs> = view
+        let mut obs: Vec<Obs> = view
             .into_iter()
             .map(|(account, connected, r, hub_place)| {
                 let mut cfg = Cfg::from_value(&r, default_delay);
@@ -880,7 +934,8 @@ impl Loop {
                     connected
                 };
                 Obs {
-                    exited: acct.is_some_and(|a| exited.contains(&a.2)),
+                    exited: acct.is_some_and(|a| exited.contains(&a.2) || dropped.contains(&a.1)),
+                    gone: acct.is_some_and(|a| !self.had.contains(&a.2)),
                     own: acct.is_some_and(|a| auto.own_busy(&a.1)),
                     account,
                     cfg,
@@ -888,6 +943,9 @@ impl Loop {
                 }
             })
             .collect();
+        // At Roblox's bot check: nothing is decided until the person has answered it.
+        let id = |o: &Obs| find(&o.account).is_some_and(|a| st.watcher.at_check(&a.1));
+        obs.retain(|o| o.exited || !id(o));
         let acts = e.tick(now, &obs, spacing);
         let check = cfg.check_internet;
         let mut out = vec![];
@@ -1153,13 +1211,65 @@ mod tests {
     async fn process_exit_triggers_even_while_never_connected() {
         let mut e = Engine::default();
         let mut o = obs("a", false);
+        o.cfg = cfg(45);
         e.tick(Instant::now(), std::slice::from_ref(&o), SP);
         o.exited = true;
         e.tick(at(1).await, &[o.clone()], SP);
         o.exited = false;
         let s = e.status("a", Instant::now(), 0);
-        assert_eq!(s["pendingAt"], 60_000);
-        assert_eq!(launches(&e.tick(at(60).await, &[o], SP)), ["a"]);
+        assert_eq!(s["pendingAt"], 45_000, "the owner's own delay holds");
+        assert_eq!(launches(&e.tick(at(45).await, &[o], SP)), ["a"]);
+    }
+
+    /// The default delay is for a socket that may be back (a teleport). A client that is gone
+    /// has nothing to wait for; one that keeps going waits longer each time.
+    #[tokio::test(start_paused = true)]
+    async fn a_known_exit_relaunches_at_once_then_backs_off() {
+        let mut e = Engine::default();
+        let gone = Obs {
+            exited: true,
+            ..obs("a", false)
+        };
+        e.tick(Instant::now(), &[obs("a", true)], SP);
+        // the socket drops a moment before the process is seen gone
+        assert!(launches(&e.tick(at(1).await, &[obs("a", false)], SP)).is_empty());
+        assert_eq!(e.status("a", Instant::now(), 0)["pendingAt"], 60_000);
+        assert_eq!(
+            launches(&e.tick(at(1).await, std::slice::from_ref(&gone), SP)),
+            ["a"]
+        );
+        for want in [15_000, 30_000] {
+            let ep = e.epoch();
+            e.finished("a", Instant::now(), None, ep);
+            e.tick(at(20).await, &[obs("a", true)], SP);
+            e.tick(at(1).await, std::slice::from_ref(&gone), SP);
+            assert_eq!(e.status("a", Instant::now(), 0)["pendingAt"], want);
+            let acts = e.tick(at(want / 1000).await, &[obs("a", false)], SP);
+            assert_eq!(launches(&acts), ["a"]);
+        }
+    }
+
+    /// Its exit in the 30 s after our own launch is taken for the old client's. Nothing else
+    /// ever told auto-relaunch about it, so the account stayed down for good.
+    #[tokio::test(start_paused = true)]
+    async fn a_crash_right_after_our_launch_relaunches_after_the_grace() {
+        let o = |own, exited, gone| Obs {
+            own,
+            exited,
+            gone,
+            ..obs("a", false)
+        };
+        let mut e = Engine::default();
+        e.tick(Instant::now(), &[o(true, false, true)], SP); // launching
+        e.tick(at(3).await, &[o(true, false, false)], SP); // its client runs
+        e.tick(at(3).await, &[o(true, true, true)], SP); // and crashes
+        let acts = e.tick(at(27).await, &[o(false, false, true)], SP);
+        assert_eq!(launches(&acts), ["a"]);
+        // a launch that never started a client (failed, cancelled) is the owner's to repeat
+        let mut e = Engine::default();
+        e.tick(Instant::now(), &[o(true, false, true)], SP);
+        e.tick(at(30).await, &[o(false, false, true)], SP);
+        assert_eq!(e.status("a", Instant::now(), 0)["pendingAt"], Value::Null);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1403,6 +1513,7 @@ mod tests {
         };
         let exited = Obs {
             exited: true,
+            cfg: cfg(45),
             ..obs("a", false)
         };
         let mut e = Engine::default();
@@ -1534,10 +1645,10 @@ mod tests {
         id
     }
 
-    /// One process poll (5 ticks, 1 s apart). Returns relaunched account ids.
+    /// Five ticks, 1 s apart, with a process poll in them. Returns relaunched account ids.
     async fn poll(l: &mut Loop, h: &TH, serving: bool) -> Vec<String> {
         let mut out = vec![];
-        for _ in 0..POLL_EVERY {
+        for _ in 0..5 {
             out.extend(l.step(h, true, serving).await.into_iter().map(|r| r.id));
             tokio::time::advance(Duration::from_secs(1)).await;
         }
@@ -1598,13 +1709,35 @@ mod tests {
         }
     }
 
+    /// The watcher read a drop in the log: no waiting for the socket's 60 s. While the client
+    /// shows its bot check nothing is relaunched, and no automation closes it.
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_server_relaunches_now_but_never_at_a_bot_check() {
+        use crate::launch::launcher::{start_batch, AT_CHECK};
+        let d = tempfile::tempdir().unwrap();
+        let (h, p) = fixture(d.path());
+        let mut l = Loop::default();
+        let c = arm(&h, "Alice", 60);
+        p.set(&[(1, TA)]);
+        assert!(poll(&mut l, &h, true).await.is_empty());
+        h.0.watcher.fake_client("A", true, false);
+        h.0.automation.ctx.hub.fake_disconnect(c);
+        for _ in 0..30 {
+            assert!(poll(&mut l, &h, true).await.is_empty(), "being answered");
+        }
+        let r = start_batch(&h, vec!["A".into()], Default::default(), false, false);
+        assert_eq!(r, Err(AT_CHECK.into()));
+        h.0.watcher.fake_client("A", false, true);
+        assert_eq!(poll(&mut l, &h, true).await, ["A"]);
+    }
+
     /// Review Focus 3: a relaunch already counting down is dropped by a later pause.
     #[tokio::test(start_paused = true)]
     async fn pending_relaunch_dropped_when_paused() {
         let d = tempfile::tempdir().unwrap();
         let (h, p) = fixture(d.path());
         let mut l = Loop::default();
-        arm(&h, "Alice", 60);
+        arm(&h, "Alice", 45);
         p.set(&[(1, TA)]);
         poll(&mut l, &h, true).await;
         p.set(&[]);

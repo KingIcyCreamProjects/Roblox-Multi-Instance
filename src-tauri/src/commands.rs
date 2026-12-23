@@ -410,6 +410,10 @@ pub async fn settings_set(
     if patch.get("watcher").is_some() || patch.pointer("/ui/showUsernames").is_some() {
         crate::watcher::reconcile(&app);
     }
+    #[cfg(windows)]
+    if patch.get("client").is_some() {
+        crate::watcher::tray::wake();
+    }
     if patch.get("homelab").is_some() {
         let h = app.clone();
         tauri::async_runtime::spawn_blocking(move || crate::homelab::sync(&h));

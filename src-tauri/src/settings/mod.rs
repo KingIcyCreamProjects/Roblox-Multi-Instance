@@ -23,7 +23,8 @@ pub fn defaults() -> Value {
         "graphics": { "set": true, "level": 1 },
         // `gpu`: graphics card the Roblox clients RMI starts render on (Windows), as
         // `VEN&DEV&SUBSYS` hex; "" lets Windows decide.
-        "client": { "customSettingsPath": null, "bootstrapperPassthrough": true, "gpu": "" },
+        // `closeFully`: no Roblox left by the clock (watcher::tray, Windows)
+        "client": { "customSettingsPath": null, "bootstrapperPassthrough": true, "gpu": "", "closeFully": false },
         "presence": { "enabled": true, "intervalSec": 30 },
         "session": { "validateIntervalMin": 30 },
         "images": { "enabled": true },
@@ -40,7 +41,7 @@ pub fn defaults() -> Value {
         // `syncAccounts`: account sync with paired computers (accounts::mirror); also keeps the
     // listener up for pairing.
     "remote": { "enabled": false, "port": 7813, "deviceName": "", "files": false, "audio": true, "syncAccounts": false },
-        "relaunch": { "spacingSec": 9, "defaultDelaySec": 60, "checkInternet": true, "usePresence": false },
+        "relaunch": { "spacingSec": 0, "defaultDelaySec": 60, "checkInternet": true, "usePresence": false },
         "clients": { "minimizeEverySec": 0, "closeAfterMin": 0, "closeScope": "instance", "maxInstances": 0 },
         // Local file for the owner's HomeLab agent: account names + running pids, no secrets.
         "homelab": { "export": false },
@@ -108,6 +109,12 @@ const MIGRATIONS: &[fn(&mut Value)] = &[
     |v| {
         v["fps"] = json!({ "unlock": true, "value": 60 });
         v["graphics"] = json!({ "set": true, "level": 1 });
+    },
+    // v2 -> v3: `launch.delayMs` already spaces launches; 9 was only the old default.
+    |v| {
+        if v.pointer("/relaunch/spacingSec") == Some(&json!(9)) {
+            v["relaunch"]["spacingSec"] = json!(0);
+        }
     },
 ];
 
@@ -522,6 +529,17 @@ mod tests {
         .unwrap();
         assert_eq!(at(&normalize(&v), "/fps/value"), 144);
         assert_eq!(at(&normalize(&v), "/graphics/set"), false);
+    }
+
+    #[test]
+    fn v2_drops_the_old_relaunch_spacing_but_keeps_a_chosen_one() {
+        let at_v2 = |s: u64| {
+            let v = normalize(&json!({"version": 2, "relaunch": {"spacingSec": s}}));
+            at(&v, "/relaunch/spacingSec").as_u64().unwrap()
+        };
+        assert_eq!((at_v2(9), at_v2(20), at_v2(0)), (0, 20, 0));
+        let v = apply_patch(&defaults(), &json!({"relaunch": {"spacingSec": 9}})).unwrap();
+        assert_eq!(at(&normalize(&v), "/relaunch/spacingSec"), 9, "once only");
     }
 
     #[test]

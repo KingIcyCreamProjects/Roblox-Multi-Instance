@@ -599,11 +599,9 @@ async fn launch_one_in<H: Host>(
             }
         }
         // After the close (the old client may have owned the mutex / cookie file). Logged inside;
-        // without the mutex sequential launches still work. Idle tray players own the mutex:
-        // closed once per batch (before the holder tries to take it).
-        if first_in_batch {
-            st.platform.close_idle_trays();
-        }
+        // without the mutex sequential launches still work. Idle tray players own the mutex, and
+        // one takes over the next launch: before every account (closing a client starts one).
+        st.platform.close_idle_trays();
         drop(ensure_multi(st));
         // Global per-install settings (`ClientAppSettings.json` and Windows GPU preference)
         // only need to be applied once per batch.
@@ -616,6 +614,9 @@ async fn launch_one_in<H: Host>(
             // Windows reads the card choice when the client starts: set for the exe about to start.
             let gpu = s2.pointer("/client/gpu").and_then(Value::as_str);
             st.platform.set_gpu(&st.paths.root, gpu.unwrap_or_default());
+            if let Some(v) = guard(&st.vault).as_ref() {
+                prune_web(st, v.payload().accounts.iter().map(|a| a.id.as_str()));
+            }
         }
         // Per-account FPS/graphics go through Roblox's own settings file (best-effort in a batch).
         if let Err(e) = super::basicsettings::write(&st.paths.root, quality, fps) {
@@ -675,7 +676,8 @@ async fn launch_one_in<H: Host>(
     drop(ticket);
     start.check(&st.lock_gen)?;
     st.automation.own_begin(&closing);
-    let opened = blocking(h, move |st| st.platform.open_uri(&uri)).await;
+    let web = web_dir(st, id);
+    let opened = blocking(h, move |st| st.platform.open_client(&uri, &web)).await;
     st.automation
         .own_end(&closing, tokio::time::Instant::now() + OWN_GRACE);
     opened?.map_err(|e| format!("Couldn't start Roblox: {e}"))?;
@@ -750,6 +752,28 @@ async fn launch_one_in<H: Host>(
         close_if_paused(h2.st(), &id2, &tracker);
     });
     Ok(place.and_then(cached_place).map(|p| p.name))
+}
+
+/// Where account `id`'s client keeps its web pages (see `Platform::open_client`).
+fn web_dir(st: &AppState, id: &str) -> PathBuf {
+    let name: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    st.paths.cache.join("roblox-web").join(name)
+}
+
+/// Delete the web folders of accounts that are gone: each holds that account's sign-in.
+fn prune_web<'a>(st: &AppState, ids: impl Iterator<Item = &'a str>) {
+    let keep: HashSet<PathBuf> = ids.map(|i| web_dir(st, i)).collect();
+    let dirs = std::fs::read_dir(st.paths.cache.join("roblox-web"));
+    for d in dirs.into_iter().flatten().flatten().map(|e| e.path()) {
+        if !keep.contains(&d) {
+            if let Err(e) = std::fs::remove_dir_all(&d) {
+                log::debug!("web folder of a removed account not deleted: {e}");
+            }
+        }
+    }
 }
 
 /// A friend Disconnect or a hand-over to another computer between the last pause check and
@@ -880,6 +904,11 @@ pub const ONE_CLIENT: &str = "Only one Roblox client can run on this computer. P
 pub const HANDED_OVER: &str =
     "This account was moved to another computer. Launch it here to bring it back.";
 
+/// An automated launch of an account whose client shows Roblox's bot check: it would close the
+/// window the person is answering it in.
+pub const AT_CHECK: &str =
+    "Roblox asks for a check in this account's window. Answer it there first.";
+
 /// Validate, then run the batch in the background. Returns the batch id. Also used by the
 /// automation API and auto-relaunch. `clear_pause`: a user's launch (UI, friend Reconnect)
 /// ends a friend pause; an automated one (API, relaunch, watcher) is refused instead, so a
@@ -948,6 +977,9 @@ pub fn start_batch_each<H: Host>(
     if !clear_pause && account_ids.iter().any(|i| st.automation.handed_over(i)) {
         return Err(HANDED_OVER.into());
     }
+    if !clear_pause && account_ids.iter().any(|i| st.watcher.at_check(i)) {
+        return Err(AT_CHECK.into());
+    }
     // Counted before the pause save: a second Reconnect during that save sees it running.
     st.automation.own_begin(&account_ids);
     if paused {
@@ -1005,7 +1037,11 @@ pub fn start_batch_each<H: Host>(
             ..Default::default()
         });
         let (ar, br, barr, tr, er, ctxr) = (&a, &b, &bar, &token, &each, &batch_ctx);
+        // The next batch waits out the delay from the last start, as accounts in one batch do.
+        let last = Mutex::new(tokio::time::Instant::now());
+        let lastr = &last;
         let d = run_batch(&b, account_ids, delay, &token, &emit_p, move |id| {
+            *lastr.lock().unwrap_or_else(PoisonError::into_inner) = tokio::time::Instant::now();
             let (bar, all) = er.get(&id).map_or((barr, use_bar_for_all), |b| (b, true));
             async move { launch_one_in(ar, tr, br, &id, bar, all, Some(ctxr)).await }
         })
@@ -1034,7 +1070,7 @@ pub fn start_batch_each<H: Host>(
             }
         }
         if let Some(t) = turn.as_deref_mut().filter(|_| d.launched > 0) {
-            *t = Some(tokio::time::Instant::now() + delay);
+            *t = Some(*last.lock().unwrap_or_else(PoisonError::into_inner) + delay);
         }
         log::info!(
             "launch batch done: {} launched, {} failed, {} cancelled",
@@ -1909,11 +1945,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn batch_hoists_multi_capability_and_flushes_all_last_launched_at() {
+    async fn a_batch_probes_once_and_starts_each_account_apart() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         let _g = LIVE_BATCHES.lock().await;
         struct CountingPlat {
             caps: Arc<AtomicUsize>,
+            trays: Arc<AtomicUsize>,
+            webs: Arc<Mutex<Vec<PathBuf>>>,
             install: RobloxInstall,
         }
         impl Platform for CountingPlat {
@@ -1929,6 +1967,10 @@ mod tests {
                 Some(self.install.clone())
             }
             fn open_uri(&self, _: &str) -> std::io::Result<()> {
+                unreachable!("opened with a shared web folder")
+            }
+            fn open_client(&self, _: &str, web: &std::path::Path) -> std::io::Result<()> {
+                self.webs.lock().unwrap().push(web.to_owned());
                 Ok(())
             }
             fn tracked_pids(&self, _: &str) -> Option<Vec<u32>> {
@@ -1937,7 +1979,9 @@ mod tests {
             fn close_tracked(&self, _: &str) -> std::io::Result<usize> {
                 Ok(0)
             }
-            fn close_idle_trays(&self) {}
+            fn close_idle_trays(&self) {
+                self.trays.fetch_add(1, SeqCst);
+            }
             fn hold_multi(&self) -> std::io::Result<crate::platform::Guard> {
                 Err(std::io::ErrorKind::Unsupported.into())
             }
@@ -1946,8 +1990,11 @@ mod tests {
         let calls: Calls = Arc::default();
         let url = server(calls.clone()).await;
         let caps = Arc::new(AtomicUsize::new(0));
+        let (trays, webs) = (Arc::new(AtomicUsize::new(0)), Arc::default());
         let plat = CountingPlat {
             caps: caps.clone(),
+            trays: trays.clone(),
+            webs: Arc::clone(&webs),
             install: RobloxInstall {
                 version_dir: Some(d.path().join("ver")),
                 bootstrapper: None,
@@ -1973,6 +2020,9 @@ mod tests {
             );
         }
         *st.vault.lock().unwrap() = Some(v);
+        let gone = web_dir(&st, "gone");
+        std::fs::create_dir_all(gone.join("EBWebView")).unwrap();
+        std::fs::create_dir_all(web_dir(&st, "M2")).unwrap();
         let h = TestHost(Arc::new(st), calls);
         let bid = start_batch(
             &h,
@@ -1993,6 +2043,15 @@ mod tests {
             caps.load(SeqCst),
             1,
             "capabilities() should be probed once per batch, not per account"
+        );
+        assert_eq!(trays.load(SeqCst), 3, "a tray would take over any of them");
+        // Clients sharing a web folder share its sign-in (the wrong account joined).
+        let want = ["M1", "M2", "M3"].map(|i| web_dir(h.st(), i));
+        assert_eq!(*webs.lock().unwrap(), want);
+        assert!(want.iter().all(|w| !w.ends_with("roblox-web")));
+        assert!(
+            !gone.exists() && want[1].exists(),
+            "only a removed account's"
         );
         for id in ["M1", "M2", "M3"] {
             assert!(account(&h, id).last_launched_at.is_some());

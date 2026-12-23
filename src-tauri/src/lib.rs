@@ -241,7 +241,13 @@ pub fn run() {
             lock_gen: AtomicU64::new(0),
             watcher: Default::default(),
             accounts: accounts::Runtime::default(),
-            roblox: Arc::new(roblox::RobloxClient::new(roblox::BaseUrls::prod())),
+            roblox: Arc::new(roblox::RobloxClient::new(
+                // Debug builds only: `RMI_ROBLOX_URL` answers for Roblox (E2E).
+                cfg!(debug_assertions)
+                    .then(|| std::env::var("RMI_ROBLOX_URL").ok())
+                    .flatten()
+                    .map_or_else(roblox::BaseUrls::prod, |u| roblox::BaseUrls::all(&u)),
+            )),
             os_wrap: Mutex::new(None),
         })
         .on_window_event(|w, e| match e {
@@ -503,7 +509,10 @@ pub fn run() {
                 })
                 .await;
                 #[cfg(windows)]
-                watcher::spawn_retitle(h.clone());
+                {
+                    watcher::spawn_retitle(h.clone());
+                    watcher::tray::spawn(h.clone());
+                }
                 automation::relaunch::spawn(h.clone());
                 shell::signal_guards_ready();
                 if automation.ctx.flag("/automation/enabled") {

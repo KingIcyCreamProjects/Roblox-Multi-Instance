@@ -5,6 +5,8 @@
 pub mod farm;
 pub mod logparse;
 pub mod rules;
+#[cfg(windows)]
+pub mod tray;
 mod win;
 
 pub use win::kill_client;
@@ -117,6 +119,11 @@ pub struct ClientInfo {
     /// False for the Roblox desktop/tray app: listed, never closed.
     pub game_client: bool,
     pub last_server_event: Option<i64>,
+    /// Roblox's bot check is on screen: RMI leaves the client alone until it is answered.
+    pub at_check: bool,
+    /// Cut off from its server since its last join.
+    #[serde(skip)]
+    pub lost: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -143,6 +150,22 @@ struct Shared {
     fires: HashMap<String, Vec<i64>>,
     /// account id -> recent auto reconnect times (rate limit).
     rejoins: HashMap<String, Vec<i64>>,
+    /// The same for clients that had joined as another account: a limit of its own.
+    swaps: HashMap<String, Vec<i64>>,
+    /// account id -> when a client launched for another account last played as it, which kicks
+    /// the account's own client.
+    kicked: HashMap<String, i64>,
+}
+
+impl Shared {
+    /// Rejoin history of clients that joined as a `wrong` account, or that dropped.
+    fn history(&mut self, wrong: bool) -> &mut HashMap<String, Vec<i64>> {
+        if wrong {
+            &mut self.swaps
+        } else {
+            &mut self.rejoins
+        }
+    }
 }
 
 pub struct Watcher {
@@ -245,6 +268,44 @@ impl Watcher {
         if let Some(id) = id {
             self.closing(&id);
         }
+    }
+
+    /// Account `id`'s client shows Roblox's bot check: automation keeps its hands off.
+    pub(crate) fn at_check(&self, id: &str) -> bool {
+        let sh = lock(&self.shared);
+        sh.clients
+            .iter()
+            .any(|c| c.at_check && c.account_id.as_deref() == Some(id))
+    }
+
+    /// One client of account `id`, as a scan would report it.
+    #[cfg(test)]
+    pub(crate) fn fake_client(&self, id: &str, at_check: bool, lost: bool) {
+        lock(&self.shared).clients = vec![ClientInfo {
+            pid: 1,
+            account_id: Some(id.into()),
+            username: None,
+            memory_mb: 0,
+            title: None,
+            started_at: 0,
+            game_client: true,
+            last_server_event: None,
+            at_check,
+            lost,
+        }];
+    }
+
+    /// Accounts whose client lost its server and still stands there.
+    pub(crate) fn lost(&self) -> HashSet<String> {
+        let sh = lock(&self.shared);
+        let on = |lost| {
+            sh.clients
+                .iter()
+                .filter(move |c| c.lost == lost)
+                .filter_map(|c| c.account_id.clone())
+                .collect::<HashSet<_>>()
+        };
+        &on(true) - &on(false)
     }
 
     /// The main window got or lost the focus: true when a farm summary waits.
@@ -398,6 +459,8 @@ struct RejoinReq {
     delay_s: u64,
     /// Disconnect came from `joined_elsewhere` (264/273/276): never unquiet auto-relaunch.
     elsewhere: bool,
+    /// The client had joined as another account: rejoined even with `watcher.reconnect` off.
+    wrong: bool,
     /// Watcher generation that scheduled this reconnect (stale across watcher stop/restart).
     epoch: Arc<AtomicU64>,
     my_epoch: u64,
@@ -561,7 +624,9 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
         let on = {
             let s = lock(&st.settings);
             let b = |p| s.pointer(p) == Some(&serde_json::Value::Bool(true));
-            b("/watcher/waitForGame") && b("/watcher/reconnect") && b("/watcher/enabled")
+            b("/watcher/waitForGame")
+                && (r.wrong || b("/watcher/reconnect"))
+                && b("/watcher/enabled")
         };
         if !on
             || lock(&st.vault).is_none()
@@ -590,17 +655,16 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
     if !still_live() {
         return RejoinOutcome::Handback;
     }
-    let mut tries = 0;
+    let give_up = tokio::time::Instant::now() + Duration::from_secs(600);
     while !crate::automation::relaunch::online().await {
         if !still_live() {
             return RejoinOutcome::Handback;
         }
-        tries += 1;
-        if tries > 60 {
+        if tokio::time::Instant::now() >= give_up {
             log::warn!("watcher: still offline; not reconnecting {}", r.id);
             return RejoinOutcome::Handback;
         }
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
     if !still_live() {
         return RejoinOutcome::Handback;
@@ -610,7 +674,7 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
     let on = {
         let s = lock(&st.settings);
         let b = |p| s.pointer(p) == Some(&serde_json::Value::Bool(true));
-        b("/watcher/enabled") && b("/watcher/reconnect")
+        b("/watcher/enabled") && (r.wrong || b("/watcher/reconnect"))
     };
     if !on {
         return RejoinOutcome::Handback;

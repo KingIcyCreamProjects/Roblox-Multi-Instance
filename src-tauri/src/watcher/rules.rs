@@ -153,6 +153,16 @@ pub enum Rejoin {
     },
 }
 
+/// Disconnect reason for a lost connection.
+pub const REASON_DROPPED: u32 = 277;
+/// Not a Roblox code: the client joined as another account than the one it was launched for.
+pub const REASON_WRONG_ACCOUNT: u32 = 0;
+
+/// The account a client joined as is not the one it was launched for. Unknown is not wrong.
+pub fn wrong_account(launched: Option<u64>, joined: Option<u64>) -> bool {
+    launched.zip(joined).is_some_and(|(l, j)| l != j)
+}
+
 /// Decide on a disconnect `reason` of a saved account. A `Go` is not counted here: the
 /// caller pushes `now` onto `hist` only once the old client is really closed.
 pub fn rejoin(reason: u32, unlocked: bool, hist: &mut Vec<i64>, now: i64) -> Rejoin {
@@ -167,10 +177,11 @@ pub fn rejoin(reason: u32, unlocked: bool, hist: &mut Vec<i64>, now: i64) -> Rej
         return Rejoin::Skip("rejoined too often in the last hour");
     }
     // The account joined from somewhere else; back off longer each time.
+    // Else back at once; an account that keeps dropping waits a little.
     let delay_s = if joined_elsewhere(reason) {
         60 << hist.len()
     } else {
-        5
+        5 * hist.len() as u64
     };
     Rejoin::Go {
         delay_s,
@@ -373,23 +384,38 @@ mod tests {
             delay_s: d,
             same_server: s,
         };
-        assert_eq!(rejoin(277, true, &mut h, 0), go(5, true));
+        assert_eq!(rejoin(277, true, &mut h, 0), go(0, true), "at once");
         assert_eq!(
             rejoin(277, true, &mut h, 0),
-            go(5, true),
+            go(0, true),
             "a failed close is not counted"
         );
         h.push(0);
         assert_eq!(rejoin(273, true, &mut h, 10), go(120, false));
         h.push(10);
-        assert_eq!(rejoin(268, true, &mut h, 20), go(5, false));
+        assert_eq!(rejoin(268, true, &mut h, 20), go(10, false));
         h.push(20);
         assert!(matches!(rejoin(277, true, &mut h, 30), Rejoin::Skip(_)));
         assert_eq!(
             rejoin(279, true, &mut h, 3600),
-            go(5, false),
+            go(10, false),
             "oldest aged out"
         );
+    }
+
+    #[test]
+    fn a_wrong_account_rejoins_with_its_own_limit() {
+        assert!(wrong_account(Some(1), Some(2)));
+        assert!(!wrong_account(Some(1), Some(1)));
+        assert!(!wrong_account(None, Some(2)) && !wrong_account(Some(1), None));
+        let mut h = vec![];
+        for i in 0..REJOIN_MAX as i64 {
+            let d = rejoin(REASON_WRONG_ACCOUNT, true, &mut h, i);
+            assert!(matches!(d, Rejoin::Go { .. }), "{i}");
+            h.push(i);
+        }
+        let d = rejoin(REASON_WRONG_ACCOUNT, true, &mut h, 10);
+        assert!(matches!(d, Rejoin::Skip(_)), "never a loop");
     }
 
     /// A rate-limited disconnect is retried once the hour frees up (not dropped), except

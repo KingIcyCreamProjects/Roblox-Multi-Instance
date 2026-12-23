@@ -386,8 +386,7 @@ impl Automation {
     }
 
     /// An RMI launch of this account is queued/running or ended within its grace.
-    /// ponytail: a real crash inside that grace is not relaunched (its edge is consumed
-    /// while suppressed); the next disconnect/exit after the grace is.
+    /// A real crash inside that grace is relaunched when the grace ends (`Engine::tick`).
     pub fn own_busy(&self, id: &str) -> bool {
         let g = self.own.lock().unwrap_or_else(PoisonError::into_inner);
         g.get(id)

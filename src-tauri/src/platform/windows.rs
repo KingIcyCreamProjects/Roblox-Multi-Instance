@@ -60,7 +60,10 @@ use windows_sys::Win32::{
     },
 };
 
+mod client;
 mod gpu;
+mod run_key;
+pub use run_key::*;
 
 /// Anti-AFK focus swap (see `Platform::nudge`).
 mod nudge {
@@ -792,6 +795,18 @@ impl Platform for Windows {
         }
     }
 
+    fn open_client(&self, uri: &str, web: &Path) -> io::Result<()> {
+        client::open(uri, web).or_else(|e| {
+            // Nothing started: the usual way still works, with Roblox's shared web folder.
+            log::warn!("client not started with its own web folder: {e}");
+            self.open_uri(uri)
+        })
+    }
+
+    fn show_client(&self, pid: u32, tracker_id: &str) -> bool {
+        client::show(pid, tracker_id)
+    }
+
     fn roblox_running(&self) -> Option<bool> {
         process_ids(PLAYER_EXE).map(|p| !p.is_empty())
     }
@@ -801,7 +816,7 @@ impl Platform for Windows {
         // Unknown is not "nothing to close": a caller must not report the client closed.
         let pids = process_ids(PLAYER_EXE).ok_or_else(|| io::Error::other(super::UNREADABLE))?;
         for pid in pids {
-            match close_verified(pid, None, Some(tracker_id)) {
+            match close_verified(pid, None, Some(tracker_id), true) {
                 Ok(true) => n += 1,
                 Ok(false) => log::warn!("Roblox pid {pid} survived the close"),
                 // "Not ours" (another tracker id, pid reused, not the player).
@@ -812,7 +827,7 @@ impl Platform for Windows {
     }
 
     fn close_pid(&self, pid: u32, tracker_id: &str) -> io::Result<bool> {
-        close_verified(pid, None, Some(tracker_id)).map_err(io::Error::other)
+        close_verified(pid, None, Some(tracker_id), true).map_err(io::Error::other)
     }
 
     fn tracked_pids(&self, tracker_id: &str) -> Option<Vec<u32>> {
@@ -980,7 +995,7 @@ impl Platform for Windows {
     }
 
     fn close_idle_trays(&self) {
-        close_idle_trays();
+        close_trays(&|_| true);
     }
 
     fn hold_multi(&self) -> io::Result<Guard> {
@@ -1605,48 +1620,47 @@ pub fn has_tracker(cmd: &str, t: &str) -> bool {
     crate::watcher::tracker_from_cmdline(cmd).as_deref() == Some(t)
 }
 
+/// At most this many looks for idle trays before a launch (150 ms apart).
+const TRAY_LOOKS: usize = 20;
+
 /// Roblox's tray mode: an idle `--launch-to-tray` player with no game window takes over
 /// the next roblox-player launch ("WebPlay NoReload with Tray only"), so the game runs in a
 /// process without our tracker in its command line: never retitled, closed or tracked.
-fn idle_tray(cmd: &str, game_window: bool) -> bool {
+pub fn idle_tray(cmd: &str, game_window: bool) -> bool {
     !game_window
         && cmd.contains("--launch-to-tray")
         && crate::watcher::tracker_from_cmdline(cmd).is_none()
 }
 
 /// Close idle tray players so the launch starts a fresh, tracked client. One that already
-/// hosts a game (game window up) is left alone.
-fn close_idle_trays() {
-    let pids = process_ids(PLAYER_EXE).unwrap_or_default();
-    let mut closed_any = false;
-    for &pid in &pids {
-        let (Some(c), Some(ms)) = (cmdline(pid), start_ms(pid)) else {
-            continue;
-        };
-        // Short-circuit before EnumWindows (`game_windows`): normal game clients never carry
-        // `--launch-to-tray` and carry a tracker id.
-        if !c.contains("--launch-to-tray") || crate::watcher::tracker_from_cmdline(&c).is_some() {
-            continue;
-        }
-        if !idle_tray(&c, !game_windows(&[pid]).is_empty()) {
-            continue;
-        }
-        match close_verified(pid, Some(ms.div_euclid(1000)), None) {
-            Ok(true) => {
-                closed_any = true;
-                log::info!("closed idle Roblox tray process {pid} before launching");
+/// hosts a game (game window up) is left alone. Looks again until none is left: a closing
+/// client starts a tray on its way out, and that one took over the launch. `which`: only these.
+pub fn close_trays(which: &dyn Fn(u32) -> bool) {
+    for _ in 0..TRAY_LOOKS {
+        let mut found = false;
+        for pid in process_ids(PLAYER_EXE).unwrap_or_default() {
+            let (Some(c), Some(ms)) = (cmdline(pid), start_ms(pid)) else {
+                continue;
+            };
+            // Command line first: only a tray's windows are worth listing.
+            if !which(pid) || !idle_tray(&c, false) || !game_windows(&[pid]).is_empty() {
+                continue;
             }
-            Ok(false) => log::warn!("idle Roblox tray process {pid} survived the close"),
-            Err(e) => log::debug!("close tray pid {pid}: {e}"),
+            found = true;
+            match close_verified(pid, Some(ms.div_euclid(1000)), None, false) {
+                Ok(true) => log::info!("closed idle Roblox tray process {pid}"),
+                Ok(false) => log::warn!("idle Roblox tray process {pid} survived the close"),
+                Err(e) => log::debug!("close tray pid {pid}: {e}"),
+            }
         }
+        if !found {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
     }
     // After the closes, and with no tray too: an earlier one may have left it stale.
-    let guard_pids = if closed_any {
-        process_ids(PLAYER_EXE).unwrap_or_default()
-    } else {
-        pids
-    };
-    let mut exes: Vec<String> = guard_pids.into_iter().filter_map(image).collect();
+    let pids = process_ids(PLAYER_EXE).unwrap_or_default();
+    let mut exes: Vec<String> = pids.into_iter().filter_map(image).collect();
     exes.sort();
     exes.dedup();
     exes.iter().for_each(|e| clear_stale_guard(e));
@@ -1872,13 +1886,15 @@ pub fn start_ms(pid: u32) -> Option<i64> {
 
 /// Close one RobloxPlayerBeta.exe, verified on the same handle so a reused pid is never
 /// touched: image name, plus start time (unix secs, +-2 s) and/or tracker id in the
-/// command line when given. WM_CLOSE its windows (owner re-checked), wait 1 s, then
-/// TerminateProcess. `Ok(true)` = the process is gone; `Ok(false)` = verified but it
+/// command line when given. `ask`: WM_CLOSE its windows (owner re-checked) and wait 1 s first;
+/// a client that lost its server has nothing to finish, and asked it leaves a tray process
+/// behind. Then TerminateProcess. `Ok(true)` = the process is gone; `Ok(false)` = verified but it
 /// survived (logged); `Err` = not verified (not ours).
 pub fn close_verified(
     pid: u32,
     started: Option<i64>,
     tracker: Option<&str>,
+    ask: bool,
 ) -> Result<bool, String> {
     // SAFETY: handle checked, then owned by `Handle`; every call below gets that handle
     // with the rights it was opened with; stale hwnds just fail.
@@ -1908,14 +1924,16 @@ pub fn close_verified(
                 return Err(format!("pid {pid} is not tracker {t}"));
             }
         }
-        for (_, hw) in windows_of(&[pid]) {
+        let mut asked = false;
+        for (_, hw) in if ask { windows_of(&[pid]) } else { vec![] } {
             let mut owner = 0u32;
             GetWindowThreadProcessId(hw, &mut owner);
             if owner == pid {
-                PostMessageW(hw, WM_CLOSE, 0, 0);
+                asked |= PostMessageW(hw, WM_CLOSE, 0, 0) != 0;
             }
         }
-        if WaitForSingleObject(h.0, 1000) == WAIT_OBJECT_0 {
+        // No window to ask (a tray, a client still starting): nothing to wait for.
+        if WaitForSingleObject(h.0, if asked { 1000 } else { 0 }) == WAIT_OBJECT_0 {
             return Ok(true);
         }
         if TerminateProcess(h.0, 1) == 0 {
@@ -1932,6 +1950,9 @@ pub fn close_verified(
 }
 
 fn reg_handler_command() -> Option<String> {
+    if let Some(c) = client::test_handler() {
+        return Some(c);
+    }
     let key = wide(r"roblox-player\shell\open\command");
     let mut buf = vec![0u16; 1024];
     let mut size = (buf.len() * 2) as u32;
@@ -2148,7 +2169,7 @@ mod tests {
     fn close_verified_refuses_non_player() {
         // This test binary is not RobloxPlayerBeta.exe: refused before any close.
         let me = std::process::id();
-        assert!(close_verified(me, None, None)
+        assert!(close_verified(me, None, None, true)
             .unwrap_err()
             .contains("is not"));
         assert!(windows_of(&[me]).is_empty());

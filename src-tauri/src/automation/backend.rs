@@ -54,13 +54,15 @@ fn locked() -> ApiError {
 
 /// Map an IPC error string to an API error.
 fn cmd_err(e: String) -> ApiError {
-    use crate::launch::launcher::{FRIEND_PAUSED, HANDED_OVER};
+    use crate::launch::launcher::{AT_CHECK, FRIEND_PAUSED, HANDED_OVER};
     if e == LOCKED || e == WAS_LOCKED {
         locked()
     } else if e == FRIEND_PAUSED {
         ApiError::new(409, "friend_paused", e)
     } else if e == HANDED_OVER {
         ApiError::new(409, "handed_over", e)
+    } else if e == AT_CHECK {
+        ApiError::new(409, "bot_check", e)
     } else {
         ApiError::new(400, "bad_request", e)
     }
@@ -955,6 +957,8 @@ pub(crate) mod tests {
         assert_eq!(cmd_err(FRIEND_PAUSED.into()).code, "friend_paused");
         let e = cmd_err(HANDED_OVER.into());
         assert_eq!((e.status, e.code), (409, "handed_over"));
+        let e = cmd_err(crate::launch::launcher::AT_CHECK.into());
+        assert_eq!((e.status, e.code), (409, "bot_check"));
     }
 
     #[tokio::test]
