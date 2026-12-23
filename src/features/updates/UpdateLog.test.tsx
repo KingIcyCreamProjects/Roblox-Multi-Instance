@@ -105,9 +105,14 @@ test("every Show me target is a tab or a settings row that exists", () => {
   const rows = new Set(SECTIONS.flatMap((s) => s.items.map((i) => i.path)));
   const tabs = ["home", "accounts", "discover", "devices"];
   for (const u of UPDATES)
-    for (const line of [...(u.added ?? []), ...(u.improved ?? []), ...(u.fixed ?? [])])
-      if (typeof line !== "string")
-        expect(tabs.includes(line.to) || rows.has(line.to), line.to).toBe(true);
+    for (const l of [
+      ...(u.highlights ?? []),
+      ...(u.added ?? []),
+      ...(u.improved ?? []),
+      ...(u.fixed ?? []),
+    ])
+      if (typeof l !== "string" && l.to)
+        expect(tabs.includes(l.to) || rows.has(l.to), l.to).toBe(true);
 });
 
 test("a version without notes is recorded but does not open the log", async () => {
@@ -139,8 +144,8 @@ test("coming from 1.2.0: the 1.2.2 notes open and 1.2.1 is listed right below", 
   expect(await screen.findByText(/everything in 1\.2\.1/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "All updates" }));
   const rows = screen.getAllByRole("listitem").map((r) => r.textContent);
-  expect(rows[0]).toContain("1.2.2");
-  expect(rows[1]).toContain("1.2.1");
+  const at = rows.findIndex((r) => r?.includes("Version 1.2.2"));
+  expect(rows[at + 1]).toContain("Version 1.2.1");
 });
 
 test("release with speed metrics renders before/now comparison table", () => {
@@ -149,4 +154,16 @@ test("release with speed metrics renders before/now comparison table", () => {
   expect(screen.getByText("Cold-boot update wait")).toBeInTheDocument();
   expect(screen.getByText("0 ms (background)")).toBeInTheDocument();
   expect(screen.getByText("621 kB (-40%)")).toBeInTheDocument();
+});
+
+test("the big things of a release come first, with a picture, and long lists are sorted by area", () => {
+  useUi.setState({ route: "home", settingsJump: null });
+  useUpdateLog.setState({ open: true, pick: "1.3.0" });
+  render(<UpdateLog />);
+  const u = UPDATES.find((x) => x.version === "1.3.0")!;
+  expect(document.querySelectorAll("article img")).toHaveLength(u.highlights!.length);
+  expect(screen.getAllByText("Accounts", { selector: "h5" })).toHaveLength(1);
+  expect(screen.getByRole("columnheader", { name: "Faster" })).toBeInTheDocument();
+  fireEvent.click(screen.getAllByRole("button", { name: "Show me" })[0]!); // Christmas look
+  expect(useUi.getState()).toMatchObject({ route: "settings", settingsJump: "ui.christmas" });
 });

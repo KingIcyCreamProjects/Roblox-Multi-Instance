@@ -1,9 +1,16 @@
+import away from "./pictures/away.webp";
+import christmas from "./pictures/christmas.webp";
+import glass from "./pictures/glass.webp";
+
 /** A line, or one with a "Show me" button. `to`: a tab, or a settings row (its catalog
- * path, e.g. "watcher.reconnect"). */
-export type Line = string | { text: string; to: string };
+ * path, e.g. "watcher.reconnect"). `area`: the part of the app it is about, for a long list. */
+export type Line = string | { text: string; to?: string; area?: string };
 
 /** A before/after speed comparison row shown in the release details table. */
-export type Metric = { label: string; before: string; after: string };
+export type Metric = { label: string; before: string; after: string; gain?: string };
+
+/** One of the big things in a release, with its picture. The first one gets the full width. */
+export type Highlight = { title: string; text: string; image: string; to?: string };
 
 /** One release in the update log. Newest first; add a new entry on top with every release. */
 export type Update = {
@@ -12,13 +19,101 @@ export type Update = {
   date: string;
   title: string;
   summary: string;
+  highlights?: Highlight[];
   metrics?: Metric[];
   added?: Line[];
   improved?: Line[];
   fixed?: Line[];
 };
 
+const about = (area: string, ...texts: string[]): Line[] => texts.map((text) => ({ area, text }));
+
 export const UPDATES: Update[] = [
+  {
+    version: "1.3.0",
+    date: "2026-12-22",
+    title: "Christmas lights, a new look, and what you missed",
+    summary:
+      "The biggest update since the first release. RMI is redesigned from top to bottom, opens pages in a blink, and tells you what your accounts did while you were gone.",
+    highlights: [
+      {
+        title: "Christmas look",
+        text: "String lights, snow and a Santa hat. It comes on by itself in December and January, and the snowflake in the title bar stops the snow.",
+        image: christmas,
+        to: "ui.christmas",
+      },
+      {
+        title: "While you were away",
+        text: "Back after half an hour or more? A card shows how long each account ran, how often it dropped, and who did not come back. It needs the client watcher.",
+        image: away,
+        to: "watcher.enabled",
+      },
+      {
+        title: "Clearer glass, calmer pages",
+        text: "More of your desktop shines through, every page is tidier, and there is a new icon.",
+        image: glass,
+        to: "accounts",
+      },
+    ],
+    metrics: [
+      { label: "Open a page the first time", before: "320 ms", after: "45 ms", gain: "7x" },
+      { label: "Devices lists your computers", before: "1.5 s", after: "0.1 s", gain: "15x" },
+      { label: "Start to the lock screen", before: "650 ms", after: "350 ms", gain: "1.9x" },
+      { label: "Unlock to your accounts", before: "680 ms", after: "355 ms", gain: "1.9x" },
+      { label: "Each check on your clients", before: "16 ms", after: "8 ms", gain: "2x" },
+    ],
+    added: [
+      "Accounts: with nothing selected, the side panel counts who is in game, online, offline, or needs a sign-in.",
+      { text: "Falling snow has its own switch.", to: "ui.snow" },
+    ],
+    improved: [
+      "Motion: pages glide in from the side of their tab, the highlight slides from item to item, and lists settle in as you scroll.",
+      { text: "Don't like motion? Turn it all off.", to: "ui.reducedMotion" },
+      "Settings: shorter texts, units inside the number fields, and vault jobs fold away until you need them.",
+      "Launching many accounts ends in one message that groups what went wrong, instead of a pile of pop-ups.",
+      "Discover keeps its list, filters and picked server when you visit another page.",
+      "Friend remote: the phone page matches the app.",
+    ],
+    fixed: [
+      {
+        area: "Updates",
+        text: "1.2.1 and 1.2.2 no longer installed updates when RMI opened. They install themselves again, unless you switched that off.",
+        to: "updates.install",
+      },
+      ...about(
+        "Accounts",
+        "A removed account is always in the newest backup.",
+        "Holding Delete or Enter no longer removes or launches one account after another.",
+        "Dragging during a search no longer moves accounts you can't see.",
+        "Add accounts keeps what you typed when you switch tabs.",
+      ),
+      ...about(
+        "Launching",
+        "A graphics driver hiccup no longer resets your graphics card pick.",
+        "When Roblox cuts the server list short, RMI joins an open server it already found.",
+        "Settings no longer freeze while multi-instance starts.",
+      ),
+      ...about(
+        "Staying in game",
+        "macOS: anti-AFK reaches every client, not only the first one.",
+        "An anti-AFK round you interrupt picks up the missed clients a minute later.",
+        "Auto-relaunch no longer replaces a healthy client after the vault was locked.",
+        "The vault no longer locks while a client is about to rejoin.",
+      ),
+      ...about(
+        "Devices",
+        "One stalled device can no longer keep all the others from connecting.",
+        "A slow answer no longer uses up the pairing code.",
+        "Account sync no longer removes an account you added back when the clocks differ.",
+      ),
+      ...about(
+        "Settings",
+        "The scroll wheel scrolls the page instead of changing a number.",
+        "A failed save keeps your edits.",
+        "A settings file you edited in Notepad loads again.",
+      ),
+    ],
+  },
   {
     version: "1.2.2",
     date: "2026-12-16",

@@ -1,9 +1,11 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { useUi, type Route } from "@/app/store";
 import { Sheet } from "@/components/ui/Sheet";
 import { LOCALE, t } from "@/lib/i18n";
-import { UPDATES, type Update } from "./log";
+import { UPDATES, type Highlight, type Line, type Update } from "./log";
 import { openUpdateLog, useUpdateLog, useWhatsNew } from "./store";
+import { Glider } from "@/components/ui/Glider";
 
 export { openUpdateLog, useUpdateLog, useWhatsNew };
 
@@ -32,15 +34,81 @@ function show(to: string) {
   }
 }
 
-function Detail({ u }: { u: Update }) {
+function ShowMe({ to }: { to: string }) {
   return (
-    <article className="flex flex-col gap-4">
+    <button
+      type="button"
+      onClick={() => show(to)}
+      className="inline-flex items-center gap-0.5 rounded-chip font-medium whitespace-nowrap text-accent-text hover:underline"
+    >
+      {t("updates.show")}
+      <ChevronRight size={12} strokeWidth={1.75} aria-hidden />
+    </button>
+  );
+}
+
+/** The picture is decoration: the words next to it say the same. */
+function Big({ h, wide }: { h: Highlight; wide: boolean }) {
+  return (
+    <li className={wide ? "col-span-2" : "col-span-2 @md:col-span-1"}>
+      <img
+        src={h.image}
+        alt=""
+        draggable={false}
+        className={`w-full rounded-panel object-cover object-top shadow-[0_0_0_1px_var(--hairline)] ${wide ? "aspect-[5/2]" : "aspect-[4/3]"}`}
+      />
+      <h4 className="mt-2.5 text-14 font-semibold text-text-1">{h.title}</h4>
+      <p className="mt-0.5 text-13 text-text-2">
+        {h.text} {h.to && <ShowMe to={h.to} />}
+      </p>
+    </li>
+  );
+}
+
+function Lines({ lines }: { lines: Line[] }) {
+  return (
+    <ul className="flex list-disc flex-col gap-1 pl-5 text-13 text-text-2 marker:text-text-3">
+      {lines.map((l) =>
+        typeof l === "string" ? (
+          <li key={l}>{l}</li>
+        ) : (
+          <li key={l.text}>
+            {l.text} {l.to && <ShowMe to={l.to} />}
+          </li>
+        ),
+      )}
+    </ul>
+  );
+}
+
+/** A long list, one row for each part of the app. */
+function Areas({ lines }: { lines: Line[] }) {
+  const areas = new Map<string, Line[]>();
+  for (const l of lines) {
+    const area = (typeof l !== "string" && l.area) || "";
+    areas.set(area, [...(areas.get(area) ?? []), l]);
+  }
+  return [...areas].map(([area, ls]) => (
+    <div
+      key={area}
+      className="grid gap-x-4 gap-y-1 border-t border-hairline py-2.5 first-of-type:border-t-0 first-of-type:pt-0 last:pb-0 @md:grid-cols-[7rem_1fr]"
+    >
+      <h5 className="text-13 font-medium text-text-1">{area}</h5>
+      <Lines lines={ls} />
+    </div>
+  ));
+}
+
+function Detail({ u }: { u: Update }) {
+  const gains = u.metrics?.some((m) => m.gain);
+  return (
+    <article className="@container flex flex-col gap-5">
       <button
         type="button"
         // the list row that opened this is gone: focus lands here, which also scrolls to the top
         autoFocus
         onClick={() => useUpdateLog.setState({ pick: null })}
-        className="-ml-2 inline-flex items-center gap-1 self-start rounded-control px-2 py-1 text-13 font-medium text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1 active:bg-surface-2"
+        className="mt-1 -ml-2 inline-flex items-center gap-1 self-start rounded-control px-2 py-1 text-13 font-medium text-text-2 transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 hover:text-text-1 active:bg-surface-2"
       >
         <ChevronLeft size={14} strokeWidth={1.75} aria-hidden />
         {t("updates.all")}
@@ -49,9 +117,16 @@ function Detail({ u }: { u: Update }) {
         <p className="text-12 text-text-3">
           {t("updates.version", { v: u.version })} · {day(u.date)}
         </p>
-        <h3 className="text-16 font-semibold text-text-1">{u.title}</h3>
+        <h3 className="mt-0.5 text-16 font-semibold text-text-1">{u.title}</h3>
         <p className="mt-1 text-14 text-text-2">{u.summary}</p>
       </header>
+      {u.highlights && (
+        <ul className="grid grid-cols-2 gap-x-4 gap-y-5">
+          {u.highlights.map((h, i) => (
+            <Big key={h.title} h={h} wide={i === 0} />
+          ))}
+        </ul>
+      )}
       {u.metrics?.length ? (
         <section>
           <h4 className="mb-1.5 text-13 font-semibold text-text-1">{t("updates.speed")}</h4>
@@ -68,6 +143,11 @@ function Detail({ u }: { u: Update }) {
                   <th scope="col" className="px-3 py-2 font-medium">
                     {t("updates.after")}
                   </th>
+                  {gains && (
+                    <th scope="col" className="px-3 py-2 text-right font-medium">
+                      {t("updates.gain")}
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -76,6 +156,7 @@ function Detail({ u }: { u: Update }) {
                     <td className="px-3 py-1.5 text-text-1">{m.label}</td>
                     <td className="px-3 py-1.5 text-text-3">{m.before}</td>
                     <td className="px-3 py-1.5 font-medium text-accent-text">{m.after}</td>
+                    {gains && <td className="px-3 py-1.5 text-right text-text-1">{m.gain}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -87,25 +168,11 @@ function Detail({ u }: { u: Update }) {
         u[k]?.length ? (
           <section key={k}>
             <h4 className="mb-1.5 text-13 font-semibold text-text-1">{t(label)}</h4>
-            <ul className="flex list-disc flex-col gap-1 pl-5 text-13 text-text-2 marker:text-text-3">
-              {u[k].map((line) =>
-                typeof line === "string" ? (
-                  <li key={line}>{line}</li>
-                ) : (
-                  <li key={line.text}>
-                    {line.text}{" "}
-                    <button
-                      type="button"
-                      onClick={() => show(line.to)}
-                      className="inline-flex items-center gap-0.5 rounded-chip font-medium whitespace-nowrap text-accent-text hover:underline"
-                    >
-                      {t("updates.show")}
-                      <ChevronRight size={12} strokeWidth={1.75} aria-hidden />
-                    </button>
-                  </li>
-                ),
-              )}
-            </ul>
+            {u[k].some((l) => typeof l !== "string" && l.area) ? (
+              <Areas lines={u[k]} />
+            ) : (
+              <Lines lines={u[k]} />
+            )}
           </section>
         ) : null,
       )}
@@ -113,15 +180,19 @@ function Detail({ u }: { u: Update }) {
   );
 }
 
-function List() {
+/** `from`: the release just read, whose row takes the focus back. */
+function List({ from }: { from: string | null }) {
   return (
-    <ul className="flex flex-col gap-2">
+    <ul className="flex flex-col">
+      <Glider hoverOnly />
       {UPDATES.map((u, i) => (
-        <li key={u.version}>
+        <li key={u.version} className="border-b border-hairline last:border-b-0">
           <button
             type="button"
+            autoFocus={u.version === from}
             onClick={() => useUpdateLog.setState({ pick: u.version })}
-            className="flex w-full items-center gap-3 rounded-control bg-surface-2 px-4 py-3 text-left shadow-[inset_0_0_0_1px_var(--hairline)] transition-colors duration-[var(--dur-quick)] hover:bg-surface-3 focus-visible:shadow-[var(--focus-ring)] active:bg-surface-2"
+            className="-mx-3 flex w-[calc(100%+1.5rem)] items-center gap-3 rounded-control px-3 py-3 text-left focus-visible:shadow-[var(--focus-ring)]"
+            data-hov
           >
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-2 text-12 text-text-3">
@@ -132,7 +203,7 @@ function List() {
                   </span>
                 )}
               </span>
-              <span className="block text-14 font-semibold text-text-1">{u.title}</span>
+              <span className="mt-0.5 block text-14 font-semibold text-text-1">{u.title}</span>
               <span className="block truncate text-13 text-text-2">{u.summary}</span>
             </span>
             <ChevronRight size={16} strokeWidth={1.75} aria-hidden className="text-text-3" />
@@ -146,18 +217,24 @@ function List() {
 export function UpdateLog() {
   const { open, pick } = useUpdateLog();
   const u = UPDATES.find((x) => x.version === pick);
+  // the release read last in this opening; a fresh opening starts at the top
+  const from = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open) from.current = null;
+    else if (pick) from.current = pick;
+  }, [open, pick]);
   return (
     <Sheet
       open={open}
       onOpenChange={(o) => useUpdateLog.setState({ open: o })}
       title={t("updates.title")}
       description={t("updates.desc")}
-      width={520}
+      width={640}
       // fixed: the list and a release's notes differ in height
-      height={560}
+      height={680}
       centered
     >
-      {u ? <Detail u={u} /> : <List />}
+      {u ? <Detail u={u} /> : <List from={from.current} />}
     </Sheet>
   );
 }
