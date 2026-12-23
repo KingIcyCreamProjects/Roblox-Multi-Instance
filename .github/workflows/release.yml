@@ -30,9 +30,8 @@ jobs:
     if: needs.checked.outputs.ok != 'true'
     uses: ./.github/workflows/ci.yml
 
+  # Runs next to the checks: nothing goes out unless both are green (`release`).
   build:
-    needs: [checked, check]
-    if: ${{ !cancelled() && (needs.checked.outputs.ok == 'true' || needs.check.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,11 +111,11 @@ jobs:
           compression-level: 0
           retention-days: 3
 
-  # One job writes the release, after all three systems built: nothing half finished, and the
-  # jobs that run the build tools can't write to the repo.
+  # One job writes the release, after the checks passed and all three systems built: nothing half
+  # finished, and the jobs that run the build tools can't write to the repo.
   release:
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [checked, check, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.checked.outputs.ok == 'true' || needs.check.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
