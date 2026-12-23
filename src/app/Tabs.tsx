@@ -66,7 +66,7 @@ export function Tabs({ automation }: { automation: boolean }) {
     <nav
       aria-label={t("nav.main")}
       inert={remoteOpen}
-      // seven tabs: the title bar makes more room
+      // eight tabs: the title bar makes more room
       data-wide={automation || undefined}
       className={clsx(
         "glass-panel flex gap-0.5 rounded-full p-1 transition-opacity duration-[var(--dur-base)]",
@@ -99,7 +99,9 @@ export function Tabs({ automation }: { automation: boolean }) {
                 >
                   <Icon size={16} strokeWidth={1.75} />
                   {/* icon-only when the title bar's centre gets too narrow (window width, UI scale) */}
-                  <span className={automation ? "@max-[43rem]:sr-only" : "@max-[36rem]:sr-only"}>
+                  <span
+                    className={automation ? "@max-[48.5rem]:sr-only" : "@max-[40.5rem]:sr-only"}
+                  >
                     {t(label)}
                   </span>
                 </button>

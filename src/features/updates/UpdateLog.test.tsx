@@ -107,7 +107,7 @@ test("Show me closes the log and opens the tab or the settings row", () => {
 
 test("every Show me target is a tab or a settings row that exists", () => {
   const rows = new Set(SECTIONS.flatMap((s) => s.items.map((i) => i.path)));
-  const tabs = ["home", "accounts", "discover", "devices"];
+  const tabs = ["home", "accounts", "wall", "discover", "presets", "devices"];
   for (const u of UPDATES)
     for (const l of [
       ...(u.highlights ?? []),

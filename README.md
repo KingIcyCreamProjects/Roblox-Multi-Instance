@@ -1,10 +1,25 @@
 # Roblox Multi Instance
 
-RMI is a desktop app for running a bunch of your own Roblox accounts on one computer. It keeps them in an encrypted vault, launches several into the same game at once, and tiles the windows so you can see all of them.
+Run several of your own Roblox accounts at once on one computer. Free and open source.
 
-Windows 10 and 11 (x64) is the main platform. macOS and Linux builds exist with limits, listed under [Download](#download). Unofficial and not affiliated with Roblox. A Roblox update can break multi-instance at any time, and it stays broken until I patch it.
+<p align="center"><img src="docs/screenshots/demo.webp" width="900" alt="20 seconds of RMI: three accounts start with one click, the live wall shows every client, a preset starts, and an account's history opens"></p>
 
-<p align="center"><img src="docs/screenshots/home.webp" width="800" alt="RMI Home tab: the last game played with a Play button, recent games below, and the tabs Home, Accounts, Discover, Devices and Settings at the top"><br><sub>Home. Press Play to launch the accounts you used last.</sub></p>
+- **One click, all accounts.** Pick them, press Play, and each one starts in its game or private server.
+- **Live wall.** A live picture of every running client on one page. Click one and it comes to the front.
+- **Quiet AFK.** Clients you are not looking at use little power and make no sound (Windows).
+- **Back in seconds.** A dropped account is put back into its game, also while RMI is locked. Off by default.
+- **Presets.** A saved set of accounts, game and graphics level, with one click or on the days and times you pick.
+- **Grid Arrange.** Tiles all the windows on any monitor, in the order you pick.
+- **Your logins stay with you.** One encrypted file on your computer. No server, no telemetry.
+
+**[Download for Windows, macOS or Linux][latest]**. Windows 10 and 11 (x64) is the main platform, the other two have limits, listed under [Download](#download).
+
+## Is it safe?
+
+- **Your cookies** stay on your computer in one encrypted file, locked by your system and, if you want, a master password. How it works: [Security model](#security-model).
+- **Windows may warn you.** The installer is not code-signed, so SmartScreen calls it unknown, and Defender sometimes guesses wrong. [Here is why and what to do](#windows-security-says-its-a-virus). All the code is here, so you can read it or build it yourself.
+- **Your accounts.** RMI is unofficial and not affiliated with Roblox. Running several accounts and automating clients can break Roblox's Terms of Use. I can't promise that nothing happens to an account, so only use ones you own and can afford to lose. More: [Terms of Use](#terms-of-use).
+- **Roblox updates** can break running several clients at any time, until I patch it.
 
 ## Why I made it
 
@@ -16,7 +31,7 @@ All downloads are on [GitHub Releases][latest], under Assets.
 
 ### Windows
 
-Grab the `x64-setup.exe` installer (for example `Roblox.Multi.Instance_1.3.1_x64-setup.exe`) from the [latest release][latest] and run it. It installs for your user only. Its first page has "Add RMI to Windows Security exclusions" ticked: leave it ticked and it asks for admin once, so Windows Security stops deleting RMI ([here's why](#windows-security-says-its-a-virus)). Auto-updates never ask. An `.msi` is there too; it has no such box and may install somewhere else, so with it use the in-app "Add RMI to Windows Security" button instead of the folder below (the button finds RMI's real folder).
+Grab the `x64-setup.exe` installer (for example `Roblox.Multi.Instance_1.4.0_x64-setup.exe`) from the [latest release][latest] and run it. It installs for your user only. Its first page has "Add RMI to Windows Security exclusions" ticked: leave it ticked and it asks for admin once, so Windows Security stops deleting RMI ([here's why](#windows-security-says-its-a-virus)). Auto-updates never ask. An `.msi` is there too; it has no such box and may install somewhere else, so with it use the in-app "Add RMI to Windows Security" button instead of the folder below (the button finds RMI's real folder).
 
 Or paste this into PowerShell. It first adds RMI's folder to Windows Security's exclusions (one admin prompt, [here's why](#windows-security-says-its-a-virus)), then downloads the newest installer from the latest release and starts it. Click No on the admin prompt to skip the exclusion; the install still runs.
 
@@ -58,11 +73,13 @@ Download the `.deb` (Debian, Ubuntu, Mint), the `.rpm` (Fedora, openSUSE) or the
 2. A short tour asks how you use RMI, fills in the switches that fit, and shows each one so you can change it. You can replay it from Settings, About, Show tutorial again.
 3. Add your accounts with the Roblox sign-in window, a pasted cookie, or an import from another account manager, then put them in a group.
 
-## What it does
+## Everything it does
 
 - Keeps accounts in one encrypted file. Lock it with Windows itself or a master password. It auto-locks, keeps backups and can export.
 - Adds accounts through a Roblox sign-in window, a pasted cookie, or an import from another account manager. Groups keep them sorted.
 - Launches several accounts at once into a game or private server. Groups and accounts each get a saved destination (the account's wins) and a server choice: Any, Smallest, Random or a specific one. Clients start one after another, cancellable.
+- Wall: a live picture of every running client with its name and state. Click one to bring it to the front. On Linux with Wayland not every window can be shown, macOS asks once for Screen Recording.
+- Quiet AFK (Windows), off by default: a client that is not in front works little and is muted, and is back at full the moment it comes to the front.
 - Presets: a saved set of accounts with a place and a graphics level. Start it with one click from its tab, the tray or Ctrl K, or let it start and stop by itself on the days and times you pick. For the clock RMI has to be open, the vault unlocked and the computer awake; the Presets tab says when one of those is in the way.
 - Holds Roblox's singleton mutex so more than one client can run. Since 0.2.0 a small helper process holds it, so open clients survive RMI closing or crashing.
 - Auto-reconnect, off by default. It watches the Roblox client log for disconnects (Wi-Fi drops, error 277, idle kicks) and relaunches that account into the game without touching your mouse or keyboard. Relaunches are rate limited. Accounts that are already playing keep rejoining while the vault is locked.
@@ -175,14 +192,14 @@ Checks: `pnpm lint`, `pnpm typecheck`, `pnpm test`, and in `src-tauri/` `cargo f
 Pushing a `v` tag runs `.github/workflows/release.yml`, which builds the bundles, makes a draft release and uploads `latest.json` for the updater. Review the draft, then publish it in two steps (below). You can also start it from the Actions tab.
 
 ```bash
-git tag v1.3.1
-git push origin v1.3.1
+git tag v1.4.0
+git push origin v1.4.0
 ```
 
 The tag has to match `version` in `src-tauri/tauri.conf.json` (`0.2.1-rc.1` for `v0.2.1-rc.1`), and `src-tauri/Cargo.toml` and `package.json` must carry the same version, or the run stops.
 
-1. `gh release edit v1.3.1 --draft=false --prerelease`: only computers with "Get updates first" on get it.
-2. When it holds up: `gh release edit v1.3.1 --prerelease=false --latest`, and everyone gets the same files.
+1. `gh release edit v1.4.0 --draft=false --prerelease`: only computers with "Get updates first" on get it.
+2. When it holds up: `gh release edit v1.4.0 --prerelease=false --latest`, and everyone gets the same files.
 
 The updater public key is in `tauri.conf.json`; the private key and its password are the repo secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Never commit them. Lose the key and existing installs can't verify updates. To rotate, run `corepack pnpm tauri signer generate -w <path outside the repo>/rmi.key` and paste the new `.pub` contents into `plugins.updater.pubkey`.
 

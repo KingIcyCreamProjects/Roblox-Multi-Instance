@@ -1,7 +1,11 @@
 import away from "./pictures/away.webp";
 import christmas from "./pictures/christmas.webp";
 import glass from "./pictures/glass.webp";
+import history from "./pictures/history.webp";
+import presets from "./pictures/presets.webp";
+import quiet from "./pictures/quiet.webp";
 import snow from "./pictures/snow.webp";
+import wall from "./pictures/wall.webp";
 
 /** A line, or one with a "Show me" button. `to`: a tab, or a settings row (its catalog
  * path, e.g. "watcher.reconnect"). `area`: the part of the app it is about, for a long list. */
@@ -31,12 +35,36 @@ const about = (area: string, ...texts: string[]): Line[] => texts.map((text) => 
 
 export const UPDATES: Update[] = [
   {
-    version: "1.3.1",
+    version: "1.4.0",
     date: "2026-12-23",
-    title: "Back in the game right away",
+    title: "All in one",
     summary:
-      "A dropped account is back in seconds, and as the right one. RMI also uses next to nothing while it sits in the tray, and the snow piles up now.",
+      "See every client on one page, let the ones you are not looking at rest, and start whole sets of accounts by the clock. A dropped account is back in seconds.",
     highlights: [
+      {
+        title: "Live wall",
+        text: "A live picture of every running client with its name and what it does. Click one and it comes to the front.",
+        image: wall,
+        to: "wall",
+      },
+      {
+        title: "Quiet AFK",
+        text: "Clients you are not looking at use little power and make no sound. Click one and it is back at full right away. Windows only, off until you want it.",
+        image: quiet,
+        to: "quiet.enabled",
+      },
+      {
+        title: "Presets",
+        text: "Save a set of accounts with a game and a graphics level. Start it with one click, or let it start and stop on the days and times you pick.",
+        image: presets,
+        to: "presets",
+      },
+      {
+        title: "Account history",
+        text: "Hours played and every drop with its reason, for each account, and a recap on Mondays. It stays on your computer.",
+        image: history,
+        to: "accounts",
+      },
       {
         title: "Snow to shovel",
         text: "Snow piles up on the panels while RMI is open. Push it off with the cursor. In the last week of January it melts, and on February 1 the normal look is back.",
@@ -58,8 +86,14 @@ export const UPDATES: Update[] = [
         gain: "6x",
       },
       { label: "Memory of the page in the tray", before: "294 MB", after: "202 MB" },
+      { label: "Mac: late frames while you resize", before: "18 to 26", after: "1", gain: "18x" },
     ],
     added: [
+      {
+        text: "AFK without clicks: nothing clicks. Roblox kicks an idle account after 20 minutes and RMI puts it right back.",
+        to: "antiAfk.rejoin",
+      },
+      "The first setup asks how you use RMI and sets the switches that fit, or you do it yourself.",
       "A bar names the account that waits at Roblox's bot check and brings up its window.",
       {
         text: "Phone alert: one short Discord message when an account stays down, waits at a bot check, or is back. Off until you paste a link.",
@@ -69,12 +103,19 @@ export const UPDATES: Update[] = [
         text: "Close Roblox completely: no Roblox icon stays by the clock.",
         to: "client.closeFully",
       },
+      "Send a problem (Settings, About): a report without names or cookies. You read it first and post it yourself.",
+      { text: "Get updates first, if you want to try new versions early.", to: "updates.early" },
     ],
     improved: [
+      "Accounts that are playing keep rejoining while the vault is locked.",
+      "RMI keeps a copy of your version before it updates. If the new one does not start twice, the old one comes back by itself.",
+      "The local API answers on this computer only, or on your own Tailscale network if you pick that.",
+      "On the Mac, pages and menus move smoothly, and permissions stay after an update from this version on.",
       "Rejoining no longer waits a fixed time first. Only an account that keeps dropping waits longer each time.",
       "Nothing automated clicks into, hides or closes a window while it waits at a bot check.",
       "The search bar shows the best match first.",
       "Menus, banners and cards fade out instead of vanishing.",
+      "Old Roblox log files of closed clients get cleaned up after a few days.",
     ],
     fixed: [
       ...about(
