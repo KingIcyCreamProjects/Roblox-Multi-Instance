@@ -1,14 +1,19 @@
 //! Scan loop plus the per-OS process/window calls.
 
 use super::{
-    is_game_client, is_player_log, log_settled,
+    farm::Event,
+    history::Why,
+    is_game_client, is_player_log,
+    live::{Joined, Seen, State},
+    log_settled,
     logparse::{joined_user, rejoin_events, LogRules, Srv},
     persist_rect, pick_log,
     rules::{
-        cooldown_open, decide, is_game_title, joined_elsewhere, keep_skipped, rejoin,
-        wrong_account, Cfg, Rejoin, Snap, REASON_DROPPED, REASON_LEFT, REASON_WRONG_ACCOUNT,
+        cooldown_open, decide, is_game_title, joined_elsewhere, keep_skipped, rejoin, rejoin_idle,
+        wrong_account, Cfg, Rejoin, Snap, REASON_DROPPED, REASON_IDLE, REASON_LEFT,
+        REASON_WRONG_ACCOUNT,
     },
-    tracker_from_cmdline, ClientInfo, VaultLookup, PROCESS_NAME,
+    tracker_from_cmdline, Cause, ClientInfo, VaultLookup, PROCESS_NAME,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -378,8 +383,7 @@ pub fn spawn_retitle(app: AppHandle) {
 
             let (watching, unlocked) = {
                 let st = app.state::<crate::AppState>();
-                let watching = super::lock(&st.settings).pointer("/watcher/enabled")
-                    == Some(&serde_json::Value::Bool(true));
+                let watching = super::rules::wanted(&super::lock(&st.settings));
                 let unlocked = super::lock(&st.vault).is_some();
                 (watching, unlocked)
             };
@@ -401,10 +405,7 @@ pub fn spawn_retitle(app: AppHandle) {
                 // Re-read watching/hidden in case they flipped during the sleep.
                 let (watching, hidden_now) = {
                     let s = super::lock(&st.settings);
-                    (
-                        s.pointer("/watcher/enabled") == Some(&serde_json::Value::Bool(true)),
-                        crate::settings::names_hidden(&s),
-                    )
+                    (super::rules::wanted(&s), crate::settings::names_hidden(&s))
                 };
                 if watching {
                     return;
@@ -529,6 +530,8 @@ struct Track {
     /// Cut off from its server since its last join, or closed by the watcher: down for the farm
     /// summary, though the client may still show its error screen.
     lost: bool,
+    /// Why it is `lost`.
+    code: Option<u32>,
     /// A log pick was tried: a client first seen past `LOG_AFTER_MS` still gets one.
     looked: bool,
 }
@@ -566,6 +569,7 @@ impl Track {
         self.marked = false;
         self.reason = None;
         self.lost = false;
+        self.code = None;
     }
 
     /// A join or a drop in the log text since the last look.
@@ -589,9 +593,13 @@ impl Track {
             self.last_join = Some(j);
             self.reason = None; // a later join supersedes an old disconnect
             self.lost = false;
+            self.code = None;
         }
         self.user = joined_user(text).or(self.user);
-        self.lost |= r.is_some_and(|r| r != REASON_LEFT);
+        if let Some(r) = r.filter(|r| *r != REASON_LEFT) {
+            self.lost = true;
+            self.code = Some(r);
+        }
         self.reason = r.or(self.reason);
         self.fresh = r;
         let new = rules.state_of(text, self.srv);
@@ -622,7 +630,25 @@ impl Track {
     fn plain_join(&self) -> bool {
         !self.cut && !self.marked && self.last_join.as_ref().map(|j| j.0) == self.start_place
     }
+
+    /// For the local API's status. `age_s`: since the client started.
+    fn state(&self, home: bool, age_s: i64) -> State {
+        if self.lost || self.wrong {
+            State::Dropped
+        } else if self.at_check {
+            State::Check
+        } else if self.srv == Srv::Unknown
+            && (age_s < LOADING_SECS || self.no_server_evidence(home))
+        {
+            State::Starting
+        } else {
+            State::Playing
+        }
+    }
 }
+
+/// A client whose log says nothing is taken for loading this long.
+const LOADING_SECS: i64 = 120;
 
 /// Wait after a failed close before trying that client again.
 const RETRY_FAILED_CLOSE_SECS: i64 = 60;
@@ -681,6 +707,8 @@ struct Scanner {
     rules: LogRules,
     /// A join was matched on some client this run, so the rules are known to work.
     proven: bool,
+    /// Why each account that is down dropped: its client, and what it logged, may be gone.
+    codes: HashMap<String, u32>,
     epoch: Arc<AtomicU64>,
     my: u64,
 }
@@ -705,7 +733,7 @@ fn own_log(log: &Path, tracker: Option<&str>) -> bool {
 }
 
 /// Where Roblox writes its player logs. Linux: one folder per Sober profile.
-fn log_dirs() -> Vec<PathBuf> {
+pub(super) fn log_dirs() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     return dirs::home_dir()
         .map(|h| h.join("Library/Logs/Roblox"))
@@ -812,7 +840,8 @@ impl Scanner {
         self.epoch.load(Ordering::SeqCst) == self.my
     }
 
-    fn scan(&mut self, app: &AppHandle) {
+    /// False: the clients could not be looked at, or the watcher stopped.
+    fn scan(&mut self, app: &AppHandle) -> bool {
         let st = app.state::<crate::AppState>();
         let w = &st.watcher;
         // Fast idle path on Windows: when nothing is tracked and startup snapshot is done,
@@ -823,7 +852,7 @@ impl Scanner {
             match crate::platform::windows::process_ids(PROCESS_NAME) {
                 None => {
                     log::warn!("watcher: process snapshot incomplete; skipping scan");
-                    return;
+                    return false;
                 }
                 Some(pids) if pids.is_empty() => {
                     self.cmd_cache.clear();
@@ -831,7 +860,7 @@ impl Scanner {
                     if self.live() {
                         sh.clients.clear();
                     }
-                    return;
+                    return true;
                 }
                 Some(_) => {}
             }
@@ -856,7 +885,7 @@ impl Scanner {
             .is_none()
         {
             log::warn!("watcher: process snapshot incomplete; skipping scan");
-            return;
+            return false;
         }
         let pids: Vec<Pid> = self
             .sys
@@ -876,12 +905,11 @@ impl Scanner {
             if self.live() {
                 sh.clients.clear();
             }
-            return;
+            return true;
         }
         // Single vault snapshot per scan (only when Roblox processes or active tracks exist).
-        let vault_snap: Option<HashMap<String, Acc>> = super::lock(&st.vault).as_ref().map(|v| {
-            v.payload()
-                .accounts
+        let snap = |p: &crate::vault::model::VaultPayload| -> HashMap<String, Acc> {
+            p.accounts
                 .iter()
                 .map(|a| {
                     let acc = Acc {
@@ -893,8 +921,11 @@ impl Scanner {
                     (a.tracker_id.clone(), acc)
                 })
                 .collect()
-        });
+        };
+        let vault_snap = super::lock(&st.vault).as_ref().map(|v| snap(v.payload()));
         let unlocked = vault_snap.is_some();
+        // Locked: only the accounts the lock kept (`kept`).
+        let saved = vault_snap.or_else(|| super::kept::accounts(&st, snap));
         // Pass 2: memory only for Roblox clients.
         #[cfg(not(windows))]
         if !pids.is_empty() {
@@ -1058,8 +1089,12 @@ impl Scanner {
             }
             // Fresh each scan while unlocked: a renamed or deleted account must not act on a
             // stale match.
-            if let Some(map) = &vault_snap {
-                t.identify(info.tracker.as_deref().and_then(|k| map.get(k)), map);
+            if let Some(map) = &saved {
+                let launched = info.tracker.as_deref().and_then(|k| map.get(k));
+                // Locked: a client the lock did not keep stays whose it was.
+                if unlocked || launched.is_some() {
+                    t.identify(launched, map);
+                }
             }
             if let (true, Some((id, _))) = (t.wrong, &t.account) {
                 super::lock(&w.shared).kicked.insert(id.clone(), t_now);
@@ -1100,6 +1135,7 @@ impl Scanner {
             if t.reason.is_some_and(joined_elsewhere) && t.launched.as_ref().is_some_and(ours) {
                 t.reason = Some(REASON_DROPPED);
                 t.fresh = t.fresh.and(t.reason);
+                t.code = t.reason;
             }
             let reason = t.fresh;
             let main = main_win.get(pid);
@@ -1188,14 +1224,14 @@ impl Scanner {
             // It plays as another account than it was launched for: close it and join as the
             // right one, whatever `watcher.reconnect` says.
             let wrong = t.wrong && !(cfg.ignore_existing && t.pre);
-            let why = if wrong {
-                Some(REASON_WRONG_ACCOUNT)
-            } else {
-                t.reason.filter(|_| cfg.reconnect)
+            let why = match t.reason {
+                _ if wrong => Some((Cause::Wrong, REASON_WRONG_ACCOUNT)),
+                Some(REASON_IDLE) if cfg.idle_rejoin => Some((Cause::Idle, REASON_IDLE)),
+                r => r.filter(|_| cfg.reconnect).map(|r| (Cause::Dropped, r)),
             };
             // Home-screen clients are never closed and relaunched as dropped either, nor is one
             // while the person answers its bot check.
-            if let (true, Some(r), Some(Acc { id, name, .. }), Some(tr), false) = (
+            if let (true, Some((cause, r)), Some(Acc { id, name, .. }), Some(tr), false) = (
                 !home && !paused && !t.at_check,
                 why,
                 t.launched.clone(),
@@ -1205,11 +1241,14 @@ impl Scanner {
                 if !wrong {
                     t.reason = None;
                 }
-                let now_unlocked = lookup.unlocked();
+                let known = super::kept::known(&st, &id);
                 let d = {
                     let mut sh = super::lock(&w.shared);
-                    let hist = sh.history(wrong).entry(id.clone()).or_default();
-                    rejoin(r, now_unlocked, hist, t_now)
+                    let hist = sh.history(cause).entry(id.clone()).or_default();
+                    match cause {
+                        Cause::Idle => rejoin_idle(known, hist, t_now),
+                        _ => rejoin(r, known, hist, t_now),
+                    }
                 };
                 let tell = |rejoining: bool| {
                     if lookup.unlocked() {
@@ -1235,7 +1274,7 @@ impl Scanner {
                     // Rate limit: keep it too (rechecked each scan, uncounted), so the client
                     // reconnects once the hour frees up; see `keep_skipped`.
                     Rejoin::Skip(why) => {
-                        if !wrong && keep_skipped(r, now_unlocked) {
+                        if !wrong && keep_skipped(r, known) {
                             t.reason = Some(r);
                         }
                         // Locked: the cached name stays out of the log.
@@ -1249,7 +1288,7 @@ impl Scanner {
                         } else {
                             log::debug!("watcher: not reconnecting {who} yet: {why}");
                         }
-                        if wrong && now_unlocked && !t.told {
+                        if wrong && lookup.unlocked() && !t.told {
                             tell(false);
                             t.told = true;
                         }
@@ -1269,7 +1308,7 @@ impl Scanner {
                         same_server,
                     } => {
                         if !is_live() {
-                            return;
+                            return false;
                         }
                         let who = super::log_who(&st, &id, &name);
                         if wrong {
@@ -1285,13 +1324,18 @@ impl Scanner {
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .quiet(&name);
                         let elsewhere = joined_elsewhere(r);
+                        // Right back in after an idle kick: not a drop.
+                        if r == REASON_IDLE {
+                            super::lock(&w.farm).idle(&id, crate::vault::mono_now());
+                        }
+                        let under_way = super::Rejoining::start(&id);
                         match kill_verified(*pid, *started) {
                             Ok(true) => {
                                 if wrong {
                                     tell(true);
                                 }
                                 super::lock(&w.shared)
-                                    .history(wrong)
+                                    .history(cause)
                                     .entry(id.clone())
                                     .or_default()
                                     .push(t_now);
@@ -1307,10 +1351,11 @@ impl Scanner {
                                         same_server,
                                         delay_s,
                                         elsewhere,
-                                        wrong,
+                                        cause,
                                         epoch: self.epoch.clone(),
                                         my_epoch: self.my,
                                     },
+                                    under_way,
                                 ));
                                 continue;
                             }
@@ -1359,7 +1404,7 @@ impl Scanner {
                 .filter(|_| lookup.unlocked())
                 .map_or("unknown account", |a| &a.1);
             if !is_live() {
-                return;
+                return false;
             }
             if t.close_failed
                 .is_some_and(|f| t_now - f < RETRY_FAILED_CLOSE_SECS)
@@ -1382,6 +1427,7 @@ impl Scanner {
             match close_verified(*pid, *started) {
                 Ok(true) => {
                     t.lost = true;
+                    t.code = Some(super::history::BY_RULE);
                     // Only a successful close counts toward the cooldown.
                     super::lock(&w.shared)
                         .fires
@@ -1404,14 +1450,10 @@ impl Scanner {
             let mut sh = super::lock(&w.shared);
             // Under the lock: `stop()` bumps the epoch, then clears clients under it.
             if !self.live() {
-                return;
+                return false;
             }
             sh.clients = infos;
             sh.last_fired.extend(fired.iter().copied());
-        }
-        let playing = self.accounts(|t| !t.lost && !t.wrong);
-        if super::lock(&w.farm).scan(crate::vault::mono_now(), &playing) {
-            crate::commands::state_changed(app, &["farm"]);
         }
         let checks: HashSet<u32> = self
             .tracks
@@ -1423,6 +1465,77 @@ impl Scanner {
             crate::commands::state_changed(app, &["watcherStatus"]);
         }
         self.checks = checks;
+        true
+    }
+
+    /// What a scan found, for everything that counts it: the farm summary, the account history,
+    /// the local API's status, and which accounts a lock keeps.
+    fn tally(&mut self, app: &AppHandle) {
+        let st = app.state::<crate::AppState>();
+        let w = &st.watcher;
+        if !self.live() {
+            return;
+        }
+        for t in self.tracks.values() {
+            match (&t.launched, t.code) {
+                (Some(a), Some(c)) => drop(self.codes.insert(a.id.clone(), c)),
+                (Some(a), None) if !t.wrong => drop(self.codes.remove(&a.id)),
+                _ => {}
+            }
+        }
+        let why = |id: &str| Why::of(self.codes.get(id).copied());
+        let playing = self.accounts(|t| !t.lost && !t.wrong);
+        let (news, events, down) = {
+            let mut f = super::lock(&w.farm);
+            let news = f.scan(crate::vault::mono_now(), &playing);
+            (news, f.events(), f.down().clone())
+        };
+        if news {
+            crate::commands::state_changed(app, &["farm"]);
+        }
+        super::history::after_scan(&st, &events, why);
+        if events.iter().any(|(_, e)| !matches!(e, Event::Ran(_))) {
+            crate::commands::state_changed(app, &["history"]);
+        }
+
+        let t_now = now();
+        let clients = self.tracks.iter().filter_map(|(k, t)| {
+            let id = t.launched.as_ref()?.id.clone();
+            let home = self.cmd_cache.get(k).is_some_and(|c| c.home);
+            let state = t.state(home, t_now - k.1);
+            Some(Seen {
+                why: (state == State::Dropped && !t.wrong).then(|| why(&id)),
+                id,
+                state,
+                start: k.1 * 1000,
+            })
+        });
+        let gone = down.keys().map(|id| Seen {
+            why: Some(why(id)),
+            id: id.clone(),
+            state: State::Dropped,
+            start: t_now * 1000,
+        });
+        {
+            let mut sh = super::lock(&w.shared);
+            if !self.live() {
+                return;
+            }
+            sh.live.scan(clients.chain(gone), t_now * 1000);
+            for t in self.tracks.values().filter(|t| !t.wrong) {
+                if let (Some(a), Some(j)) = (&t.launched, &t.last_join) {
+                    let j = Joined {
+                        join: j.clone(),
+                        plain: t.plain_join(),
+                        start_place: t.start_place,
+                    };
+                    sh.live.joins.insert(a.id.clone(), j);
+                }
+            }
+        }
+        if w.seen_running(self.accounts(|_| true)) {
+            crate::commands::state_changed(app, &["vault"]); // the unlock screen counts them
+        }
     }
 
     /// Accounts with a client that `pick` takes.
@@ -1488,6 +1601,7 @@ impl Scanner {
         for t in self.tracks.values() {
             emit_rect(app, &cfg, t);
         }
+        super::history::flush(&st);
     }
 }
 
@@ -1520,6 +1634,7 @@ pub async fn run(app: AppHandle, epoch: Arc<AtomicU64>, my: u64, wake: Arc<tokio
         isolated_linux: None,
         rules,
         proven: false,
+        codes: HashMap::new(),
         epoch: epoch.clone(),
         my,
     };
@@ -1527,7 +1642,9 @@ pub async fn run(app: AppHandle, epoch: Arc<AtomicU64>, my: u64, wake: Arc<tokio
         let a = app.clone();
         let Ok(back) = tauri::async_runtime::spawn_blocking(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                sc.scan(&a);
+                if sc.scan(&a) {
+                    sc.tally(&a);
+                }
                 sc.alert(&a);
             }));
             // Debug builds only: release builds abort on panic (Cargo.toml `panic = "abort"`).
@@ -1827,6 +1944,30 @@ mod tests {
         let (text, _) = read_new(&p, &mut t.log_pos).unwrap();
         assert!(text.starts_with("start") && text.contains("Lost connection"));
         assert!(!t.news(), "the scan took it");
+    }
+
+    /// What the status, the account history and AFK without clicks go by.
+    #[test]
+    fn a_clients_state_and_why_it_dropped_come_from_its_log() {
+        use crate::watcher::live::State;
+        let rules = crate::watcher::logparse::LogRules::embedded();
+        let mut t = super::Track {
+            log_settled: true,
+            ..Default::default()
+        };
+        assert_eq!(t.state(false, 5), State::Starting);
+        assert_eq!(t.state(false, 500), State::Playing, "its log says nothing");
+        t.read("start\n", &rules, 1);
+        assert_eq!(t.state(false, 500), State::Starting, "never got in");
+        t.read(JOIN, &rules, 2);
+        assert_eq!((t.state(false, 5), t.code), (State::Playing, None));
+        let idle = "x [FLog::Network] Lost connection with reason : You were disconnected for being idle 20 minutes\n";
+        t.read(idle, &rules, 3);
+        assert_eq!(t.state(false, 500), State::Dropped);
+        assert_eq!((t.code, t.reason), (Some(278), Some(278)));
+        t.at_check = true;
+        t.read(JOIN, &rules, 4);
+        assert_eq!((t.state(false, 500), t.code), (State::Check, None));
     }
 
     #[test]

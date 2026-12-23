@@ -14,6 +14,7 @@ use crate::accounts::{new_id, now_iso, SessionState};
 use crate::commands::{ensure_multi, guard, CmdResult, Gen, LOCKED};
 use crate::platform::RobloxInstall;
 use crate::roblox::{api::auth, RobloxError, Secret};
+use crate::vault::model::VaultPayload;
 use crate::AppState;
 use serde::Serialize;
 use serde_json::Value;
@@ -434,6 +435,29 @@ struct BatchCtx {
     pushed_recents: HashSet<u64>,
     /// True when more than 1 account is in the batch (defer per-account vault fsync).
     defer_save: bool,
+    how: How,
+}
+
+/// Who launches, and what that allows.
+#[derive(Default, Clone, Copy)]
+pub struct How {
+    /// A person (UI, friend Reconnect): ends a friend pause and takes the account back from
+    /// another computer. An automated launch is refused instead.
+    pub clear_pause: bool,
+    /// The watcher puts an account back in: also while the vault is locked, with what the lock
+    /// kept of the accounts that ran (`watcher::kept`).
+    pub rejoin: bool,
+    /// A restart: the account's old client closes first, whatever `launch.replacePrevious` says.
+    pub replace: bool,
+}
+
+/// The accounts a launch may use, or `None`: locked.
+fn vault_for<T>(st: &AppState, how: How, f: impl FnOnce(&VaultPayload) -> T) -> Option<T> {
+    if how.rejoin {
+        crate::watcher::kept::accounts(st, f)
+    } else {
+        guard(&st.vault).as_ref().map(|v| f(v.payload()))
+    }
 }
 
 pub async fn launch_one<H: Host>(
@@ -469,9 +493,10 @@ async fn launch_one_in<H: Host>(
         };
         emit(h, PROGRESS, p);
     };
-    let (acc, target, cookie) = {
-        let g = guard(&st.vault);
-        let p = g.as_ref().ok_or(LOCKED)?.payload();
+    let how = batch_ctx.map_or_else(How::default, |c| {
+        c.lock().unwrap_or_else(PoisonError::into_inner).how
+    });
+    let (acc, target, cookie) = vault_for(st, how, |p| {
         let a = p
             .accounts
             .iter()
@@ -483,8 +508,9 @@ async fn launch_one_in<H: Host>(
             .filter(|s| !s.cookie.is_empty())
             .map(|s| Secret::new(s.cookie.as_str()))
             .ok_or(EXPIRED)?;
-        (a.clone(), crate::accounts::target_for(p, a), c)
-    };
+        Ok::<_, &str>((a.clone(), crate::accounts::target_for(p, a), c))
+    })
+    .ok_or(LOCKED)??;
     let s = st
         .settings
         .lock()
@@ -568,7 +594,7 @@ async fn launch_one_in<H: Host>(
         }
         None => (true, None),
     };
-    let replace_prev = flag(&s, "/launch/replacePrevious");
+    let replace_prev = how.replace || flag(&s, "/launch/replacePrevious");
     let (fps, quality) = start_caps(acc.fps_cap, acc.graphics, &s);
     let me = id.to_owned();
     let t = tracker.clone();
@@ -636,15 +662,14 @@ async fn launch_one_in<H: Host>(
         let closing = if multi {
             vec![]
         } else {
-            let accs: Vec<(String, String)> =
-                guard(&st.vault).as_ref().map_or_else(Vec::new, |v| {
-                    let p = v.payload();
-                    p.accounts
-                        .iter()
-                        .filter(|a| a.id != me)
-                        .map(|a| (a.id.clone(), a.tracker_id.clone()))
-                        .collect()
-                });
+            let accs: Vec<(String, String)> = vault_for(st, how, |p| {
+                p.accounts
+                    .iter()
+                    .filter(|a| a.id != me)
+                    .map(|a| (a.id.clone(), a.tracker_id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
             let trackers: Vec<String> = accs.iter().map(|a| a.1.clone()).collect();
             let running = st.platform.tracked_clients(&trackers);
             let live: Option<HashSet<&str>> = running
@@ -729,7 +754,13 @@ async fn launch_one_in<H: Host>(
         .filter(|_| flag(&s, "/launch/restoreWindowRect"))
         .map(|r| (r.x, r.y, r.w, r.h));
     let minimize = flag(&s, "/launch/startMinimized");
-    let (h2, name) = (h.clone(), crate::settings::window_title(&s, &acc.username));
+    // Rejoined while the vault is locked: no name on screen.
+    let name = if guard(&st.vault).is_some() {
+        crate::settings::window_title(&s, &acc.username)
+    } else {
+        "Roblox".into()
+    };
+    let h2 = h.clone();
     let (id2, who) = (id.to_owned(), acc.username.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let res = before.map(|b| {
@@ -911,8 +942,8 @@ pub const AT_CHECK: &str =
 
 /// Validate, then run the batch in the background. Returns the batch id. Also used by the
 /// automation API and auto-relaunch. `clear_pause`: a user's launch (UI, friend Reconnect)
-/// ends a friend pause; an automated one (API, relaunch, watcher) is refused instead, so a
-/// friend Disconnect landing after its own pause check is never undone.
+/// ends a friend pause; an automated one (API, relaunch) is refused instead, so a friend
+/// Disconnect landing after its own pause check is never undone.
 pub fn start_batch<H: Host>(
     h: &H,
     account_ids: Vec<String>,
@@ -933,12 +964,29 @@ pub fn start_batch<H: Host>(
 /// `start_batch`, where an account in `each` launches into its own bar instead.
 pub fn start_batch_each<H: Host>(
     h: &H,
-    mut account_ids: Vec<String>,
+    account_ids: Vec<String>,
     bar: Bar,
     use_bar_for_all: bool,
     clear_pause: bool,
     each: HashMap<String, Bar>,
 ) -> CmdResult<String> {
+    let how = How {
+        clear_pause,
+        ..Default::default()
+    };
+    start_batch_how(h, account_ids, bar, use_bar_for_all, how, each)
+}
+
+/// `start_batch_each`, for the watcher's rejoins and restarts too.
+pub fn start_batch_how<H: Host>(
+    h: &H,
+    mut account_ids: Vec<String>,
+    bar: Bar,
+    use_bar_for_all: bool,
+    how: How,
+    each: HashMap<String, Bar>,
+) -> CmdResult<String> {
+    let clear_pause = how.clear_pause;
     let mut seen = HashSet::new();
     account_ids.retain(|i| seen.insert(i.clone()));
     if account_ids.is_empty() {
@@ -952,16 +1000,16 @@ pub fn start_batch_each<H: Host>(
     // Taken before the unlocked check: a lock landing before the batch is in `BATCHES`
     // (its cancel_all misses it) is caught right after the insert below.
     let gen = Gen::now(&st.lock_gen);
-    let paused = {
-        let g = guard(&st.vault);
-        let Some(v) = g.as_ref() else {
-            return Err(LOCKED.into());
-        };
-        let p = v.payload();
-        p.accounts
-            .iter()
-            .any(|a| a.friend_paused && seen.contains(&a.id))
+    let of = |p: &VaultPayload| {
+        let mut on = p.accounts.iter().filter(|a| seen.contains(&a.id));
+        (on.clone().count(), on.any(|a| a.friend_paused))
     };
+    let Some((found, paused)) = vault_for(st, how, of) else {
+        return Err(LOCKED.into());
+    };
+    if how.rejoin && found < seen.len() {
+        return Err(LOCKED.into()); // not one the lock kept
+    }
     let delay = {
         let s = st.settings.lock().unwrap_or_else(PoisonError::into_inner);
         Duration::from_millis(num(&s, "/launch/delayMs", 2500))
@@ -1034,6 +1082,7 @@ pub fn start_batch_each<H: Host>(
         let batch_ctx = std::sync::Mutex::new(BatchCtx {
             defer_save: account_ids.len() > 1,
             multi_instance: Some(multi),
+            how,
             ..Default::default()
         });
         let (ar, br, barr, tr, er, ctxr) = (&a, &b, &bar, &token, &each, &batch_ctx);
@@ -1927,6 +1976,55 @@ mod tests {
         let (got, h) = sent("R3", "", true).await;
         assert_eq!(got, Some(vec![]));
         assert!(!h.1.lock().unwrap().contains(&"validating".to_string()));
+    }
+
+    /// Locked: the watcher puts back an account the lock kept; a person's or a program's launch
+    /// of the same account, and a rejoin of any other, do not start.
+    #[tokio::test]
+    async fn a_locked_vault_only_lets_the_watcher_put_a_running_account_back() {
+        let _g = LIVE_BATCHES.lock().await;
+        let d = tempfile::tempdir().unwrap();
+        let h = host(d.path(), "K1", "good", serde_json::json!({}), false).await;
+        let v = h.0.vault.lock().unwrap().take().unwrap();
+        let go =
+            |id: &str, how| start_batch_how(&h, ids(&[id]), bar("5"), true, how, HashMap::new());
+        let rejoin = How {
+            rejoin: true,
+            ..Default::default()
+        };
+        assert_eq!(go("K1", rejoin), Err(LOCKED.into()), "nothing kept");
+        h.0.watcher.keep(v.payload(), |id| id == "K1");
+        drop(v);
+        assert_eq!(go("K1", How::default()), Err(LOCKED.into()));
+        assert_eq!(go("other", rejoin), Err(LOCKED.into()));
+        let b = go("K1", rejoin).unwrap();
+        let up = tokio::task::spawn_blocking(move || {
+            wait_launched(&b, Duration::from_secs(9), Duration::ZERO)
+        });
+        assert_eq!(up.await.unwrap(), ["K1"]);
+        assert!(h.1.lock().unwrap().contains(&"open".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_restart_closes_the_old_client_once_the_new_one_can_open() {
+        let _g = LIVE_BATCHES.lock().await;
+        let how = How {
+            replace: true,
+            ..Default::default()
+        };
+        for (id, cookie, closed) in [("RS1", "good", true), ("RS2", "bad", false)] {
+            let d = tempfile::tempdir().unwrap();
+            let s = serde_json::json!({"launch": {"replacePrevious": false}});
+            let h = host(d.path(), id, cookie, s, false).await;
+            let b = start_batch_how(&h, ids(&[id]), bar("5"), true, how, HashMap::new()).unwrap();
+            tokio::task::spawn_blocking(move || {
+                wait_launched(&b, Duration::from_secs(9), Duration::ZERO)
+            })
+            .await
+            .unwrap();
+            let calls = h.1.lock().unwrap().clone();
+            assert_eq!(calls.contains(&"close".to_string()), closed, "{calls:?}");
+        }
     }
 
     #[tokio::test]

@@ -29,7 +29,7 @@ log = "0.4"
 regex = "1"
 dirs = "6"
 thiserror = "2"
-chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 tokio = { version = "1", features = ["net", "sync", "macros", "time", "io-util"] }
 tower = { version = "0.5", features = ["limit", "timeout"] }

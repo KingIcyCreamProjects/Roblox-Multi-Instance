@@ -35,11 +35,22 @@ pub struct Cfg {
     pub ignore_existing: bool,
     pub save_window_rects: bool,
     pub reconnect: bool,
+    /// AFK without clicks: an account Roblox kicked for idling goes right back.
+    pub idle_rejoin: bool,
+}
+
+/// The watcher is wanted: switched on, or AFK without clicks needs it to see the kicks.
+pub fn wanted(s: &Value) -> bool {
+    let on = |p: &str| s.pointer(p) == Some(&Value::Bool(true));
+    on("/watcher/enabled") || on("/antiAfk/rejoin")
 }
 
 impl Cfg {
     pub fn from_settings(s: &Value) -> Self {
-        let b = |p: &str| s.pointer(p).and_then(Value::as_bool).unwrap_or(false);
+        let on = |p: &str| s.pointer(p).and_then(Value::as_bool);
+        // Runs only for AFK without clicks: none of the watcher's own switches count.
+        let off = on("/watcher/enabled") == Some(false);
+        let b = |p: &str| !off && on(p).unwrap_or(false);
         let n = |p: &str, d: u64| s.pointer(p).and_then(Value::as_u64).unwrap_or(d);
         Self {
             close_low_memory: b("/watcher/closeLowMemory"),
@@ -53,12 +64,10 @@ impl Cfg {
                 .to_string(),
             close_no_server: b("/watcher/closeNoServer"),
             no_server_sec: n("/watcher/noServerSec", 60),
-            ignore_existing: s
-                .pointer("/watcher/ignoreExisting")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
+            ignore_existing: on("/watcher/ignoreExisting").unwrap_or(true),
             save_window_rects: b("/watcher/saveWindowRects"),
             reconnect: b("/watcher/reconnect"),
+            idle_rejoin: on("/antiAfk/rejoin").unwrap_or(false),
         }
     }
 
@@ -139,6 +148,11 @@ pub const REJOIN_MAX: usize = 3;
 pub const REJOIN_WINDOW_S: i64 = 3600;
 /// Disconnect reason for a normal leave or teleport.
 pub const REASON_LEFT: u32 = 285;
+/// Disconnect reason for Roblox's kick after 20 idle minutes.
+pub const REASON_IDLE: u32 = 278;
+/// AFK without clicks: three idle kicks an hour are normal, so they have a count of their own
+/// and never use up the rejoins after real drops. More than this and something else is wrong.
+pub const IDLE_MAX: usize = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rejoin {
@@ -163,7 +177,8 @@ pub fn wrong_account(launched: Option<u64>, joined: Option<u64>) -> bool {
     launched.zip(joined).is_some_and(|(l, j)| l != j)
 }
 
-/// Decide on a disconnect `reason` of a saved account. A `Go` is not counted here: the
+/// Decide on a disconnect `reason` of a saved account. `unlocked`: its login is at hand (the
+/// vault is open, or a lock kept it, see `watcher::kept`). A `Go` is not counted here: the
 /// caller pushes `now` onto `hist` only once the old client is really closed.
 pub fn rejoin(reason: u32, unlocked: bool, hist: &mut Vec<i64>, now: i64) -> Rejoin {
     if reason == REASON_LEFT {
@@ -186,6 +201,22 @@ pub fn rejoin(reason: u32, unlocked: bool, hist: &mut Vec<i64>, now: i64) -> Rej
     Rejoin::Go {
         delay_s,
         same_server: hist.is_empty(),
+    }
+}
+
+/// AFK without clicks: Roblox kicked the account for standing still, so it goes right back. To
+/// any server: one it was alone in closes behind it.
+pub fn rejoin_idle(known: bool, hist: &mut Vec<i64>, now: i64) -> Rejoin {
+    if !known {
+        return Rejoin::Skip("the vault is locked");
+    }
+    hist.retain(|t| now - t < REJOIN_WINDOW_S);
+    if hist.len() >= IDLE_MAX {
+        return Rejoin::Skip("kicked for idling too often in the last hour");
+    }
+    Rejoin::Go {
+        delay_s: 0,
+        same_server: false,
     }
 }
 
@@ -216,6 +247,7 @@ mod tests {
             ignore_existing: true,
             save_window_rects: false,
             reconnect: true,
+            idle_rejoin: false,
         }
     }
     fn snap() -> Snap {
@@ -484,8 +516,42 @@ mod tests {
                 ignore_existing: false,
                 save_window_rects: true,
                 reconnect: true,
+                idle_rejoin: false,
             }
         );
+    }
+
+    /// AFK without clicks runs the watcher by itself, and none of its close rules with it.
+    #[test]
+    fn afk_without_clicks_alone_closes_nothing() {
+        let s = |on: bool| {
+            serde_json::json!({
+                "antiAfk": {"rejoin": true},
+                "watcher": {"enabled": on, "closeLowMemory": true, "reconnect": true}
+            })
+        };
+        assert!(wanted(&s(false)) && !wanted(&crate::settings::defaults()));
+        let c = Cfg::from_settings(&s(false));
+        assert!(c.idle_rejoin && !c.close_low_memory && !c.reconnect);
+        let c = Cfg::from_settings(&s(true));
+        assert!(c.idle_rejoin && c.close_low_memory && c.reconnect);
+    }
+
+    /// All day long: a kick every 20 minutes is always answered, a loop is not.
+    #[test]
+    fn idle_kicks_are_rejoined_all_day_but_never_in_a_loop() {
+        let go = Rejoin::Go {
+            delay_s: 0,
+            same_server: false,
+        };
+        let mut h = vec![];
+        for i in 0..72 {
+            assert_eq!(rejoin_idle(true, &mut h, i * 1200), go, "kick {i}");
+            h.push(i * 1200);
+        }
+        assert!(matches!(rejoin_idle(false, &mut h, 0), Rejoin::Skip(_)));
+        let mut h = vec![0; IDLE_MAX];
+        assert!(matches!(rejoin_idle(true, &mut h, 60), Rejoin::Skip(_)));
     }
 
     #[test]

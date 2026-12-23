@@ -27,8 +27,10 @@ pub fn wake() {
 }
 
 fn read_cfg(s: &Value) -> (bool, u64, u64) {
+    let on = |p: &str| s.pointer(p) == Some(&Value::Bool(true));
     (
-        s.pointer("/antiAfk/enabled").and_then(Value::as_bool) == Some(true),
+        // AFK without clicks: the watcher rejoins after the kick instead.
+        on("/antiAfk/enabled") && !on("/antiAfk/rejoin"),
         num(s, "/antiAfk/everyMin", 10),
         num(s, "/antiAfk/idleSec", 5),
     )

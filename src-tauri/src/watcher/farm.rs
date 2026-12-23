@@ -1,7 +1,7 @@
 //! Farm summary: how long each account ran, dropped and came back while the RMI window was away.
 //! Pure counting, times in seconds of `vault::mono_now`. Fed by the watcher's scan, the places
 //! where RMI closes a client itself, and the window's focus. Account ids only, never a name.
-//! ponytail: in memory, so a restart of RMI starts over; save it if that ever matters.
+//! In memory, so a restart of RMI starts over; `history` keeps on disk what it counts (`events`).
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -13,6 +13,20 @@ const CLOSING_SECS: i64 = 30;
 /// Longest time between two scans that counts as running (the setting's maximum). More means the
 /// computer slept.
 const GAP_SECS: i64 = 600;
+/// AFK without clicks: not back this long after the idle kick, and it was a drop after all.
+const IDLE_BACK_SECS: i64 = 600;
+
+/// What happened to an account, for `history`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// It ran for so many seconds more.
+    Ran(i64),
+    Drop,
+    /// Back after a drop.
+    Back,
+    /// Roblox kicked it for idling and RMI puts it right back.
+    Idle,
+}
 
 #[derive(Default)]
 struct Acc {
@@ -25,6 +39,8 @@ struct Acc {
     down: bool,
     /// RMI is closing it, since this time: its end is no drop.
     closing: Option<i64>,
+    /// RMI rejoins it after an idle kick, since this time: no drop either, unless it stays away.
+    idle: Option<i64>,
 }
 
 #[derive(Default)]
@@ -38,6 +54,8 @@ pub struct Farm {
     since: i64,
     /// The summary waits for the owner, or is on screen.
     due: bool,
+    /// Not taken by `history` yet.
+    events: Vec<(String, Event)>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -59,24 +77,39 @@ impl Farm {
         for id in playing {
             let a = self.accs.entry(id.clone()).or_default();
             if let Some(seen) = a.up {
-                a.ran += (now - seen).min(GAP_SECS);
+                let ran = (now - seen).min(GAP_SECS);
+                a.ran += ran;
+                self.events.push((id.clone(), Event::Ran(ran)));
             }
             a.up = Some(now);
             if a.down {
                 a.down = false;
-                a.rejoins += 1;
                 news = true;
+                if a.idle.is_none() {
+                    a.rejoins += 1;
+                    self.events.push((id.clone(), Event::Back));
+                }
             }
+            a.idle = None;
             a.closing = a.closing.filter(|c| now - c <= CLOSING_SECS);
         }
         for (id, a) in &mut self.accs {
             if a.up.is_some() && !playing.contains(id) {
                 if a.closing.take().is_some() {
                     a.up = None;
+                } else if a.idle.is_some() {
+                    (a.up, a.down) = (None, true);
+                    self.events.push((id.clone(), Event::Idle));
                 } else {
                     a.drop();
+                    self.events.push((id.clone(), Event::Drop));
                     news = true;
                 }
+            }
+            if a.down && a.idle.is_some_and(|i| now - i >= IDLE_BACK_SECS) {
+                a.drop();
+                self.events.push((id.clone(), Event::Drop));
+                news = true;
             }
         }
         for (id, _) in self.accs.iter().filter(|(_, a)| a.down) {
@@ -97,10 +130,23 @@ impl Farm {
         }
     }
 
+    /// Roblox kicked this account for idling and RMI is about to put it right back.
+    pub fn idle(&mut self, id: &str, now: i64) {
+        if let Some(a) = self.accs.get_mut(id).filter(|a| a.up.is_some()) {
+            a.idle = Some(now);
+        }
+    }
+
+    /// What happened since the last call.
+    pub fn events(&mut self) -> Vec<(String, Event)> {
+        std::mem::take(&mut self.events)
+    }
+
     /// Auto-relaunch takes this account for dropped and replaces its client, dead or stuck.
     pub fn dropped(&mut self, id: &str) {
         if let Some(a) = self.accs.get_mut(id).filter(|a| a.up.is_some()) {
             a.drop();
+            self.events.push((id.to_owned(), Event::Drop));
         }
     }
 
@@ -109,6 +155,7 @@ impl Farm {
         for a in self.accs.values_mut() {
             a.up = None;
             a.closing = None;
+            a.idle = None;
         }
         self.down.clear();
     }
@@ -169,6 +216,7 @@ impl Acc {
     fn drop(&mut self) {
         self.up = None;
         self.closing = None;
+        self.idle = None;
         self.down = true;
         self.drops += 1;
     }
@@ -282,6 +330,42 @@ mod tests {
         f.dropped("a"); // not twice
         f.scan(20, &on(&["a", "b"]));
         assert_eq!(back(f)[0], row("a", 0, 1, 1, false));
+    }
+
+    /// AFK without clicks: three kicks an hour are not three drops an hour.
+    #[test]
+    fn an_idle_kick_is_no_drop_unless_it_stays_away() {
+        let mut f = away();
+        f.events();
+        f.scan(300, &on(&["a", "b"]));
+        f.idle("a", 300);
+        f.scan(300, &on(&["b"]));
+        assert!(f.down().contains_key("a"), "the phone alert still counts");
+        f.scan(330, &on(&["a", "b"])); // back
+        f.idle("b", 400);
+        f.scan(400, &on(&["a"]));
+        f.scan(400 + IDLE_BACK_SECS, &on(&["a"])); // `b` never came back
+        let e = |id: &str| -> Vec<Event> {
+            let e = f.events.iter().filter(|e| e.0 == id);
+            e.map(|e| e.1).filter(|e| *e != Event::Ran(0)).collect()
+        };
+        assert_eq!(
+            e("a"),
+            [
+                Event::Ran(300),
+                Event::Idle,
+                Event::Ran(70),
+                Event::Ran(600)
+            ]
+        );
+        assert_eq!(
+            e("b"),
+            [Event::Ran(300), Event::Ran(30), Event::Idle, Event::Drop]
+        );
+        assert_eq!(
+            back(f),
+            [row("b", 330, 1, 0, true), row("a", 970, 0, 0, false)]
+        );
     }
 
     #[test]

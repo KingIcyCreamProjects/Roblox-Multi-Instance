@@ -123,11 +123,13 @@ pub fn rejoin_events(text: &str) -> (Option<(u64, String)>, Option<u32>, bool) {
                 reason = Some(n);
             }
         } else if let Some(t) = c.get(4) {
-            // 264: joined from another device (longer backoff); anything else: dropped.
-            reason = Some(if t.as_str().contains("another device") {
-                264
-            } else {
-                super::rules::REASON_DROPPED
+            // The texts are the client's own (read from 0.751); anything else: dropped.
+            reason = Some(match t.as_str() {
+                t if t.contains("another device") => 264, // longer backoff
+                t if t.contains("being idle") => super::rules::REASON_IDLE,
+                t if t.contains("kicked by server") => 267,
+                t if t.contains("shut down") => 288,
+                _ => super::rules::REASON_DROPPED,
             });
         } else {
             marked = true;
@@ -197,6 +199,14 @@ mod tests {
             "This game has been disconnected because you have joined a game from another device",
         );
         assert_eq!(rejoin_events(&t), (None, Some(264), false));
+        for (why, code) in [
+            ("You were disconnected for being idle 20 minutes", 278),
+            ("You have been kicked by server, please reconnect", 267),
+            ("This game server has shut down, please reconnect", 288),
+            ("Disconnected due to timeout, please reconnect", 277),
+        ] {
+            assert_eq!(rejoin_events(&lost(why)).1, Some(code), "{why}");
+        }
         for m in [
             "2026-10-24T07:03:14.000Z,1.0,5f64,6 [FLog::GameJoinUtil] GameJoinUtil::joinGamePostPrivateServer: x",
             "2026-10-24T07:03:14.000Z,1.0,5f64,6 [FLog::GameJoinUtil] GameJoinUtil::initiateTeleportToReservedServer: x",
