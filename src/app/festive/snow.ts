@@ -1,3 +1,4 @@
+import { lying } from "./bank";
 import { rnd, spot, sprite, type Scene } from "./sprite";
 
 /** Side branches on a crystal's arms: [distance from the middle, length], both 0 to 1. */
@@ -42,8 +43,9 @@ const SHEETS = [
   [610, 50, 4.6, 0.55],
 ] as const;
 /** Where the window has something to read: panels, controls and every line of text, in CSS px. Snow
- * is only a trace behind them, so nothing is harder to read than without it. */
-function occupied(win: HTMLElement) {
+ * is only a trace behind them, so nothing is harder to read than without it. `radii`: a corner is
+ * asked for once, not 5 times a second. */
+function occupied(win: HTMLElement, radii: WeakMap<Element, number>) {
   const boxes: { left: number; right: number; top: number; bottom: number }[] = [];
   const area = new Path2D();
   const add = ({ left, top, width, height }: DOMRect, r: number) => {
@@ -55,8 +57,11 @@ function occupied(win: HTMLElement) {
   for (const el of win.querySelectorAll(
     // the last one: the tile behind the big Mark
     ".glass-panel, .titlebar nav, button, input, select, textarea, span:has(> svg > .santa-hat)",
-  ))
-    add(el.getBoundingClientRect(), parseFloat(getComputedStyle(el).borderRadius) || 0);
+  )) {
+    let r = radii.get(el);
+    if (r === undefined) radii.set(el, (r = parseFloat(getComputedStyle(el).borderRadius) || 0));
+    add(el.getBoundingClientRect(), r);
+  }
   const texts = document.createTreeWalker(win, NodeFilter.SHOW_TEXT);
   const line = document.createRange();
   while (texts.nextNode()) {
@@ -70,8 +75,8 @@ const EDGE = 16; // the near flakes leave and enter this far outside the window
 const wrap = (v: number, size: number) => ((v % size) + size) % size;
 
 /** Four sheets of small soft flakes, and a few crystals and blurred ones up close. The nearer, the
- * larger and faster. */
-export const snow: Scene = (ctx, w, h, k, light, still) => {
+ * larger and faster. Over them the snow that lies on the boxes (bank.ts). */
+export const snow: Scene = (ctx, w, h, k, light, still, melt) => {
   const ink = light ? "255 255 255" : "232 241 255";
   const shade = "84 108 156"; // light theme: white snow shows on paper by its shadow
   const fade = (a: number): [number, number][] => [
@@ -105,7 +110,7 @@ export const snow: Scene = (ctx, w, h, k, light, still) => {
   const fine = Math.min(k, 1.25); // soft dots need no more, and four sheets at 2x take 60 MB
   const sheets = SHEETS.map(([side, count, size, depth], s) => {
     const { el } = sprite(side, fine, (c) => {
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < count * (1 - melt); i++) {
         const n = i + s * 100;
         const r = size * (0.75 + 0.5 * rnd(n));
         const at = (v: number) => (2 * v - 1) * (side - r) - r;
@@ -118,7 +123,7 @@ export const snow: Scene = (ctx, w, h, k, light, still) => {
 
   const blur = soft(14);
   const [W, H] = [w + 2 * EDGE, h + 2 * EDGE];
-  const near = Array.from({ length: Math.round(6 + (w * h) / 120000) }, (_, i) => {
+  const near = Array.from({ length: Math.round((6 + (w * h) / 120000) * (1 - melt)) }, (_, i) => {
     const n = i + 500;
     const depth = 0.65 + 0.35 * rnd(n);
     const place = { depth, n, x: rnd(n + 0.1) * W, y: rnd(n + 0.2) * H };
@@ -136,13 +141,15 @@ export const snow: Scene = (ctx, w, h, k, light, still) => {
   const px = devicePixelRatio;
   const unit = k / px; // CSS px per layout px
   const win = ctx.canvas.parentElement!;
+  const radii = new WeakMap<Element, number>();
   let seen: ReturnType<typeof occupied> = { boxes: [], area: new Path2D() };
   let look = -1;
+  const lie = lying(ctx, k, light, still, melt);
   return (t) => {
     // often enough to follow scrolling and page changes (0.4 ms)
-    if (!still && Math.abs(t - look) >= 0.15) {
+    if (!still && Math.abs(t - look) >= 0.2) {
       look = t;
-      seen = occupied(win);
+      seen = occupied(win, radii);
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
@@ -172,5 +179,6 @@ export const snow: Scene = (ctx, w, h, k, light, still) => {
       ctx.rotate(t * (rnd(f.n + 0.3) - 0.5) * 0.6);
       ctx.drawImage(f.pic.el, -f.r, -f.r, 2 * f.r, 2 * f.r);
     }
+    lie(t);
   };
 };

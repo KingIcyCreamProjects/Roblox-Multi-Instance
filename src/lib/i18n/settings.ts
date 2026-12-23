@@ -349,7 +349,7 @@ export const settingsMessages = {
   "set.ui.reducedMotion.d": "Cut back animations. System follows your device.",
   "set.ui.christmas": "Christmas look",
   "set.ui.christmas.d":
-    "Snow, string lights and red buttons. Auto shows it in December and January.",
+    "Snow, string lights and red buttons. Auto shows it from December until it melts away in the last week of January.",
   "set.ui.snow": "Falling snow",
   "set.ui.snow.d": "Part of the Christmas look. The snowflake in the title bar does the same.",
   "set.dev.enabled": "Developer mode",

@@ -2,9 +2,10 @@
 // (.drag-ghost, .drag-slot): the grabbed row lifts into a ghost that follows the pointer, its own
 // node stays in the list as the landing slot, and the neighbours slide around that slot.
 import type { DropAnimation, Modifier } from "@dnd-kit/core";
+import { DUR, EASE } from "./motion";
 
-/** The neighbours' slide. Mirrors --dur-base and --ease-out (dnd-kit takes numbers, not CSS vars). */
-export const SORT = { duration: 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)" };
+/** The neighbours' slide. */
+export const SORT = { duration: DUR.base * 1000, easing: `cubic-bezier(${EASE.join()})` };
 
 /** The drop: the ghost flies into the slot, which stays lit until it lands. */
 export const DROP: DropAnimation = {

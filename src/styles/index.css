@@ -53,6 +53,12 @@
   --radius-chip: var(--r-chip);
   --shadow-float: var(--shadow-float);
   --ease-out: var(--ease-out);
+  --default-transition-timing-function: var(--ease-out);
+  --default-transition-duration: var(--dur-quick);
+  --animate-fade-in: fade-in var(--dur-base) var(--ease-out);
+  /* a placeholder rests after a while: a picture far off screen never loads, and its pulse would
+     keep the window drawing for as long as the page is open */
+  --animate-pulse: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 8;
 }
 
 @layer base {
@@ -467,8 +473,8 @@ body[style*="pointer-events: none"] .titlebar button:not(.win-ctl button) {
    the wrong size for a frame. */
 .page-in {
   animation:
-    page-in 260ms var(--ease-out),
-    fade-in 200ms var(--ease-out);
+    page-in var(--dur-move) var(--ease-out),
+    fade-in var(--dur-base) var(--ease-out);
 }
 @keyframes page-in {
   from {
@@ -490,7 +496,7 @@ body[style*="pointer-events: none"] .titlebar button:not(.win-ctl button) {
 }
 .glide-over {
   background: var(--pill-over);
-  transition: opacity var(--dur-quick);
+  transition: opacity var(--dur-quick) var(--ease-out);
 }
 /* in a menu it is the only mark of the focused entry */
 [role="menu"] > .glide-over {
@@ -503,10 +509,10 @@ body[style*="pointer-events: none"] .titlebar button:not(.win-ctl button) {
 }
 :is(.glider, .glide-over)[data-placed] {
   transition:
-    transform 220ms var(--ease-out),
-    width 220ms var(--ease-out),
-    height 220ms var(--ease-out),
-    opacity var(--dur-quick);
+    transform var(--dur-move) var(--ease-out),
+    width var(--dur-move) var(--ease-out),
+    height var(--dur-move) var(--ease-out),
+    opacity var(--dur-quick) var(--ease-out);
 }
 /* a scroller above the Play bar fades out instead of being cut, at the top too once scrolled */
 @property --fade-top {
@@ -540,10 +546,10 @@ body[style*="pointer-events: none"] .titlebar button:not(.win-ctl button) {
    that. `translate` and `scale`, so the element keeps `transform` for itself. */
 [data-flow] {
   transition:
-    opacity 220ms var(--ease-out) var(--wait, 0s),
-    translate 560ms var(--ease-out) var(--wait, 0s),
-    scale 560ms var(--ease-out) var(--wait, 0s),
-    background-color var(--dur-base);
+    opacity var(--dur-move) var(--ease-out) var(--wait, 0s),
+    translate var(--dur-flow) var(--ease-out) var(--wait, 0s),
+    scale var(--dur-flow) var(--ease-out) var(--wait, 0s),
+    background-color var(--dur-quick) var(--ease-out);
 }
 [data-out] {
   opacity: 0;
@@ -557,7 +563,8 @@ body[style*="pointer-events: none"] .titlebar button:not(.win-ctl button) {
 [data-out="down"] {
   translate: 0 2.5rem;
 }
-[data-fast] [data-out] {
+/* rows on their way through a group's fold have a motion of their own (.fold-row) */
+:is([data-fast], [data-folding]) [data-out] {
   opacity: 1;
   translate: none;
   scale: none;

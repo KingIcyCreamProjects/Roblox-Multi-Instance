@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { Play } from "lucide-react";
+import * as m from "motion/react-m";
 import { useId, useState } from "react";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
+import { usePop } from "@/lib/motion";
 import { call, type LaunchMode } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { Chip } from "./DestChip";
@@ -20,6 +22,7 @@ export function PlayOnce({
   onPlay: (bar: PlayOnceBar) => void;
 }) {
   const id = useId();
+  const pop = usePop();
   const [bar, setBar] = useState<PlayOnceBar>(() => {
     const { destination, server, mode } = usePlayBar.getState();
     return { destination, server, mode };
@@ -32,10 +35,11 @@ export function PlayOnce({
   const reason = reasonFor(bar);
   const go = () => (reason ? void toast(reason) : onPlay(bar));
   return (
-    <div
+    <m.div
+      {...pop}
       role="dialog"
       aria-label={t("playbar.once")}
-      className="glass absolute right-7 bottom-[calc(100%+8px)] z-40 flex w-90 origin-bottom-right animate-[menu-in_var(--dur-quick)_var(--ease-out)] flex-col gap-3 rounded-panel p-4"
+      className="glass absolute right-7 bottom-[calc(100%+8px)] z-40 flex w-90 origin-bottom-right flex-col gap-3 rounded-panel p-4"
     >
       <label htmlFor={id} className="text-12 font-medium text-text-2">
         {t("playbar.once")}
@@ -82,6 +86,6 @@ export function PlayOnce({
         <Play size={15} strokeWidth={2} fill="currentColor" aria-hidden />
         {t("playbar.play")}
       </Button>
-    </div>
+    </m.div>
   );
 }

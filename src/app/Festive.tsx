@@ -1,13 +1,11 @@
 import { useEffect, useRef } from "react";
+import { shovel } from "./festive/bank";
 import { lights } from "./festive/lights";
 import { snow } from "./festive/snow";
 import type { Paint, Scene } from "./festive/sprite";
+import { still, useMelt, useSeason } from "./season";
 import { useUi } from "./store";
 import { useSettings } from "./useSettings";
-
-/** `ui.christmas`: "auto" = December and January. */
-export const isChristmas = (mode: string | undefined, now = new Date()) =>
-  mode === "always" || (mode !== "never" && [11, 0].includes(now.getMonth()));
 
 /** Smooth: the nearest snow moves 21 px a second, so under one pixel a frame. */
 const STEP_MS = 33;
@@ -16,16 +14,8 @@ const LIGHTS_EVERY = 3;
 /** Seconds of snowfall so far. Outside the component, so the snow falls on across an unlock. */
 let clock = 40;
 
-/** Same rule as index.css: the setting first, then the OS. */
-const still = () => {
-  const mode = document.documentElement.dataset.reducedMotion;
-  return (
-    mode === "on" || (mode !== "off" && matchMedia("(prefers-reduced-motion: reduce)").matches)
-  );
-};
-
 /** Lays the scene out for the canvas as it is now: its size, the screen, the UI scale and the theme. */
-const setUp = (canvas: HTMLCanvasElement, scene: Scene): Paint | undefined => {
+const setUp = (canvas: HTMLCanvasElement, scene: Scene, melt: number): Paint | undefined => {
   const { clientWidth: w, clientHeight: h } = canvas;
   const ctx = w ? canvas.getContext("2d") : null;
   if (!ctx) return;
@@ -34,24 +24,29 @@ const setUp = (canvas: HTMLCanvasElement, scene: Scene): Paint | undefined => {
   canvas.width = Math.round(w * devicePixelRatio);
   canvas.height = Math.round(h * devicePixelRatio);
   const light = root.dataset.theme === "light";
-  return scene(ctx, w / unit, h / unit, devicePixelRatio * unit, light, still());
+  return scene(ctx, w / unit, h / unit, devicePixelRatio * unit, light, still(), melt);
 };
 
-/** Christmas look: snow behind the panels, string lights in front of them. christmas.css places
- * both, and hides them without :root[data-christmas]. */
+/** Christmas look: snow behind the panels and on top of them, string lights in front. christmas.css
+ * places both canvases, and hides them without :root[data-christmas]. */
 export function Festive() {
   const back = useRef<HTMLCanvasElement>(null);
   const front = useRef<HTMLCanvasElement>(null);
-  const christmas = isChristmas(useSettings((s) => s.ui.christmas).data);
+  const melt = useMelt();
+  const { gliding } = useSeason();
+  const last = useRef(7 / 8); // what is still there fades out as it was
+  if (melt < 1) last.current = melt;
+  const left = last.current;
   const snowing = useSettings((s) => s.ui.snow).data !== false; // off: christmas.css fades it out
   // a remote session covers the page: its picture needs the frames, and would cut the bulbs in half
-  const on = !useUi((u) => u.remoteOpen) && christmas;
+  const on = !useUi((u) => u.remoteOpen) && (melt < 1 || gliding);
   // Drawn 30 times a second from a timer, and only while the window has focus. Nearly all of the
   // cost is the frame itself, whatever is on it, so a running CSS animation or requestAnimationFrame
   // (a frame per screen refresh, 165 a second here) costs many times as much.
   useEffect(() => {
     if (!on) return;
     let timer: number | undefined;
+    let soon: number | undefined;
     let paintSnow: Paint | undefined;
     let paintLights: Paint | undefined;
     let ratio = 0;
@@ -77,12 +72,26 @@ export function Festive() {
     /** Also draws while stopped: a resize empties a canvas, and with reduced motion this is it. */
     const fit = () => {
       ratio = devicePixelRatio;
-      paintSnow = snowing ? setUp(back.current!, snow) : undefined;
-      paintLights = setUp(front.current!, lights);
+      paintSnow = snowing ? setUp(back.current!, snow, left) : undefined;
+      paintLights = setUp(front.current!, lights, left);
       paintSnow?.(clock);
       paintLights?.(clock);
       run();
     };
+    /** Reduced motion has no frames: the still picture is drawn again when something changed it. */
+    const redraw = () => {
+      if (!still() || soon) return;
+      soon = window.setTimeout(() => {
+        soon = undefined;
+        paintSnow?.(clock);
+      }, STEP_MS);
+    };
+    const move = (e: PointerEvent) => shovel(e) && redraw();
+    const boxes = new MutationObserver(redraw); // another page has other boxes
+    if (snowing) {
+      window.addEventListener("pointermove", move, { passive: true });
+      boxes.observe(back.current!.parentElement!, { childList: true, subtree: true });
+    }
     const size = new ResizeObserver(fit); // calls once at the start too
     size.observe(back.current!);
     size.observe(front.current!); // grows with the UI scale
@@ -97,6 +106,9 @@ export function Festive() {
     document.addEventListener("visibilitychange", run);
     return () => {
       stop();
+      clearTimeout(soon);
+      window.removeEventListener("pointermove", move);
+      boxes.disconnect();
       size.disconnect();
       look.disconnect();
       os.removeEventListener("change", fit);
@@ -104,7 +116,7 @@ export function Festive() {
       window.removeEventListener("blur", stop);
       document.removeEventListener("visibilitychange", run);
     };
-  }, [on, snowing]);
+  }, [on, snowing, left]);
   if (!on) return null;
   return (
     <>

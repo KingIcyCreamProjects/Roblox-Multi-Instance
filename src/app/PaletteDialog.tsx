@@ -25,9 +25,12 @@ const TABS: [DiscoverTab, MsgKey][] = [
   ["universe", "discover.universe"],
 ];
 
-/** Subsequence match ("plorb" finds "Play Orbit"); lower score = tighter match. */
+/** Subsequence match ("plorb" finds "Play Orbit"); lower score = tighter match. A name that has the
+ * words as typed comes before letters picked from all over ("main": not Go to Automation). */
 function score(text: string, q: string): number | null {
   const s = text.toLowerCase();
+  const whole = s.indexOf(q);
+  if (whole >= 0) return whole - 1000;
   let at = -1;
   let gaps = 0;
   for (const ch of q) {

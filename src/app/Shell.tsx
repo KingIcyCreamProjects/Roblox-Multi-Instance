@@ -21,7 +21,8 @@ import { Tabs, tabOrder } from "./Tabs";
 import { TitleBar } from "./TitleBar";
 import { CheckBar } from "./CheckBar";
 import { FarmCard } from "./FarmCard";
-import { Festive, isChristmas } from "./Festive";
+import { Festive } from "./Festive";
+import { glide, useMelt } from "./season";
 import { useSettings, useSetSettings } from "./useSettings";
 import { keyLetter, useUi, type Route } from "./store";
 
@@ -51,12 +52,12 @@ const ToolsSheet = lazyReady(() => import("@/features/tools/ToolsSheet").then((m
 export function useApplyAppearance() {
   const { data: appearance } = useSettings(
     (s) =>
-      `${s.theme}|${s.ui.density}|${s.ui.showUsernames ? 1 : 0}|${s.ui.reducedMotion}|${s.ui.scale}|${s.ui.christmas}|${s.ui.snow === false ? 0 : 1}`,
+      `${s.theme}|${s.ui.density}|${s.ui.showUsernames ? 1 : 0}|${s.ui.reducedMotion}|${s.ui.scale}|${s.ui.snow === false ? 0 : 1}`,
   );
+  const xmas = useMelt() < 1;
   useEffect(() => {
     if (!appearance) return;
-    const [rawTheme, density, show, reducedMotion, scaleStr, christmas, snow] =
-      appearance.split("|");
+    const [rawTheme, density, show, reducedMotion, scaleStr, snow] = appearance.split("|");
     const root = document.documentElement;
     const apply = () => {
       const theme =
@@ -73,9 +74,8 @@ export function useApplyAppearance() {
           requestAnimationFrame(() => delete root.dataset.themeSwitching),
         );
       }
-      // ponytail: the date is read here only, so an app left open past January keeps the look
-      // until its next start or settings change
-      const xmas = isChristmas(christmas);
+      // main.tsx put back the look of the last visit: a season that ended since then fades out
+      if (xmas !== root.hasAttribute("data-christmas")) glide();
       if (xmas) root.dataset.christmas = snow === "1" ? "snow" : "";
       else delete root.dataset.christmas;
       try {
@@ -102,7 +102,7 @@ export function useApplyAppearance() {
     const mq = matchMedia("(prefers-color-scheme: light)");
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
-  }, [appearance]);
+  }, [appearance, xmas]);
 }
 
 function TosNote() {
@@ -112,7 +112,7 @@ function TosNote() {
   return (
     <div
       role="note"
-      className="glass-panel mx-7 mb-2 flex items-center gap-4 rounded-panel px-4 py-2 text-13 text-text-2"
+      className="glass-panel mx-7 mb-2 flex animate-fade-in items-center gap-4 rounded-panel px-4 py-2 text-13 text-text-2"
     >
       <p className="flex-1">{t("tos.note")}</p>
       <Button variant="ghost" sm onClick={() => set.mutate({ onboarding: { tosSeen: true } })}>
@@ -157,7 +157,7 @@ function PlaybarSlot({ route }: { route: Route }) {
   return (
     <>
       {(playbar || running) && (
-        <div className="flex shrink-0 animate-[fade-in_var(--dur-base)] flex-col">
+        <div className="flex shrink-0 animate-fade-in flex-col">
           {playbar ? <PlayBar /> : <RunningBar />}
         </div>
       )}
@@ -196,7 +196,7 @@ export function ErrorBanner({
   return (
     <div
       role="alert"
-      className="glass-panel mx-7 mb-2 flex items-center gap-3 rounded-panel px-4 py-2 text-13 text-text-2"
+      className="glass-panel mx-7 mb-2 flex animate-fade-in items-center gap-3 rounded-panel px-4 py-2 text-13 text-text-2"
     >
       <TriangleAlert size={14} strokeWidth={1.75} className="shrink-0 text-error" aria-hidden />
       <p className="min-w-0 flex-1 break-words">{msg}</p>

@@ -1,5 +1,22 @@
-import { LazyMotion, type FeatureBundle } from "motion/react";
+import { LazyMotion, useIsPresent, type FeatureBundle } from "motion/react";
 import { createContext, useContext, type ReactNode } from "react";
+
+/** The motion set of tokens.css, in seconds, for what takes numbers instead of CSS vars. */
+export const EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
+export const DUR = { quick: 0.12, base: 0.18, move: 0.22, hero: 0.35 };
+
+/** For an `m.div` in an AnimatePresence: it comes and goes like a menu (index.css, `.menu`), and takes
+ * no click on its way out. */
+export function usePop() {
+  const out = { opacity: 0, y: -2, scale: 0.98 };
+  return {
+    initial: out,
+    animate: { opacity: 1, y: 0, scale: 1 },
+    exit: out,
+    transition: { duration: DUR.quick, ease: EASE },
+    inert: !useIsPresent(),
+  };
+}
 
 const InMotion = createContext(false);
 

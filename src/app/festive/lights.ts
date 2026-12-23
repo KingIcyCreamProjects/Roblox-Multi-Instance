@@ -95,11 +95,16 @@ function sprig(c: Ctx) {
 }
 
 /** One string across the whole width: uneven swags between hooks, every bulb a little different. It
- * hangs in a light draught that wanders along it: the wire gives, and the bulbs swing after it. */
-export const lights: Scene = (ctx, w, h, k, light, still) => {
+ * hangs in a light draught that wanders along it: the wire gives, and the bulbs swing after it. As the
+ * season melts more of them are out, always the same ones first. */
+export const lights: Scene = (ctx, w, h, k, light, still, melt) => {
   const looks = COLOURS.map((c) => ({
     on: sprite(18, k * 2, (s) => bulb(s, c, true)),
     off: sprite(18, k * 2, (s) => bulb(s, c, false)),
+    dead: sprite(18, k * 2, (s) => {
+      s.filter = "brightness(0.5) saturate(0.7)";
+      bulb(s, c, false);
+    }),
     glow: sprite(GLOW, k, (s) =>
       spot(s, GLOW, c.glow, [
         [0, 0.85],
@@ -119,6 +124,7 @@ export const lights: Scene = (ctx, w, h, k, light, still) => {
     tilt: number;
     size: number;
     look: (typeof looks)[0];
+    out: boolean;
     beat: number;
     phase: number;
   }[] = [];
@@ -137,6 +143,7 @@ export const lights: Scene = (ctx, w, h, k, light, still) => {
         tilt: (rnd(n + 0.7) - 0.5) * 0.3,
         size: 0.86 + 0.13 * rnd(n + 0.9),
         look: looks[n % looks.length]!,
+        out: (n * 0.618) % 1 < melt, // spread along the string, about as many more each day
         beat: 6.283 / (5 + 6 * rnd(n + 0.1)),
         phase: 6.283 * rnd(n + 0.2),
       });
@@ -176,12 +183,15 @@ export const lights: Scene = (ctx, w, h, k, light, still) => {
         // along the wire, its own lean, and the swing: a beat behind the wire, lighter bulbs more
         turn: (2 * (v * (mid.y - y) + u * (end - mid.y))) / span + b.tilt - 0.2 * push(at + 70),
         // its own slow beat: on most of the time, dimmed for a moment now and then
-        lit: still
-          ? 1
-          : 0.25 + 0.75 * Math.min(1, Math.max(0, 2 * Math.sin(t * b.beat + b.phase) + 2)),
+        lit: b.out
+          ? 0
+          : still
+            ? 1
+            : 0.25 + 0.75 * Math.min(1, Math.max(0, 2 * Math.sin(t * b.beat + b.phase) + 2)),
       };
     });
     for (const b of hung) {
+      if (b.out) continue;
       ctx.setTransform(k, 0, 0, k, b.x * k, (b.y + 9) * k);
       ctx.globalAlpha = b.lit;
       stamp(b.look.glow);
@@ -201,7 +211,9 @@ export const lights: Scene = (ctx, w, h, k, light, still) => {
       ctx.setTransform(k, 0, 0, k, b.x * k, b.y * k);
       ctx.rotate(b.turn);
       ctx.scale(b.size, b.size);
-      stamp(b.look.off);
+      // fully lit, as most of them are, it hides the dark one under it
+      if (b.lit < 1) stamp(b.out ? b.look.dead : b.look.off);
+      if (b.out) continue;
       ctx.globalAlpha = b.lit;
       stamp(b.look.on);
       ctx.globalAlpha = 1;

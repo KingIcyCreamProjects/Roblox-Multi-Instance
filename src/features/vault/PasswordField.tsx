@@ -25,12 +25,12 @@ export function PasswordField({ label, error, hint, showLabel, className, ...res
         {label}
       </label>
       {/* a short shake acknowledges a rejected password; global reduced-motion CSS clamps it */}
-      <div className={clsx("relative", error && "animate-[pw-shake_280ms_ease-out]")}>
+      <div className={clsx("relative", error && "animate-[pw-shake_var(--dur-hero)_ease-out]")}>
         <Lock
           size={15}
           strokeWidth={1.75}
           aria-hidden
-          className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-text-2"
+          className="pointer-events-none absolute top-1/2 left-[12px] -translate-y-1/2 text-text-2"
         />
         <input
           id={id}

@@ -158,7 +158,11 @@ export function Thumb({
         </>
       ) : (
         <span className="absolute inset-0 grid place-items-center text-text-3">
-          <Gamepad2 strokeWidth={1.5} aria-hidden className="size-[40%] max-h-6 max-w-6" />
+          <Gamepad2
+            strokeWidth={1.5}
+            aria-hidden
+            className="size-[40%] max-h-[24px] max-w-[24px]"
+          />
         </span>
       )}
       {children}

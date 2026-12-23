@@ -13,7 +13,7 @@ import { vaultError } from "./useVault";
 // anchored from the top, not centred (like FirstRun): "Wrong password." or the backup list makes the
 // form taller, and a centred one would move the field and the button away from the pointer
 const mainCls =
-  "grid min-h-full content-start justify-items-center p-6 pt-[clamp(1.5rem,22vh,15rem)]";
+  "grid min-h-full content-start justify-items-center p-6 pt-[clamp(1.5rem,50vh-14rem,15rem)]";
 
 const Recovery = lazyReady(() => import("./Recovery").then((m) => m.Recovery));
 

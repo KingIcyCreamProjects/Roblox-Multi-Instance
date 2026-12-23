@@ -43,8 +43,8 @@ export function UpdateGate({ phase }: { phase: Exclude<UpdatePhase, { phase: "do
               className="h-1.5 w-full overflow-hidden rounded-full bg-surface-4"
             >
               <div
-                className="h-full rounded-full bg-accent transition-[width] duration-[var(--dur-quick)]"
-                style={{ width: `${pct ?? 0}%` }}
+                className="h-full rounded-full bg-accent transition-transform"
+                style={{ transform: `translateX(${(pct ?? 0) - 100}%)` }}
               />
             </div>
             <p className="text-13 text-text-3 tnum">

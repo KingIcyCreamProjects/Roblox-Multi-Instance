@@ -52,7 +52,7 @@ function Fold({
           size={16}
           strokeWidth={1.75}
           aria-hidden
-          className="mr-2.5 shrink-0 text-text-2 transition-transform duration-[var(--dur-quick)] group-open:rotate-180"
+          className="mr-[10px] shrink-0 text-text-2 transition-transform duration-[var(--dur-quick)] group-open:rotate-180"
         />
       </summary>
       <div key={round} className="pt-1 pb-5">
