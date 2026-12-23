@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as events from "@/lib/events";
 import { t } from "@/lib/i18n";
+import { mockProblem } from "@/lib/mock";
 import { issueUrl, reportText } from "./issue";
 import { ReportSheet } from "./ReportSheet";
 import { openReport } from "./store";
@@ -33,7 +34,7 @@ test("what the owner reads and changes is what goes to GitHub", async () => {
   );
   openReport();
   const text = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: t("rep.with") });
-  await waitFor(() => expect(text.value).toContain("RMI "));
+  expect(text.value).toBe(reportText(mockProblem.report));
   fireEvent.change(text, { target: { value: "only this" } });
   await userEvent.type(screen.getByLabelText(t("rep.what")), "No sound");
   expect(open).not.toHaveBeenCalled();
