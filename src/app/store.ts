@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { emptySel, type Sel } from "@/features/accounts/model";
 
-export type Route = "home" | "accounts" | "discover" | "automation" | "devices" | "settings";
+export type Route =
+  "home" | "accounts" | "wall" | "discover" | "automation" | "devices" | "settings";
 export type AddTab = "signin" | "cookies" | "pending" | "import";
 /** Inspector field to focus next (F2, "Edit alias", "New group…"). `owner`: account id, or "multi"
  * for the batch view, so an exiting inspector view never consumes a request meant for the next one. */

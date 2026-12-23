@@ -28,7 +28,7 @@ pub fn defaults() -> Value {
         "presence": { "enabled": true, "intervalSec": 30 },
         "session": { "validateIntervalMin": 30 },
         "images": { "enabled": true },
-        "ui": { "showUsernames": true, "density": "comfortable", "scale": 100, "reducedMotion": "system", "christmas": "auto", "snow": true, "tabOrder": ["home", "accounts", "discover", "automation", "devices", "settings"] },
+        "ui": { "showUsernames": true, "density": "comfortable", "scale": 100, "reducedMotion": "system", "christmas": "auto", "snow": true, "tabOrder": ["home", "accounts", "wall", "discover", "automation", "devices", "settings"] },
         "vault": { "autoLockMin": 15, "lockOnSleep": true },
         // Opt-in: the default provider is plain HTTP and sees every server IP looked up.
         "geo": { "enabled": false, "urlTemplate": "http://ip-api.com/json/{ip}", "format": "{city}, {countryCode}" },

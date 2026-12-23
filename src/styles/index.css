@@ -192,6 +192,44 @@
 :root[data-native]:not([data-acrylic]) .app-win {
   background-color: Canvas;
 }
+/* The wall on Windows: Rust draws the pictures behind this page. The tint moves to an element of its
+   own that has a hole for each of them (features/wall). */
+.app-win[data-wall] {
+  background: none;
+}
+.wall-tint {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--win-tint);
+}
+:root[data-native]:not([data-acrylic]) .wall-tint {
+  background-color: Canvas;
+}
+/* A client on the wall: a small screen, dark in both themes. The edge lies around the picture. */
+.wall-tile {
+  box-shadow: 0 0 0 1px var(--hairline-strong);
+  transition: box-shadow var(--dur-base) var(--ease-out);
+}
+.wall-tile:hover {
+  box-shadow: 0 0 0 2px var(--text-3);
+}
+.wall-tile[data-front] {
+  box-shadow:
+    0 0 0 2.5px var(--accent-hover),
+    0 4px 28px -4px var(--accent);
+}
+.wall-tile:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 3px;
+}
+.wall-cover {
+  background: linear-gradient(160deg, #23252c, #111215);
+  color: var(--on-image-2);
+}
+.wall-scrim {
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.42) 45%, rgb(0 0 0 / 0.78));
+}
 /* The lit edge of the window and of every panel: a 1px ring, bright on top and fading down the sides.
    On the window it lies over everything that reaches it (Home's art). */
 .app-win::before,

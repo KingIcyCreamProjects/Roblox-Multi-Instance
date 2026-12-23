@@ -22,8 +22,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+pub const RATE: Option<u32> = Some(FPS as u32);
 /// Pictures a second, at most.
-const RATE: i32 = 15;
+const FPS: i32 = 15;
 /// A stream without an answer (window closed, macOS ended it) or that nobody asks for.
 const DEAD: Duration = Duration::from_secs(5);
 const BGRA: u32 = 0x4247_5241;
@@ -223,7 +224,7 @@ fn start(at: &Window, width: u32) -> Option<Stream> {
     let output = Output::new(picture.clone());
     let every = CMTime {
         value: 1,
-        timescale: RATE,
+        timescale: FPS,
         flags: 1, // valid
         epoch: 0,
     };

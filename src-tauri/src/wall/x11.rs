@@ -16,6 +16,9 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 
+/// Every picture is the whole window, copied: not too many of them.
+pub const RATE: Option<u32> = Some(6);
+
 type Res<T> = Result<T, ReplyOrIdError>;
 
 struct Screen {
@@ -207,6 +210,6 @@ pub fn front(pid: u32) -> CmdResult<()> {
     let all = l::running();
     let at = with(|s| Ok(windows(s, &all)?.into_iter().find(|w| w.0 == pid)))
         .flatten()
-        .ok_or(super::GONE)?;
+        .ok_or("This window runs on Wayland, where no program may bring another one to the front.")?;
     with(|s| s.raise(at.1)).ok_or_else(|| super::GONE.into())
 }

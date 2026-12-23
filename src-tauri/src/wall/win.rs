@@ -21,6 +21,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetForegroundWindow, IsHungAppWindow, IsIconic, IsWindowVisible,
 };
 
+/// The page never asks, the pictures lie behind it.
+pub const RATE: Option<u32> = None;
 /// Time between two pictures.
 const FRAME: Duration = Duration::from_millis(31);
 /// Time between two looks at which windows there are.

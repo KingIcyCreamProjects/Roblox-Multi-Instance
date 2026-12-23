@@ -64,7 +64,7 @@ pub struct Client {
     front: bool,
     /// Quiet AFK has it on low.
     quiet: bool,
-    /// Its picture is there (`behind` only).
+    /// Its picture is there (behind the page only).
     picture: bool,
     blind: Option<&'static str>,
 }
@@ -73,8 +73,9 @@ pub struct Client {
 #[serde(rename_all = "camelCase")]
 pub struct Wall {
     clients: Vec<Client>,
-    /// The pictures lie behind the page, which leaves holes for them. False: `wall_frame`.
-    behind: bool,
+    /// Pictures a second the page may ask for with `wall_frame`. `None`: they lie behind the page,
+    /// which leaves holes for them.
+    rate: Option<u32>,
     /// Why there are no pictures at all: `permission` (macOS) or `old`.
     note: Option<&'static str>,
 }
@@ -126,7 +127,7 @@ pub async fn wall_list(app: AppHandle) -> CmdResult<Wall> {
         let (ids, order, _) = grid_order(st, &[]);
         Ok(Wall {
             clients: sorted(sys::clients(), &ids, &order),
-            behind: cfg!(windows),
+            rate: sys::RATE,
             note: sys::note(),
         })
     })
@@ -134,7 +135,7 @@ pub async fn wall_list(app: AppHandle) -> CmdResult<Wall> {
 }
 
 /// The page is open: which pictures to show, and where. Until `wall_stop`, or a lock. Only for
-/// pictures that lie `behind` the page.
+/// pictures that lie behind the page.
 #[tauri::command(async)]
 pub fn wall_show(app: AppHandle, st: State<'_, AppState>, tiles: Vec<Tile>) -> CmdResult<()> {
     let gen = Gen::now(&st.lock_gen);

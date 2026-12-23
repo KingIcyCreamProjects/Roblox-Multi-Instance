@@ -135,6 +135,7 @@ export function App() {
           "autoToken",
           "snap",
           "watcherStatus",
+          "wall",
           "farm",
           "friendLink",
           "remoteStatus",

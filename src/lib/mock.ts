@@ -13,6 +13,7 @@ import {
   type RemoteTarget,
   type WatcherStatus,
 } from "./ipc";
+import { mockWall, mockWallCall, wallClient } from "./mockWall";
 import { useUi, type Route } from "@/app/store";
 import { useDiscover, type DiscoverTab } from "@/features/discover/shared";
 import { lastLaunchSet, saveLaunchSet } from "@/features/playbar/store";
@@ -47,7 +48,7 @@ const DEFAULTS: Record<string, unknown> = {
     reducedMotion: "system",
     christmas: "auto",
     snow: true,
-    tabOrder: ["home", "accounts", "discover", "automation", "devices", "settings"],
+    tabOrder: ["home", "accounts", "wall", "discover", "automation", "devices", "settings"],
   },
   vault: { autoLockMin: 15, lockOnSleep: true },
   geo: {
@@ -86,6 +87,7 @@ const DEFAULTS: Record<string, unknown> = {
   clients: { minimizeEverySec: 0, closeAfterMin: 0, closeScope: "instance", maxInstances: 0 },
   homelab: { export: false },
   antiAfk: { enabled: false, everyMin: 10, idleSec: 5 },
+  quiet: { enabled: false },
   watcher: {
     enabled: false,
     scanSec: 6,
@@ -470,6 +472,14 @@ if (import.meta.env.MODE !== "test") {
     rejoins: Math.max(0, 2 - i),
     down: i === 0,
   }));
+  // ?wall=6 shows six running clients, the last one started outside RMI
+  const walls = Number(params.get("wall"));
+  mockWall.clients = Array.from({ length: walls }, (_, i) =>
+    wallClient(i, i && i === walls - 1 ? undefined : accounts[i]),
+  );
+  mockWall.note = params.get("note") as typeof mockWall.note;
+  if (mockWall.clients[1])
+    mockWall.clients[1].blind = params.get("blind") as (typeof mockWall.clients)[0]["blind"];
   // ?check=1 shows a client that waits at the bot check
   mockWatcher.clients = accounts.slice(0, Number(params.get("check"))).map((a, i) => ({
     ...{ pid: 4000 + i, accountId: a.id, username: a.username, memoryMb: 900, title: a.username },
@@ -945,6 +955,13 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
       mockAlert.hint = link && link.slice(-4);
       return { ...mockAlert };
     }
+    case "wall_list":
+    case "wall_show":
+    case "wall_stop":
+    case "wall_front":
+    case "wall_frame":
+    case "wall_allow":
+      return mockWallCall(cmd, args);
     case "farm_summary":
       return mockFarm.rows;
     case "farm_clear":

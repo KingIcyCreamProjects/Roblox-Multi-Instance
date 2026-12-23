@@ -91,17 +91,17 @@ export function TitleBar({
     <header
       data-tauri-drag-region
       data-modal-pass
-      className="titlebar @container/bar grid h-[var(--titlebar-h)] shrink-0 grid-cols-[1fr_minmax(0,40rem)_1fr] items-center gap-3 px-7"
+      className="titlebar @container/bar grid h-[var(--titlebar-h)] shrink-0 grid-cols-[1fr_minmax(0,40rem)_1fr] has-[[data-wide]]:grid-cols-[1fr_minmax(0,44rem)_1fr] items-center gap-3 px-7"
       // macOS: clears the traffic lights (trafficLightPosition x 20, three 14 px buttons 20 px apart) + 12 px
       style={mac ? { paddingLeft: 86 } : undefined}
     >
       <div data-tauri-drag-region className="flex items-center gap-2 text-text-2">
         <Mark size={20} className="shrink-0 text-text-1" />
         {/* narrow window or big UI scale: keep the mark only, the tabs need the room for their
-            labels (all six fit beside the name from here on) */}
+            labels (all seven fit beside the name from here on) */}
         <span
           data-tauri-drag-region
-          className={clsx("text-13 whitespace-nowrap", !minimal && "@max-[66.5rem]/bar:hidden")}
+          className={clsx("text-13 whitespace-nowrap", !minimal && "@max-[76rem]/bar:hidden")}
         >
           {t("app.name")}
         </span>

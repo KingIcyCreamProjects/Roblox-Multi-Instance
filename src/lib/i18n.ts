@@ -8,6 +8,7 @@ import type { automationMessages } from "./i18n/automation";
 import type { importMessages } from "./i18n/import";
 import type { addMessages } from "./i18n/add";
 import type { gridMessages } from "./i18n/grid";
+import type { wallMessages } from "./i18n/wall";
 
 // Core English catalog loaded on cold boot; secondary screens register their slices on demand.
 export const coreMessages = {
@@ -16,6 +17,7 @@ export const coreMessages = {
   "nav.main": "Main",
   "nav.home": "Home",
   "nav.accounts": "Accounts",
+  "nav.wall": "Wall",
   "nav.discover": "Discover",
   "nav.automation": "Automation",
   "nav.settings": "Settings",
@@ -300,7 +302,8 @@ export type MsgKey =
   | keyof typeof automationMessages
   | keyof typeof importMessages
   | keyof typeof addMessages
-  | keyof typeof gridMessages;
+  | keyof typeof gridMessages
+  | keyof typeof wallMessages;
 
 /** The one UI locale; number and date formatting use it too. */
 export const LOCALE = "en";

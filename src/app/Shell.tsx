@@ -37,6 +37,7 @@ const AccountsScreen = lazyReady(() =>
 const AutomationPage = lazyReady(() =>
   import("@/features/automation/AutomationPage").then((m) => m.AutomationPage),
 );
+const WallPage = lazyReady(() => import("@/features/wall/WallPage").then((m) => m.WallPage));
 const Discover = lazyReady(() => import("@/features/discover/Discover").then((m) => m.Discover));
 const DevicesPage = lazyReady(() =>
   import("@/features/devices/DevicesPage").then((m) => m.DevicesPage),
@@ -220,6 +221,7 @@ let recoveredShown = false;
 const Page = memo(function Page({ page, autoOff }: { page: Route; autoOff: boolean }) {
   if (page === "home") return <Home />;
   if (page === "accounts") return <AccountsScreen />;
+  if (page === "wall") return <WallPage />;
   if (page === "automation" && !autoOff) return <AutomationPage />;
   if (page === "discover") return <Discover />;
   if (page === "devices") return <DevicesPage />;

@@ -1,6 +1,6 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import clsx from "clsx";
-import { Bot, Compass, House, MonitorSmartphone, Settings, Users } from "lucide-react";
+import { Bot, Compass, House, MonitorPlay, MonitorSmartphone, Settings, Users } from "lucide-react";
 import type { ComponentType, SyntheticEvent } from "react";
 import { useSettings } from "@/app/useSettings";
 import { Glider } from "@/components/ui/Glider";
@@ -16,6 +16,7 @@ type Item = {
 export const TAB_ITEMS: Record<Route, Item> = {
   home: { label: "nav.home", icon: House },
   accounts: { label: "nav.accounts", icon: Users },
+  wall: { label: "nav.wall", icon: MonitorPlay },
   discover: { label: "nav.discover", icon: Compass },
   automation: { label: "nav.automation", icon: Bot },
   devices: { label: "nav.devices", icon: MonitorSmartphone },
@@ -24,14 +25,20 @@ export const TAB_ITEMS: Record<Route, Item> = {
 
 export const DEFAULT_ORDER = Object.keys(TAB_ITEMS) as Route[];
 
-/** Saved order, cleaned: unknown and repeated entries dropped, missing tabs appended. */
+/** Saved order, cleaned: unknown and repeated entries dropped, a missing (new) tab goes behind
+ * the one it follows by default. */
 export function tabOrder(s: SettingsT | undefined): Route[] {
   return cleanTabOrder(s?.ui.tabOrder);
 }
 
 function cleanTabOrder(order: string[] | undefined): Route[] {
   const saved = (order ?? []).filter((r): r is Route => Object.hasOwn(TAB_ITEMS, r));
-  return [...new Set([...saved, ...DEFAULT_ORDER])];
+  const out = [...new Set(saved)];
+  DEFAULT_ORDER.forEach((r, i) => {
+    // never among the first two (Automation may be hidden): RMI opens on the tab they put first
+    if (!out.includes(r)) out.splice(Math.max(2, out.indexOf(DEFAULT_ORDER[i - 1]!) + 1), 0, r);
+  });
+  return out;
 }
 
 /** A tab that shows its label needs no tooltip repeating it (Radix skips a prevented event). */
@@ -49,6 +56,8 @@ export function Tabs({ automation }: { automation: boolean }) {
     <nav
       aria-label={t("nav.main")}
       inert={remoteOpen}
+      // seven tabs: the title bar makes more room
+      data-wide={automation || undefined}
       className={clsx(
         "glass-panel flex gap-0.5 rounded-full p-1 transition-opacity duration-[var(--dur-base)]",
         // blocked during a remote session: dimmed like the buttons beside it
@@ -80,7 +89,9 @@ export function Tabs({ automation }: { automation: boolean }) {
                 >
                   <Icon size={16} strokeWidth={1.75} />
                   {/* icon-only when the title bar's centre gets too narrow (window width, UI scale) */}
-                  <span className={automation ? "@max-[39rem]:sr-only" : "@max-[31.5rem]:sr-only"}>
+                  <span
+                    className={automation ? "@max-[43.5rem]:sr-only" : "@max-[36.5rem]:sr-only"}
+                  >
                     {t(label)}
                   </span>
                 </button>
