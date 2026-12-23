@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { t } from "@/lib/i18n";
-import { resetAccountsMock } from "@/lib/mock";
+import { mockCall, resetAccountsMock } from "@/lib/mock";
 import { Palette } from "./Palette";
 import { useUi } from "./store";
 
@@ -93,6 +93,18 @@ test("an aliased account is found by its username", async () => {
       name: new RegExp(t("palette.play", { name: "Kestrel main" })),
     }),
   ).toBeInTheDocument();
+});
+
+test("a name with the word as typed comes before letters picked from all over", async () => {
+  const u = userEvent.setup();
+  resetAccountsMock(6);
+  await mockCall("settings_set", { patch: { automation: { enabled: true } } });
+  wrap(false);
+  await u.keyboard("{Control>}k{/Control}");
+  expect(await screen.findByRole("option", { name: /Automation/ })).toBeInTheDocument();
+  await u.type(screen.getByRole("combobox"), "main"); // autoMAtIoN has the letters too
+  expect(screen.getAllByRole("option")[0]).toHaveTextContent("main");
+  await mockCall("settings_set", { patch: { automation: { enabled: false } } });
 });
 
 test("arrow keys keep the highlighted command scrolled into view", async () => {

@@ -330,7 +330,7 @@ function ConsoleView({ a }: { a: AutomationAccount }) {
             size={14}
             strokeWidth={1.75}
             aria-hidden
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-text-3"
+            className="pointer-events-none absolute top-1/2 left-[10px] -translate-y-1/2 text-text-3"
           />
           <input
             type="search"
