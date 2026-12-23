@@ -4,12 +4,14 @@ import {
   mockBus,
   type AccountView,
   type AddResult,
+  type AlertStatus,
   type Elsewhere,
   type FarmRow,
   type GameTile,
   type LaunchTarget,
   type PresenceState,
   type RemoteTarget,
+  type WatcherStatus,
 } from "./ipc";
 import { useUi, type Route } from "@/app/store";
 import { useDiscover, type DiscoverTab } from "@/features/discover/shared";
@@ -80,7 +82,7 @@ const DEFAULTS: Record<string, unknown> = {
     audio: true,
     syncAccounts: false,
   },
-  relaunch: { spacingSec: 9, defaultDelaySec: 60, checkInternet: true, usePresence: false },
+  relaunch: { spacingSec: 0, defaultDelaySec: 60, checkInternet: true, usePresence: false },
   clients: { minimizeEverySec: 0, closeAfterMin: 0, closeScope: "instance", maxInstances: 0 },
   homelab: { export: false },
   antiAfk: { enabled: false, everyMin: 10, idleSec: 5 },
@@ -174,6 +176,8 @@ export const mockImport = {
 };
 /** Farm summary (or `?farm=<accounts>` in the dev browser). */
 export const mockFarm = { rows: [] as FarmRow[] };
+export const mockWatcher: WatcherStatus = { running: false, clients: [], rules: [] };
+export const mockAlert: AlertStatus = { hint: null };
 export const mockRoblox = { bootstrapper: null as string | null };
 /** Test knobs (or `?ts=` / `?hl=` in the dev browser): Tailscale state and what Funnel does. */
 const TS = { installed: false, running: false, dnsName: null, funnelPort: null };
@@ -466,6 +470,12 @@ if (import.meta.env.MODE !== "test") {
     rejoins: Math.max(0, 2 - i),
     down: i === 0,
   }));
+  // ?check=1 shows a client that waits at the bot check
+  mockWatcher.clients = accounts.slice(0, Number(params.get("check"))).map((a, i) => ({
+    ...{ pid: 4000 + i, accountId: a.id, username: a.username, memoryMb: 900, title: a.username },
+    ...{ startedAt: 0, gameClient: true, lastServerEvent: null, atCheck: true },
+  }));
+  mockWatcher.running = mockWatcher.clients.length > 0;
   // a last-used set (Orbit, Kestrel) so Home's Play is live in browser dev
   if (!lastLaunchSet().length) saveLaunchSet(["acc-0", "acc-1"]);
   // ?route=discover&tab=servers&place=123 opens a screen directly in browser dev
@@ -921,9 +931,20 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
         { id: "10DE&2184&00005678", name: "NVIDIA GeForce GTX 1660" },
       ];
     case "watcher_status":
-      return { running: false, clients: [], rules: [] };
+      return structuredClone(mockWatcher);
     case "watcher_kill":
+    case "watcher_show":
+    case "alert_test":
       return;
+    case "alert_status":
+      return { ...mockAlert };
+    case "alert_set": {
+      const { link } = args as { link: string | null };
+      if (link && !link.startsWith("https://discord.com/api/webhooks/"))
+        throw "That is not a Discord webhook link.";
+      mockAlert.hint = link && link.slice(-4);
+      return { ...mockAlert };
+    }
     case "farm_summary":
       return mockFarm.rows;
     case "farm_clear":

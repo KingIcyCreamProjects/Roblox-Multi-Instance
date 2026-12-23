@@ -41,6 +41,7 @@ import { GROUPS, SECTIONS, get, type Item, type SectionId } from "./catalog";
 import { draftPatch, useDraft } from "./draft";
 import { lineCls, Row, Setting } from "./controls";
 import { TokenRows } from "@/features/automation/TokenSettings";
+import { AlertSection } from "./AlertSection";
 import { FriendExtras, FriendGate, ownerNameClash } from "./FriendSection";
 import { HomeLabSection } from "./HomeLabSection";
 import { RemoteExtras } from "./RemoteSection";
@@ -222,7 +223,12 @@ const sectionExtras: Partial<Record<SectionId, () => ReactNode>> = {
   control: () => <TokenRows />,
   friend: () => <FriendExtras />,
   remote: () => <RemoteExtras />,
-  watcher: () => <WatcherPanel />,
+  watcher: () => (
+    <>
+      <AlertSection />
+      <WatcherPanel />
+    </>
+  ),
   about: () => <About />,
 };
 

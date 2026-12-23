@@ -113,6 +113,7 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
       n("graphics.level", 1, 10, { cap: "clientHelpers", dep: ["graphics.set"] }),
       // Windows' per-app graphics choice, written for the exe each launch starts
       { path: "client.gpu", kind: "gpu", win: true },
+      b("client.closeFully", { win: true }),
       {
         path: "client.customSettingsPath",
         kind: "text",

@@ -99,7 +99,7 @@ test("lock clears pasted cookie text, toasts and cached account data", async () 
     useDraft.getState().edit("automation.port", 40000, 7810);
     qc.setQueryData(["autoToken"], "secret-token");
     qc.setQueryData(["snap"], { accounts: ["acc-1"] });
-    qc.setQueryData(["watcherStatus"], { running: true });
+    qc.setQueryData(["watcherStatus"], { running: true, clients: [] });
     qc.setQueryData(["friendLink"], "https://example.ts.net/");
     toast("shown at lock time");
   });

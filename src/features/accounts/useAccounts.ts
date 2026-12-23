@@ -184,6 +184,15 @@ export function useAccountEvents() {
             : t("watcher.reconnecting", { name: username }),
         ),
       ),
+      onEvent<{ username: string; rejoining: boolean }>(
+        "watcher://wrong-account",
+        ({ username: name, rejoining }) =>
+          toast(
+            namesHidden(qc)
+              ? t(rejoining ? "watcher.wrongAccountAnon" : "watcher.wrongAccountStopAnon")
+              : t(rejoining ? "watcher.wrongAccount" : "watcher.wrongAccountStop", { name }),
+          ),
+      ),
     ];
     return () => offs.forEach((f) => f());
   }, [qc]);

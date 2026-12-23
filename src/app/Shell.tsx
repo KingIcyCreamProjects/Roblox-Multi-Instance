@@ -19,6 +19,7 @@ import { UpdateBanner } from "@/features/updates/UpdateBanner";
 import { Palette } from "./Palette";
 import { Tabs, tabOrder } from "./Tabs";
 import { TitleBar } from "./TitleBar";
+import { CheckBar } from "./CheckBar";
 import { FarmCard } from "./FarmCard";
 import { Festive, isChristmas } from "./Festive";
 import { useSettings, useSetSettings } from "./useSettings";
@@ -318,6 +319,7 @@ export function Shell() {
         <main className="flex min-w-0 flex-1 flex-col">
           <ErrorBanner queryError={settingsErr ?? capsErr} retry={retry} />
           <UpdateBanner />
+          <CheckBar />
           <TosNote />
           {/* clipped: a page gliding in must not give its scroller a scrollbar for that moment,
               which squeezes the whole page and lets it snap back */}

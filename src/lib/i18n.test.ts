@@ -32,5 +32,5 @@ test("lazy i18n slices are disjoint and register every message on demand", async
       expect(t(k as MsgKey)).toBe(v);
     }
   }
-  expect(seen.size).toBe(1299);
+  expect(seen.size).toBe(1323);
 });

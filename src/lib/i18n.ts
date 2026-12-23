@@ -247,6 +247,17 @@ export const coreMessages = {
   "friend.addedAnon": "Your friend added an account",
   "watcher.reconnecting": "Reconnecting {name}",
   "watcher.reconnectingAnon": "Reconnecting an account",
+  "watcher.wrongAccount":
+    "The window of {name} was signed in as another account. Rejoining as {name}.",
+  "watcher.wrongAccountAnon":
+    "A window was signed in as another account. Rejoining as the right one.",
+  "watcher.wrongAccountStop":
+    "The window of {name} is signed in as another account. Close it and play {name} again.",
+  "watcher.wrongAccountStopAnon":
+    "A window is signed in as another account. Close it and play the right one again.",
+  "check.anon": "An account",
+  "check.waits": "waits at Roblox's bot check. RMI leaves its window alone until you answer.",
+  "check.show": "Show window",
   "vs.working": "Working…",
   "vs.backups.none": "No backups yet.",
   "vs.backups.err": "Could not list backups.",

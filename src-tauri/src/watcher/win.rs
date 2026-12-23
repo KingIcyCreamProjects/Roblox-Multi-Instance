@@ -1210,10 +1210,9 @@ impl Scanner {
                 };
                 let tell = |rejoining: bool| {
                     if lookup.unlocked() {
-                        let joined = t.account.as_ref().map(|a| &a.1);
                         let _ = app.emit(
                             "watcher://wrong-account",
-                            serde_json::json!({ "username": name, "joined": joined, "rejoining": rejoining }),
+                            serde_json::json!({ "username": name, "rejoining": rejoining }),
                         );
                     }
                 };

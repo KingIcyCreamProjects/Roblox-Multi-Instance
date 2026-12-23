@@ -115,7 +115,11 @@ export type WatcherClient = {
   /** false = Roblox desktop/tray app: listed, never closed */
   gameClient: boolean;
   lastServerEvent: number | null;
+  /** Roblox's bot check waits for the person in its window. */
+  atCheck: boolean;
 };
+/** Phone alert: the end of the saved Discord webhook link, null while there is none. */
+export type AlertStatus = { hint: string | null };
 export type WatcherRule = {
   id: "lowMemory" | "wrongTitle" | "noServer";
   enabled: boolean;
@@ -618,6 +622,12 @@ type Commands = {
   app_info: [Record<string, never>, AppInfo];
   watcher_status: [Record<string, never>, WatcherStatus];
   watcher_kill: [{ pid: number }, void];
+  /** Brings this one client's window to the front. */
+  watcher_show: [{ pid: number }, void];
+  alert_status: [Record<string, never>, AlertStatus];
+  /** null: forget the link. Rejects anything but a Discord webhook link. */
+  alert_set: [{ link: string | null }, AlertStatus];
+  alert_test: [Record<string, never>, void];
   /** What the accounts did while the window was away; empty: nothing to say. */
   farm_summary: [Record<string, never>, FarmRow[]];
   farm_clear: [Record<string, never>, void];
