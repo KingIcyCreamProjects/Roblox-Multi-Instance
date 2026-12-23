@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-back-seen"
+description = "Enables the update_back_seen command without any pre-configured scope."
+commands.allow = ["update_back_seen"]
+
+[[permission]]
+identifier = "deny-update-back-seen"
+description = "Denies the update_back_seen command without any pre-configured scope."
+commands.deny = ["update_back_seen"]

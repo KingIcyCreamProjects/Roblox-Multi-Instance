@@ -141,6 +141,14 @@ fn main() {
             "update_check",
             "update_install",
             "update_phase",
+            "presets_status",
+            "preset_start",
+            "preset_stop",
+            "problem_report",
+            "crash_pending",
+            "crash_asked",
+            "update_started",
+            "update_back_seen",
         ]),
     ))
     .expect("tauri build failed");

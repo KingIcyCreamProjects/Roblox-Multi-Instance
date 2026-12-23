@@ -569,7 +569,9 @@ async fn launch_one_in<H: Host>(
         None => (true, None),
     };
     let replace_prev = flag(&s, "/launch/replacePrevious");
-    let (fps, quality) = start_caps(acc.fps_cap, acc.graphics, &s);
+    // a preset's level beats the account's own while the preset has it
+    let level = crate::presets::graphics(id).or(acc.graphics);
+    let (fps, quality) = start_caps(acc.fps_cap, level, &s);
     let me = id.to_owned();
     let t = tracker.clone();
     let s2 = s.clone();
@@ -829,6 +831,7 @@ pub async fn launch_start(
 ) -> CmdResult<BatchId> {
     // Clearing a friend pause saves the vault: off the async worker.
     tauri::async_runtime::spawn_blocking(move || {
+        crate::presets::let_go(app.st(), &account_ids);
         let each = each.unwrap_or_default();
         start_batch_each(&app, account_ids, bar, use_bar_for_all, true, each)
     })
@@ -1089,7 +1092,7 @@ pub async fn launch_cancel(batch_id: String) -> CmdResult<()> {
     Ok(())
 }
 
-fn cancel(batch_id: &str) {
+pub(crate) fn cancel(batch_id: &str) {
     if let Some(t) = BATCHES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-crash-pending"
+description = "Enables the crash_pending command without any pre-configured scope."
+commands.allow = ["crash_pending"]
+
+[[permission]]
+identifier = "deny-crash-pending"
+description = "Denies the crash_pending command without any pre-configured scope."
+commands.deny = ["crash_pending"]

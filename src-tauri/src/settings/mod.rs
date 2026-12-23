@@ -16,7 +16,10 @@ pub fn defaults() -> Value {
         "tray": { "enabled": true },
         // `seen`: last app version whose update notes were shown (null: never)
         // `install`: an update found when RMI opens installs by itself
-        "updates": { "auto": true, "install": true, "seen": null },
+        // `early`: pre-releases too (crate::updates)
+        "updates": { "auto": true, "install": true, "early": false, "seen": null },
+        // Saved sets of accounts, a place and a clock (crate::presets).
+        "presets": [],
         "multi": { "enabled": true, "cookieLock": true },
         // Each client starts capped at 60 FPS and graphics level 1 (lightest); both changeable.
         "fps": { "unlock": true, "value": 60 },
@@ -28,7 +31,7 @@ pub fn defaults() -> Value {
         "presence": { "enabled": true, "intervalSec": 30 },
         "session": { "validateIntervalMin": 30 },
         "images": { "enabled": true },
-        "ui": { "showUsernames": true, "density": "comfortable", "scale": 100, "reducedMotion": "system", "christmas": "auto", "snow": true, "tabOrder": ["home", "accounts", "discover", "automation", "devices", "settings"] },
+        "ui": { "showUsernames": true, "density": "comfortable", "scale": 100, "reducedMotion": "system", "christmas": "auto", "snow": true, "tabOrder": ["home", "accounts", "discover", "presets", "automation", "devices", "settings"] },
         "vault": { "autoLockMin": 15, "lockOnSleep": true },
         // Opt-in: the default provider is plain HTTP and sees every server IP looked up.
         "geo": { "enabled": false, "urlTemplate": "http://ip-api.com/json/{ip}", "format": "{city}, {countryCode}" },
@@ -52,7 +55,8 @@ pub fn defaults() -> Value {
         "gridArrange": { "monitor": null, "order": [], "layout": { "type": "columns", "count": 3 } },
         "theme": "dark",
         "dev": { "enabled": false },
-        "onboarding": { "tosSeen": false, "trayToastSeen": false, "tourDone": false, "tourSeen": [] }
+        // `use`: the answer to the tour's first question, "" while nobody was asked
+        "onboarding": { "tosSeen": false, "trayToastSeen": false, "tourDone": false, "tourSeen": [], "use": "" }
     })
 }
 
@@ -100,7 +104,19 @@ const ENUMS: &[(&str, &[&str])] = &[
     ("/ui/reducedMotion", &["system", "on", "off"]),
     ("/ui/christmas", &["auto", "always", "never"]),
     ("/clients/closeScope", &["instance", "global"]),
+    (
+        "/onboarding/use",
+        &["", "one", "play", "farm", "switch", "custom"],
+    ),
 ];
+
+/// `v` is one of the fixed words setting `path` ("ui.density") may hold, not free text.
+pub fn is_choice(path: &str, v: &Value) -> bool {
+    let ptr = format!("/{}", path.replace('.', "/"));
+    ENUMS
+        .iter()
+        .any(|(p, words)| *p == ptr && v.as_str().is_some_and(|v| words.contains(&v)))
+}
 
 /// Ordered upgrades: `MIGRATIONS[n]` takes a version-n document to n+1.
 const MIGRATIONS: &[fn(&mut Value)] = &[
@@ -201,6 +217,9 @@ pub fn normalize(v: &Value) -> Value {
         if !(x.is_null() || x.is_string()) {
             *x = Value::Null;
         }
+    }
+    if let Some(x) = out.get_mut("presets") {
+        *x = crate::presets::clean(x);
     }
     if let Some(x) = out.pointer_mut("/client/gpu") {
         *x = json!(gpu_id(x.as_str().unwrap_or_default()));

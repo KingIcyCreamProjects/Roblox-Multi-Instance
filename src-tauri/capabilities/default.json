@@ -152,6 +152,14 @@
     "allow-account-open-site",
     "allow-update-check",
     "allow-update-install",
-    "allow-update-phase"
+    "allow-update-phase",
+    "allow-presets-status",
+    "allow-preset-start",
+    "allow-preset-stop",
+    "allow-problem-report",
+    "allow-crash-pending",
+    "allow-crash-asked",
+    "allow-update-started",
+    "allow-update-back-seen"
   ]
 }

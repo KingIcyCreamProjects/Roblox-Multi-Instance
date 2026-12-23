@@ -327,6 +327,19 @@ pub(super) fn after_scan(app: &AppHandle, now: i64, s: &Seen) {
     });
 }
 
+/// Something else worth a look at the phone, if a link is saved.
+pub(crate) fn say(app: &AppHandle, text: String) {
+    let h = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let saved = crate::commands::blocking(&h, |st| Ok(link(st))).await;
+        if let Ok(Some(l)) = saved {
+            if let Err((e, _)) = post(&l, &text).await {
+                log::warn!("phone alert not sent: {e}");
+            }
+        }
+    });
+}
+
 #[derive(Serialize)]
 pub struct AlertStatus {
     /// The end of the saved link, so the owner knows which one it is.

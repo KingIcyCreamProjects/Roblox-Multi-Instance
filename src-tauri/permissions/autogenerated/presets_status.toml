@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-presets-status"
+description = "Enables the presets_status command without any pre-configured scope."
+commands.allow = ["presets_status"]
+
+[[permission]]
+identifier = "deny-presets-status"
+description = "Denies the presets_status command without any pre-configured scope."
+commands.deny = ["presets_status"]

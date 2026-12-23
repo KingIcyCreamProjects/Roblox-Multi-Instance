@@ -12,11 +12,14 @@ pub mod launch;
 pub mod logging;
 pub mod paths;
 pub mod platform;
+mod presets;
 pub mod remote;
+mod report;
 pub mod roblox;
 pub mod settings;
 pub mod shell;
 pub mod tools;
+mod updates;
 pub mod vault;
 pub mod watcher;
 
@@ -165,6 +168,8 @@ pub fn run() {
         None => paths::AppPaths::resolve(portable),
     };
     install_panic_hook(paths.logs.clone());
+    // Before anything that could fail: this may put the version before back and never return.
+    updates::boot(&paths.root);
     let loaded = settings::load(&paths.settings());
     // The logger only exists once the builder runs, so replay startup problems in `.setup()`.
     let mut startup: Vec<String> = paths.problems.clone();
@@ -370,6 +375,14 @@ pub fn run() {
             watcher::alert::alert_status,
             watcher::alert::alert_set,
             watcher::alert::alert_test,
+            presets::presets_status,
+            presets::preset_start,
+            presets::preset_stop,
+            report::problem_report,
+            report::crash_pending,
+            report::crash_asked,
+            updates::update_started,
+            updates::update_back_seen,
             commands::farm_summary,
             commands::farm_clear,
             accounts::cmds::accounts_list,
@@ -452,6 +465,7 @@ pub fn run() {
             }
             backend.set_host(app.handle().clone());
             antiafk::spawn(app.handle().clone());
+            presets::spawn(app.handle().clone());
             homelab::spawn(app.handle().clone());
             let hub = automation.ctx.hub.clone();
             let handle = app.handle().clone();
@@ -567,6 +581,7 @@ pub fn run() {
                     tauri::async_runtime::block_on(shell::shutdown(app));
                     // RMI's graphics / FPS override must not outlive RMI
                     commands::restore_basic_settings(&app.state::<AppState>(), true);
+                    updates::left(&app.state::<AppState>().paths.root);
                 }
                 // macOS: Dock icon click with the window hidden in the menu bar
                 #[cfg(target_os = "macos")]

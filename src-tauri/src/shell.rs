@@ -56,6 +56,7 @@ pub fn update_phase() -> Phase {
 /// Submenu entries as (menu id, label). Empty = submenu disabled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
+    pub presets: Vec<(String, String)>,
     pub recents: Vec<(String, String)>,
     pub favorites: Vec<(String, String)>,
 }
@@ -69,6 +70,13 @@ static GUARDS_READY: AtomicBool = AtomicBool::new(false);
 /// Startup finished taking multi-instance/cookie guards; login autostart may proceed.
 pub fn signal_guards_ready() {
     GUARDS_READY.store(true, Ordering::Release);
+}
+
+/// The start-up work is done, and no update is about to restart RMI: launches by themselves may go.
+pub fn may_launch() -> bool {
+    GUARDS_READY.load(Ordering::Acquire)
+        && START_CHECKED.load(Ordering::SeqCst)
+        && !update_installing()
 }
 
 /// Windows menus treat `&` as a mnemonic marker.
@@ -85,6 +93,7 @@ fn text(s: &str) -> String {
 pub fn model(locked: bool, hide: bool, recents: &[Recent], accounts: &[Account]) -> Model {
     if locked {
         return Model {
+            presets: vec![],
             recents: vec![],
             favorites: vec![],
         };
@@ -103,6 +112,7 @@ pub fn model(locked: bool, hide: bool, recents: &[Recent], accounts: &[Account])
         .to_string()
     };
     Model {
+        presets: vec![],
         recents: recents
             .iter()
             .take(MAX_ITEMS)
@@ -154,8 +164,12 @@ fn just_installed(app: &AppHandle, on: bool, at_start: bool) {
 
 fn model_now(app: &AppHandle) -> (bool, Model) {
     let st = app.state::<AppState>();
-    let hide =
-        crate::settings::names_hidden(&st.settings.lock().unwrap_or_else(|e| e.into_inner()));
+    let (hide, presets) = {
+        let s = st.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let hide = crate::settings::names_hidden(&s);
+        let named = crate::presets::tray(&s, hide).into_iter();
+        (hide, named.map(|(id, l)| (id, text(&l))).collect())
+    };
     let accounts: Option<Vec<Account>> = {
         let g = st.vault.lock().unwrap_or_else(|e| e.into_inner());
         g.as_ref().map(|v| v.payload().accounts.clone())
@@ -164,13 +178,15 @@ fn model_now(app: &AppHandle) -> (bool, Model) {
         return (
             true,
             Model {
+                presets: vec![],
                 recents: vec![],
                 favorites: vec![],
             },
         );
     };
     let recents = crate::launch::recents::list(&crate::launch::launcher::library(&st), MAX_ITEMS);
-    (false, model(false, hide, &recents, &accounts))
+    let m = model(false, hide, &recents, &accounts);
+    (false, Model { presets, ..m })
 }
 
 fn build_menu_from(app: &AppHandle, locked: bool, m: &Model) -> tauri::Result<Menu<tauri::Wry>> {
@@ -191,6 +207,7 @@ fn build_menu_from(app: &AppHandle, locked: bool, m: &Model) -> tauri::Result<Me
                 .build(app)?,
         )
         .separator()
+        .item(&sub("Presets", &m.presets)?)
         .item(&sub("Recent destinations", &m.recents)?)
         .item(&sub("Favorite accounts", &m.favorites)?)
         .separator()
@@ -375,6 +392,8 @@ fn on_menu(app: &AppHandle, id: &str) {
                 play(json!({ "placeId": p }));
             } else if let Some(a) = id.strip_prefix("f:") {
                 play(json!({ "accountId": a }));
+            } else if let Some(p) = id.strip_prefix("p:") {
+                play(json!({ "presetId": p }));
             }
         }
     }
@@ -418,8 +437,8 @@ pub async fn on_settings(app: &AppHandle, patch: &Value) -> CmdResult<()> {
     if patch.get("tray").is_some() {
         sync_tray(app);
     }
-    if patch.pointer("/ui/showUsernames").is_some() {
-        schedule_refresh(app); // favorites' labels
+    if patch.pointer("/ui/showUsernames").is_some() || patch.get("presets").is_some() {
+        schedule_refresh(app); // favorites' labels, the presets
     }
     // E2E instance: never touch the real OS login item or the update server.
     if crate::paths::override_dir().is_some() {
@@ -446,7 +465,9 @@ pub async fn on_settings(app: &AppHandle, patch: &Value) -> CmdResult<()> {
         .await
         .map_err(|e| format!("internal error: {e}"))??;
     }
-    if patch.pointer("/updates/auto") == Some(&Value::Bool(true))
+    // just switched on, or the other feed: look now
+    if (patch.pointer("/updates/auto") == Some(&Value::Bool(true))
+        || patch.pointer("/updates/early").is_some() && flag(app, "/updates/auto"))
         && !app.state::<AppState>().portable
     {
         let h = app.clone();
@@ -537,10 +558,7 @@ fn login_launch(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         // An update found at start installs first: its restart does the launching. Also wait for
         // startup multi-instance guards before launching any Roblox client.
-        while !GUARDS_READY.load(Ordering::Acquire)
-            || !START_CHECKED.load(Ordering::SeqCst)
-            || update_installing()
-        {
+        while !may_launch() {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
         // ponytail: one batch, no retry of an account that fails; 5 s polls for 10 min
@@ -737,8 +755,21 @@ async fn check(app: &AppHandle) -> Result<Option<String>, String> {
     // The plugin sets no timeout: a stalled connection would hang the check, or hold the
     // install slot (and block Automation start) for the whole session. Idle limits, not a
     // total one, so a slow but moving download still finishes. The found Update keeps them.
-    let u = app
+    let root = app.state::<AppState>().paths.root.clone();
+    let bad = crate::updates::bad(&root);
+    let mut b = app
         .updater_builder()
+        // the one that did not start here is not offered a second time
+        .version_comparator(move |now, new| {
+            new.version > now && bad.as_deref() != Some(&*new.version.to_string())
+        });
+    if flag(app, "/updates/early") {
+        let feeds = crate::updates::early_feeds().await;
+        if !feeds.is_empty() {
+            b = b.endpoints(feeds).map_err(|e| e.to_string())?;
+        }
+    }
+    let u = b
         .configure_client(|b| {
             b.connect_timeout(std::time::Duration::from_secs(15))
                 .read_timeout(std::time::Duration::from_secs(30))
@@ -867,6 +898,10 @@ async fn install_held(
         if cfg!(windows) {
             // Windows exits inside u.install(): never leave a copied secret on the clipboard.
             crate::accounts::cmds::clear_secret_clip(&a.state::<AppState>().accounts);
+        }
+        // The way back, should the new version not start. Without one the update still goes on.
+        if let Err(e) = crate::updates::keep(&a.state::<AppState>().paths.root) {
+            log::warn!("this version could not be kept for the way back: {e}");
         }
         // Set before install: Windows relaunches from inside it.
         just_installed(&a, true, at_start);
