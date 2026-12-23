@@ -515,8 +515,11 @@ test("a failed automation_notice_take is logged, not thrown", async () => {
   vi.restoreAllMocks();
 });
 
-test("Stop calls automation_stop, and a LAN notice shows while LAN access is on", async () => {
-  const status = { wsRunning: true, apiRunning: false, wsPort: 7810, apiPort: 7811, lan: true };
+test("Stop calls automation_stop, and the strip says who else can connect", async () => {
+  const status = {
+    ...{ wsRunning: true, apiRunning: false, wsPort: 7810, apiPort: 7811 },
+    ...{ scope: "lan", tailscale: null },
+  };
   const spy = vi
     .spyOn(ipc, "call")
     .mockImplementation(((cmd: string) =>
@@ -536,6 +539,11 @@ test("Stop calls automation_stop, and a LAN notice shows while LAN access is on"
     </QueryClientProvider>,
   );
   expect(await screen.findByText(t("auto.lan"))).toBeInTheDocument();
+  const tail = { ...status, scope: "tailscale" };
+  act(() => void qc.setQueryData(["autoStatus"], tail));
+  expect(await screen.findByText(t("auto.tailscaleWait"))).toBeInTheDocument();
+  act(() => void qc.setQueryData(["autoStatus"], { ...tail, tailscale: "100.101.2.3" }));
+  expect(await screen.findByText(t("auto.tailscale", { ip: "100.101.2.3" }))).toBeInTheDocument();
   await u.click(screen.getByRole("button", { name: t("auto.stop") }));
   expect(spy).toHaveBeenCalledWith("automation_stop");
   spy.mockRestore();

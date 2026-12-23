@@ -171,6 +171,7 @@ pub fn take_for_lock(slot: &Mutex<Option<Vault>>, gen: &AtomicU64) -> Option<Vau
 pub fn lock(app: &tauri::AppHandle) {
     use tauri::{Emitter, Manager};
     let st = app.state::<crate::AppState>();
+    let keep = crate::watcher::kept::wanted(&st);
     // Record the lock and run all non-blocking leaf teardown under `st.vault` so a fast
     // concurrent unlock cannot have its new streams, batches, or runtime state wiped by an
     // older lock finishing late.
@@ -185,6 +186,10 @@ pub fn lock(app: &tauri::AppHandle) {
             crate::discover::cancel_streams(|_| true);
             // and launch batches, so no account past the lock gets launched
             crate::launch::launcher::cancel_all();
+            if keep {
+                let launched = |id: &str| st.automation.own_busy(id);
+                st.watcher.keep(v.payload(), launched);
+            }
             st.roblox.clear_csrf();
             let clip_seq = st.accounts.on_lock_mem();
             Some((v, clip_seq, gen_after))
@@ -632,7 +637,7 @@ mod tests {
         assert!(!clients_running(&st), "its client is not running");
         // The watcher closed the last client and its reconnect waits (network, a fullscreen
         // game): a lock now would end it for good.
-        let waiting = crate::watcher::Rejoining::start();
+        let waiting = crate::watcher::Rejoining::start("A");
         assert!(clients_running(&st), "a reconnect is under way");
         drop(waiting);
         assert!(!clients_running(&st));

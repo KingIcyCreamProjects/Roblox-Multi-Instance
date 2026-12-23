@@ -3,8 +3,10 @@
 pub mod backend;
 pub mod clients;
 pub mod http;
+mod live;
 pub mod protocol;
 pub mod relaunch;
+pub mod scope;
 pub mod ws;
 
 use crate::roblox::api::quicklogin::{Created as QuickCode, Status as QuickStatus};
@@ -14,6 +16,7 @@ use crate::vault::oswrap::OsWrap;
 /// Friend add still allowed (adding on, remote on, same pending add).
 pub type AddGate = Arc<dyn Fn() -> bool + Send + Sync>;
 use protocol::ApiError;
+use scope::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -76,6 +79,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn list_accounts(&self) -> ApiResult<Vec<ApiAccount>>;
     async fn get_account(&self, name: &str) -> ApiResult<ApiAccount>;
     async fn presence(&self, name: &str) -> ApiResult<Value>;
+    /// `{vaultLocked, accounts: [{name, alias, state, game, since, reason}]}` (see `live`).
+    async fn status(&self) -> ApiResult<Value>;
+    async fn restart(&self, name: &str) -> ApiResult<()>;
     async fn launch(&self, name: &str, req: LaunchReq) -> ApiResult<String>;
     async fn launch_status(&self, id: &str) -> ApiResult<Value>;
     async fn patch_account(&self, name: &str, patch: Patch) -> ApiResult<ApiAccount>;
@@ -150,6 +156,12 @@ impl Backend for NullBackend {
     async fn presence(&self, name: &str) -> ApiResult<Value> {
         Err(no_account(name))
     }
+    async fn status(&self) -> ApiResult<Value> {
+        Ok(serde_json::json!({ "vaultLocked": true, "accounts": [] }))
+    }
+    async fn restart(&self, name: &str) -> ApiResult<()> {
+        Err(no_account(name))
+    }
     async fn launch(&self, _: &str, _: LaunchReq) -> ApiResult<String> {
         Err(ApiError::new(
             501,
@@ -218,18 +230,22 @@ pub struct Status {
     pub api_running: bool,
     pub ws_port: u16,
     pub api_port: u16,
-    pub lan: bool,
+    pub scope: Scope,
+    /// The Tailscale address they also listen on (`Scope::Tailscale`); none yet: Tailscale is
+    /// not up.
+    pub tailscale: Option<Ipv4Addr>,
 }
 
-type Net = (u16, u16, bool);
+type Net = (u16, u16, Scope);
 
 struct Running {
     cfg: Net,
     ws: SocketAddr,
     api: SocketAddr,
     stops: Vec<oneshot::Sender<()>>,
-    /// `[ws, api]` serve tasks; finished = that server is down.
+    /// `[ws, api]` serve tasks, and the one for the Tailscale address; finished = down.
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    tailscale: scope::Bound,
 }
 
 impl Running {
@@ -241,7 +257,7 @@ impl Running {
 /// Wait this long for a stopped server to release its port, then abort it.
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Allowed `Host` header names when LAN is off (DNS-rebinding guard).
+/// Allowed `Host` header names for this PC (DNS-rebinding guard).
 const LOOPBACK_HOSTS: &[&str] = &["127.0.0.1", "localhost", "[::1]"];
 
 /// Strict loopback `Host` header check (parsed as URL authority, rejecting userinfo/paths/bad ports).
@@ -257,8 +273,8 @@ fn is_loopback_host(raw: &str) -> bool {
     })
 }
 
-/// Both servers: refuse browser origins (in-game/script clients send none or `null`),
-/// and, unless LAN is on, any `Host` that is not loopback.
+/// Both servers: refuse browser origins (in-game/script clients send none or `null`), and any
+/// `Host` and peer that `net.scope` leaves out.
 pub(crate) async fn guard(
     axum::extract::State(ctx): axum::extract::State<Ctx>,
     req: axum::extract::Request,
@@ -271,18 +287,27 @@ pub(crate) async fn guard(
         .get_all(ORIGIN)
         .iter()
         .any(|v| v.as_bytes() != b"null");
-    let host_ok = req.headers().get_all(HOST).iter().count() == 1
-        && req
-            .headers()
-            .get(HOST)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(is_loopback_host);
+    let scope = {
+        let s = ctx.settings.lock();
+        Scope::of(&s.unwrap_or_else(PoisonError::into_inner))
+    };
+    let mut hosts = req.headers().get_all(HOST).iter();
+    let host = hosts.next().and_then(|v| v.to_str().ok());
+    let host = host.filter(|_| hosts.next().is_none());
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|p| p.0.ip());
     if origin_bad {
         return ApiError::new(403, "forbidden_origin", "Browser origins are not allowed")
             .into_response();
     }
-    if !host_ok && !ctx.flag("/net/allowLan") {
-        return ApiError::new(403, "forbidden_host", "Host must be loopback").into_response();
+    if !scope.host_ok(host) || !scope.peer_ok(peer) {
+        let m = match scope {
+            Scope::Tailscale => "Only this PC and your Tailscale devices may connect",
+            _ => "Only this PC may connect",
+        };
+        return ApiError::new(403, "forbidden_host", m).into_response();
     }
     next.run(req).await
 }
@@ -297,7 +322,7 @@ pub struct Automation {
     /// stay off them until a user's launch.
     handed: Mutex<HashSet<String>>,
     running: tokio::sync::Mutex<Option<Running>>,
-    /// The ports/LAN a wanted bind (Start, startup, resume, a rebind) last failed on: a settings
+    /// The ports/scope a wanted bind (Start, startup, resume, a rebind) last failed on: a settings
     /// save that changes them retries it. Cleared by Stop, a disable, or a good bind.
     failed: Mutex<Option<Net>>,
     /// The saved token was loaded, saved or given up on this session (once only).
@@ -534,8 +559,11 @@ impl Automation {
                 .and_then(|v| u16::try_from(v).ok())
                 .unwrap_or(d)
         };
-        let lan = s.pointer("/net/allowLan") == Some(&Value::Bool(true));
-        (port("/ws/port", 7810), port("/api/port", 7811), lan)
+        (
+            port("/ws/port", 7810),
+            port("/api/port", 7811),
+            Scope::of(&s),
+        )
     }
 
     fn status_of(&self, run: &Option<Running>) -> Status {
@@ -545,16 +573,18 @@ impl Automation {
                 api_running: !r.tasks[1].is_finished(),
                 ws_port: r.ws.port(),
                 api_port: r.api.port(),
-                lan: r.cfg.2,
+                scope: r.cfg.2,
+                tailscale: *r.tailscale.lock().unwrap_or_else(PoisonError::into_inner),
             },
             None => {
-                let (ws_port, api_port, lan) = self.net();
+                let (ws_port, api_port, scope) = self.net();
                 Status {
                     ws_running: false,
                     api_running: false,
                     ws_port,
                     api_port,
-                    lan,
+                    scope,
+                    tailscale: None,
                 }
             }
         }
@@ -564,7 +594,7 @@ impl Automation {
         self.status_of(&*self.running.lock().await)
     }
 
-    /// Bind both servers (loopback unless `net.allowLan`). No-op if already running.
+    /// Bind both servers for `net.scope`. No-op if already running.
     /// Checks `automation.enabled` under the run lock: a disable saved before this call
     /// wins (its `reconcile` either ran already or waits and then stops).
     pub async fn start(&self) -> Result<Status, String> {
@@ -601,8 +631,8 @@ impl Automation {
     }
 
     /// After a settings change: stop when automation got disabled, rebind when
-    /// ports or the LAN toggle changed or one server died, or bind again after a failed
-    /// bind once ports or LAN changed. Does nothing while stopped.
+    /// ports or `net.scope` changed or one server died, or bind again after a failed
+    /// bind once ports or scope changed. Does nothing while stopped.
     pub async fn reconcile(&self) -> Result<(), String> {
         let mut run = self.running.lock().await;
         let failed = *self.failed();
@@ -660,7 +690,7 @@ impl Automation {
 
     async fn bind(&self) -> Result<Running, String> {
         let cfg = self.net();
-        let ip = if cfg.2 {
+        let ip = if cfg.2 == Scope::Lan {
             Ipv4Addr::UNSPECIFIED
         } else {
             Ipv4Addr::LOCALHOST
@@ -699,8 +729,21 @@ impl Automation {
                 changed.notify_one(); // a crash leaves it degraded: the status page must say
             }));
         }
-        if cfg.2 {
-            log::warn!("automation servers listening on all interfaces (LAN enabled)");
+        let tailscale = scope::Bound::default();
+        match cfg.2 {
+            Scope::Lan => log::warn!("automation servers open to the whole network"),
+            Scope::Tailscale => {
+                let (tx, rx) = oneshot::channel::<()>();
+                stops.push(tx);
+                tasks.push(tokio::spawn(scope::listen(
+                    self.ctx.clone(),
+                    (ws.port(), api.port()),
+                    tailscale.clone(),
+                    self.status_changed.clone(),
+                    rx,
+                )));
+            }
+            Scope::Pc => {}
         }
         log::info!("automation servers on {ws} (control) and {api} (API)");
         self.status_changed.notify_one();
@@ -710,6 +753,7 @@ impl Automation {
             api,
             stops,
             tasks,
+            tailscale,
         })
     }
 }
@@ -751,6 +795,12 @@ pub(crate) mod testkit {
         }
         async fn presence(&self, name: &str) -> ApiResult<Value> {
             find(name).map(|_| json!({ "state": "online" }))
+        }
+        async fn status(&self) -> ApiResult<Value> {
+            Ok(json!({ "vaultLocked": false, "accounts": [] }))
+        }
+        async fn restart(&self, name: &str) -> ApiResult<()> {
+            find(name).map(|_| ())
         }
         async fn launch(&self, name: &str, _: LaunchReq) -> ApiResult<String> {
             find(name).map(|_| "L1".into())
@@ -799,10 +849,10 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn lan_off_binds_loopback_and_stop_works() {
+    async fn this_pc_only_binds_loopback_and_stop_works() {
         let a = testkit::automation(serde_json::json!({}));
         let s = a.start().await.unwrap();
-        assert!(s.ws_running && s.api_running && !s.lan);
+        assert!(s.ws_running && s.api_running && s.scope == Scope::Pc);
         {
             let g = a.running.lock().await;
             let r = g.as_ref().unwrap();

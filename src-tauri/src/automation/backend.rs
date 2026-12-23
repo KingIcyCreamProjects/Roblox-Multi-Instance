@@ -48,12 +48,12 @@ impl<H: Host> AppBackend<H> {
     }
 }
 
-fn locked() -> ApiError {
+pub(super) fn locked() -> ApiError {
     ApiError::new(423, "vault_locked", "Unlock the vault first")
 }
 
 /// Map an IPC error string to an API error.
-fn cmd_err(e: String) -> ApiError {
+pub(super) fn cmd_err(e: String) -> ApiError {
     use crate::launch::launcher::{AT_CHECK, FRIEND_PAUSED, HANDED_OVER};
     if e == LOCKED || e == WAS_LOCKED {
         locked()
@@ -154,6 +154,17 @@ impl<H: Host> Backend for AppBackend<H> {
             .get(&id)
             .cloned();
         Ok(json!({ "presence": p }))
+    }
+
+    async fn status(&self) -> ApiResult<Value> {
+        let h = self.h()?.clone();
+        tokio::task::spawn_blocking(move || super::live::status(&h))
+            .await
+            .map_err(friend::internal)?
+    }
+
+    async fn restart(&self, name: &str) -> ApiResult<()> {
+        super::live::restart(self.h()?, name).await
     }
 
     async fn launch(&self, name: &str, req: LaunchReq) -> ApiResult<String> {

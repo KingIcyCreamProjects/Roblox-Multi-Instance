@@ -38,7 +38,7 @@ test("rows only some OSes can act on carry the matching capability and dependenc
   for (const p of ["watcher.closeWrongTitle", "watcher.expectedTitle", "watcher.saveWindowRects"])
     expect(it(p).cap, p).toBe("windowRect");
   // the client helpers and the control section only run while Automation is on
-  for (const p of ["clients.maxInstances", "clients.closeAfterMin", "ws.port", "net.allowLan"])
+  for (const p of ["clients.maxInstances", "clients.closeAfterMin", "ws.port", "net.scope"])
     expect(it(p).dep, p).toContain("automation.enabled");
   expect(it("friend.username").max).toBe(32);
 });

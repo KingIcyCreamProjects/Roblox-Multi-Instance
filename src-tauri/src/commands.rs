@@ -407,7 +407,10 @@ pub async fn settings_set(
     if patch.get("multi").is_some() {
         state_changed(&app, &["roblox"]); // multiActive / cookieLockActive moved
     }
-    if patch.get("watcher").is_some() || patch.pointer("/ui/showUsernames").is_some() {
+    if patch.get("watcher").is_some()
+        || patch.get("antiAfk").is_some()
+        || patch.pointer("/ui/showUsernames").is_some()
+    {
         crate::watcher::reconcile(&app);
     }
     #[cfg(windows)]
@@ -437,7 +440,7 @@ pub async fn settings_set(
         if next.pointer("/automation/enabled") == Some(&Value::Bool(true)) {
             token_ready(&app).await;
         }
-        // Ports / LAN / enabled may have changed: rebind or stop the automation servers.
+        // Ports / who may connect / enabled may have changed: rebind or stop the automation servers.
         let r = state.automation.reconcile().await;
         state_changed(&app, &["autoStatus"]); // running or not, on whichever path
         r
@@ -1538,6 +1541,8 @@ pub struct VaultStatus {
     remember_active: bool,
     /// Locked and the file header can't be read: offer backup recovery.
     damaged: bool,
+    /// Locked: this many running accounts still rejoin (`watcher::kept`).
+    kept: usize,
 }
 
 /// No OS store / keyring access here: header prefix read + cache prefix only (off async workers).
@@ -1562,6 +1567,7 @@ pub async fn vault_status(app: tauri::AppHandle) -> CmdResult<VaultStatus> {
             mode: open_mode.or(header_mode),
             remember_active: vault::cache_active(&state.paths.dk_cache(), vault::now_unix()),
             damaged: exists && unreadable,
+            kept: state.watcher.kept(),
         })
     })
     .await
@@ -1628,6 +1634,7 @@ pub async fn vault_create(
 fn on_vault_unlocked(app: &tauri::AppHandle) {
     let st = app.state::<AppState>();
     crate::vault::wake_autolock();
+    st.watcher.unkeep();
     st.accounts.wake_sync();
     st.automation.wake_relaunch();
     crate::remote::viewer::wake_push();

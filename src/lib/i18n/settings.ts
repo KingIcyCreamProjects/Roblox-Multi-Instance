@@ -58,6 +58,11 @@ export const settingsMessages = {
     "After a game Roblox stays by the clock and starts with Windows. This ends both, and never touches a game that runs or starts.",
   "set.client.customSettingsPath": "Client settings file",
   "set.client.customSettingsPath.d": "Your own Roblox settings file. Empty uses the default.",
+  "set.antiAfk.rejoin": "AFK without clicks",
+  "set.antiAfk.rejoin.d":
+    "Nothing clicks. When Roblox kicks an idle account after 20 minutes, RMI puts it right back. Only accounts RMI started.",
+  "set.antiAfk.rejoin.warn":
+    "Costs about 30 seconds 3 times an hour. A new window opens, maybe in another server.",
   "set.antiAfk.enabled": "Anti-AFK",
   "set.antiAfk.enabled.d":
     "While you are away, clicks the chat button in every Roblox so the 20 minute idle kick never hits. Each window gets the focus for half a second.",
@@ -82,7 +87,8 @@ export const settingsMessages = {
   "set.vault.autoLockMin.d":
     "Idle time before the vault locks. 0 never locks. Waits while Roblox is open and auto-reconnect or friend remote is on.",
   "set.vault.lockOnSleep": "Lock on sleep",
-  "set.vault.lockOnSleep.d": "Lock when the computer sleeps, and on Windows when you lock the PC.",
+  "set.vault.lockOnSleep.d":
+    "Lock when the computer sleeps, and on Windows when you lock the PC. With auto-reconnect on, accounts that are playing still rejoin.",
   "set.geo.enabled": "Server region lookup",
   "set.geo.enabled.d": "Show server regions. Sends server addresses to the URL below.",
   "set.geo.urlTemplate": "Lookup URL",
@@ -107,8 +113,9 @@ export const settingsMessages = {
   "set.api.enableSocial.d": "Programs may use friends and online status.",
   "set.api.enableSecrets": "Allow secrets",
   "set.api.enableSecrets.d": "Programs may read logins and tokens. High risk.",
-  "set.net.allowLan": "Allow other devices",
-  "set.net.allowLan.d": "Let other devices on your network connect.",
+  "set.net.scope": "Who can connect",
+  "set.net.scope.d":
+    "This computer always can. Tailscale adds only your own devices, the whole network adds everyone on it who has the token.",
   "set.friend.enabled": "Let a friend control accounts",
   "set.friend.enabled.d":
     "A friend who logs in can disconnect and reconnect only the accounts you allow.",
@@ -308,6 +315,9 @@ export const settingsMessages = {
   "set.watcher.waitForGame": "Wait while a game is in front",
   "set.watcher.waitForGame.d":
     "Hold a reconnect while a fullscreen app is in front, so it cannot take the focus.",
+  "set.history.enabled": "Account history",
+  "set.history.enabled.d":
+    "Hours played and every drop per account, for 5 weeks, on this computer only. On Mondays you get a recap.",
   "alert.title": "Phone alert",
   "alert.d":
     "One short Discord message when an account drops out and stays out for 3 minutes, when it waits at Roblox's bot check, when it is back, and when a preset could not start.",
@@ -383,6 +393,9 @@ export const settingsMessages = {
   "opt.never": "Off",
   "opt.gpuAuto": "Let Windows decide",
   "opt.gpuGone": "Saved card not found: Windows decides",
+  "opt.pc": "This computer only",
+  "opt.tailscale": "My Tailscale devices",
+  "opt.lan": "The whole network",
   "opt.instance": "Per instance",
   "opt.global": "All clients",
   "sec.general": "Launch and startup",
@@ -425,8 +438,6 @@ export const settingsMessages = {
   "settings.managedBy": "Managed by {name}.",
   "settings.chooseFile": "Choose file",
   "settings.jsonFiles": "JSON files",
-  "settings.lanWarn":
-    "Anyone on your network with the token can control RMI. Leave off unless needed.",
   "settings.about.version": "Version {v}",
   "settings.about.data": "Data folder",
   "settings.about.openData": "Open data folder",

@@ -38,7 +38,9 @@ pub fn defaults() -> Value {
         "automation": { "enabled": false },
         "ws": { "port": 7810, "startOnLaunch": false },
         "api": { "port": 7811, "enableRead": false, "enableLaunch": false, "enableEdit": false, "enableSocial": false, "enableSecrets": false },
-        "net": { "allowLan": false },
+        // Who reaches the WebSocket server and the local API: "pc", "tailscale" (this PC and
+        // the owner's own Tailscale devices) or "lan" (the whole network).
+        "net": { "scope": "pc" },
         "friend": { "enabled": false, "port": 7812, "publicUrl": "", "username": "friend", "ownerUsername": "", "canAdd": false },
         // Remote access host: Tailscale address only; `deviceName` "" = the computer name.
         // `syncAccounts`: account sync with paired computers (accounts::mirror); also keeps the
@@ -48,7 +50,10 @@ pub fn defaults() -> Value {
         "clients": { "minimizeEverySec": 0, "closeAfterMin": 0, "closeScope": "instance", "maxInstances": 0 },
         // Local file for the owner's HomeLab agent: account names + running pids, no secrets.
         "homelab": { "export": false },
-        "antiAfk": { "enabled": false, "everyMin": 10, "idleSec": 5 },
+        // `rejoin`: nothing clicks; an account Roblox kicked for idling goes right back.
+        "antiAfk": { "enabled": false, "everyMin": 10, "idleSec": 5, "rejoin": false },
+        // Hours played and drops per account, in history.json (`watcher::history`).
+        "history": { "enabled": true },
         "watcher": { "enabled": false, "scanSec": 6, "closeLowMemory": false, "lowMemoryMb": 200, "closeWrongTitle": false, "expectedTitle": "Roblox", "closeNoServer": false, "noServerSec": 60, "ignoreExisting": true, "saveWindowRects": false, "reconnect": false, "waitForGame": false },
         // Grid Arrange default (no settings row). `layout` is replaced whole, never merged
         // (with patches or these defaults): a stale key would make it a different layout.
@@ -108,6 +113,7 @@ const ENUMS: &[(&str, &[&str])] = &[
         "/onboarding/use",
         &["", "one", "play", "farm", "switch", "custom"],
     ),
+    ("/net/scope", &["pc", "tailscale", "lan"]),
 ];
 
 /// `v` is one of the fixed words setting `path` ("ui.density") may hold, not free text.
@@ -131,6 +137,11 @@ const MIGRATIONS: &[fn(&mut Value)] = &[
         if v.pointer("/relaunch/spacingSec") == Some(&json!(9)) {
             v["relaunch"]["spacingSec"] = json!(0);
         }
+    },
+    // v3 -> v4: "other devices" now means the owner's own ones (Tailscale), not a whole network.
+    |v| {
+        let lan = v.pointer("/net/allowLan") == Some(&json!(true));
+        v["net"] = json!({ "scope": if lan { "tailscale" } else { "pc" } });
     },
 ];
 
@@ -634,6 +645,20 @@ mod tests {
         let v = normalize(&json!({"launch":{"delayMs":100}}));
         assert_eq!(at(&v, "/version"), VERSION);
         assert_eq!(at(&v, "/launch/delayMs"), 100);
+    }
+
+    #[test]
+    fn an_open_network_becomes_tailscale_only() {
+        for (old, new) in [(json!(true), "tailscale"), (json!(false), "pc")] {
+            let v = normalize(&json!({"version": 3, "net": {"allowLan": old}}));
+            assert_eq!(v["net"], json!({ "scope": new }));
+        }
+        assert_eq!(at(&normalize(&json!({"version": 3})), "/net/scope"), "pc");
+        // chosen again afterwards: stays
+        let v = normalize(&json!({"version": VERSION, "net": {"scope": "lan"}}));
+        assert_eq!(at(&v, "/net/scope"), "lan");
+        let v = normalize(&json!({"version": VERSION, "net": {"scope": "world"}}));
+        assert_eq!(at(&v, "/net/scope"), "pc");
     }
 
     #[test]

@@ -78,13 +78,13 @@ test("a nullable on-blur text field saves null when emptied, and only on blur", 
 test("a warn item shows its note under the control", () => {
   render(
     <Setting
-      item={{ path: "net.allowLan", kind: "bool", warn: "settings.lanWarn" }}
+      item={{ path: "antiAfk.rejoin", kind: "bool", warn: "set.antiAfk.rejoin.warn" }}
       value={false}
       reason={null}
       onChange={() => {}}
     />,
   );
-  expect(screen.getByRole("note")).toHaveTextContent(t("settings.lanWarn"));
+  expect(screen.getByRole("note")).toHaveTextContent(t("set.antiAfk.rejoin.warn"));
 });
 
 test("an enum setting shows its options and reports the chosen one", () => {

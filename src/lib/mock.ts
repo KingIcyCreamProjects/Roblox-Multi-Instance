@@ -6,7 +6,9 @@ import {
   type AddResult,
   type AlertStatus,
   type Elsewhere,
+  type AccountHistory,
   type FarmRow,
+  type Recap,
   type GameTile,
   type LaunchTarget,
   type PresenceState,
@@ -69,7 +71,7 @@ const DEFAULTS: Record<string, unknown> = {
     enableSocial: false,
     enableSecrets: false,
   },
-  net: { allowLan: false },
+  net: { scope: "pc" },
   friend: {
     enabled: false,
     port: 7812,
@@ -89,7 +91,8 @@ const DEFAULTS: Record<string, unknown> = {
   relaunch: { spacingSec: 0, defaultDelaySec: 60, checkInternet: true, usePresence: false },
   clients: { minimizeEverySec: 0, closeAfterMin: 0, closeScope: "instance", maxInstances: 0 },
   homelab: { export: false },
-  antiAfk: { enabled: false, everyMin: 10, idleSec: 5 },
+  antiAfk: { enabled: false, everyMin: 10, idleSec: 5, rejoin: false },
+  history: { enabled: true },
   watcher: {
     enabled: false,
     scanSec: 6,
@@ -139,6 +142,7 @@ type MockVault = {
   unlocked: boolean;
   damaged: boolean;
   remember: boolean;
+  kept: number;
 };
 const FRESH: MockVault = {
   mode: null,
@@ -146,6 +150,7 @@ const FRESH: MockVault = {
   unlocked: false,
   damaged: false,
   remember: false,
+  kept: 0,
 };
 let vault: MockVault = { ...FRESH };
 const BACKUPS = [
@@ -183,6 +188,23 @@ export const mockImport = {
   /** commit reports a settings/games failure (Rust keeps the preview) */
   retry: false,
 };
+/** Account history and last week's card (or `?history=1`, `?recap=<accounts>`). */
+export const mockHistory = {
+  accounts: {} as Record<string, AccountHistory>,
+  recap: null as Recap | null,
+};
+/** The 7 days up to today, from hours and drops per day. */
+export const mockWeek = (hours: number[], drops: number[] = []): AccountHistory["days"] =>
+  Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() - 6 + i);
+    const day = [d.getFullYear(), d.getMonth() + 1, d.getDate()]
+      .map((n) => String(n).padStart(2, "0"))
+      .join("-");
+    return { day, sec: Math.round((hours[i] ?? 0) * 3600), drops: drops[i] ?? 0, idle: 0 };
+  });
+/** What `automation_status` says about who may connect. */
+export const mockNet: { scope?: "pc" | "tailscale" | "lan"; tailscale?: string | null } = {};
 /** Farm summary (or `?farm=<accounts>` in the dev browser). */
 export const mockFarm = { rows: [] as FarmRow[] };
 export const mockWatcher: WatcherStatus = { running: false, clients: [], rules: [] };
@@ -292,7 +314,9 @@ const automationStatus = () => ({
   apiRunning: automationRunning,
   wsPort: 7810,
   apiPort: 7811,
-  lan: false,
+  scope: "pc",
+  tailscale: null,
+  ...mockNet,
 });
 
 const now = Date.now();
@@ -488,7 +512,12 @@ if (import.meta.env.MODE !== "test") {
   if (params.get("vault") === "open") vault = { ...FRESH, mode: "os", unlocked: true };
   // ?vault=locked (password "password") / ?vault=damaged show the unlock and recovery screens
   if (params.get("vault") === "locked")
-    vault = { ...FRESH, mode: "password", password: "password" };
+    vault = {
+      ...FRESH,
+      mode: "password",
+      password: "password",
+      kept: Number(params.get("kept")),
+    };
   if (params.get("vault") === "damaged")
     vault = { ...FRESH, mode: "password", password: "password", damaged: true };
   const q = Number(params.get("accounts"));
@@ -500,6 +529,42 @@ if (import.meta.env.MODE !== "test") {
     rejoins: Math.max(0, 2 - i),
     down: i === 0,
   }));
+  if (params.has("history")) {
+    const at = (days: number, h: number, m: number) =>
+      new Date(new Date().setDate(new Date().getDate() - days)).setHours(h, m, 0, 0) / 1000;
+    accounts.forEach((a, i) => {
+      if (i % 5 === 4) return; // one that never played
+      const hours = [3.2, 5.1, 0, 7.4, 6.8, 8.3, 4.1].map((h) => h + (h ? i : 0) * 0.3);
+      mockHistory.accounts[a.id] = {
+        days: mockWeek(hours, [0, 1, 0, 0, 2, 0, 1]).map((d) => ({ ...d, idle: i % 2 ? 6 : 0 })),
+        drops: [
+          { at: at(0, 9, 12), why: "connection", back: 14 },
+          { at: at(2, 22, 41), why: "elsewhere", back: null },
+          { at: at(2, 17, 5), why: "unknown", back: 21 },
+          { at: at(5, 3, 30), why: "server", back: 96 },
+          { at: at(12, 14, 2), why: "idle", back: null },
+        ],
+      };
+    });
+  }
+  const weekRows = accounts.slice(0, Number(params.get("recap"))).map((a, i) => ({
+    accountId: a.id,
+    sec: 151_000 - 21_300 * i,
+    drops: [2, 0, 7][i % 3],
+  }));
+  if (weekRows.length)
+    mockHistory.recap = {
+      from: "2026-12-14",
+      sec: weekRows.reduce((n, r) => n + r.sec, 0),
+      before: 310_000,
+      rows: weekRows,
+    };
+  // ?net=tailscale / lan: who may connect to the local servers
+  if (params.get("net")) {
+    mockNet.scope = params.get("net") as "tailscale";
+    mockNet.tailscale = params.get("net") === "tailscale" ? "100.101.102.103" : null;
+    automationRunning = true;
+  }
   // ?check=1 shows a client that waits at the bot check
   mockWatcher.clients = accounts.slice(0, Number(params.get("check"))).map((a, i) => ({
     ...{ pid: 4000 + i, accountId: a.id, username: a.username, memoryMb: 900, title: a.username },
@@ -929,6 +994,7 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
         mode: vault.damaged ? null : vault.mode,
         rememberActive: vault.remember,
         damaged: vault.damaged && !vault.unlocked,
+        kept: vault.unlocked ? 0 : vault.kept,
       };
     case "vault_create": {
       const a = args as { mode: "os" | "password"; password: string | null };
@@ -1064,6 +1130,13 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
       return mockProblem.back;
     case "update_back_seen":
       mockProblem.back = null;
+      return;
+    case "history_account":
+      return mockHistory.accounts[(args as { id: string }).id] ?? { days: mockWeek([]), drops: [] };
+    case "history_recap":
+      return mockHistory.recap;
+    case "history_recap_clear":
+      mockHistory.recap = null;
       return;
     case "update_check":
       return mockUpdate.version;

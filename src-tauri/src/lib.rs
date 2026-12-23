@@ -385,6 +385,9 @@ pub fn run() {
             updates::update_back_seen,
             commands::farm_summary,
             commands::farm_clear,
+            watcher::history::history_account,
+            watcher::history::history_recap,
+            watcher::history::history_recap_clear,
             accounts::cmds::accounts_list,
             accounts::cmds::accounts_add_cookies,
             accounts::cmds::accounts_add_pending,
@@ -531,6 +534,7 @@ pub fn run() {
                     watcher::spawn_retitle(h.clone());
                     watcher::tray::spawn(h.clone());
                 }
+                watcher::spawn_log_cleanup();
                 automation::relaunch::spawn(h.clone());
                 shell::signal_guards_ready();
                 if automation.ctx.flag("/automation/enabled") {

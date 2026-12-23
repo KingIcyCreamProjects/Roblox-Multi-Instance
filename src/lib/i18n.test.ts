@@ -16,6 +16,7 @@ test("lazy i18n slices are disjoint and register every message on demand", async
     import("./i18n/devices").then((m) => ["devices", m.devicesMessages] as const),
     import("./i18n/discover").then((m) => ["discover", m.discoverMessages] as const),
     import("./i18n/grid").then((m) => ["grid", m.gridMessages] as const),
+    import("./i18n/history").then((m) => ["history", m.historyMessages] as const),
     import("./i18n/import").then((m) => ["import", m.importMessages] as const),
     import("./i18n/presets").then((m) => ["presets", m.presetsMessages] as const),
     import("./i18n/report").then((m) => ["report", m.reportMessages] as const),
@@ -34,5 +35,5 @@ test("lazy i18n slices are disjoint and register every message on demand", async
       expect(t(k as MsgKey)).toBe(v);
     }
   }
-  expect(seen.size).toBe(1488);
+  expect(seen.size).toBe(1524);
 });

@@ -4,11 +4,17 @@
 
 pub mod alert;
 pub mod farm;
+pub mod history;
+pub(crate) mod kept;
+pub(crate) mod live;
 pub mod logparse;
+mod logs;
 pub mod rules;
 #[cfg(windows)]
 pub mod tray;
 mod win;
+
+pub use logs::spawn as spawn_log_cleanup;
 
 pub use win::kill_client;
 pub(crate) use win::start_ms;
@@ -18,7 +24,7 @@ pub use win::{spawn_retitle, wake_retitle};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 #[cfg(windows)]
@@ -153,18 +159,46 @@ struct Shared {
     rejoins: HashMap<String, Vec<i64>>,
     /// The same for clients that had joined as another account: a limit of its own.
     swaps: HashMap<String, Vec<i64>>,
+    /// The same for idle kicks (AFK without clicks): three an hour are normal there.
+    idles: HashMap<String, Vec<i64>>,
     /// account id -> when a client launched for another account last played as it, which kicks
     /// the account's own client.
     kicked: HashMap<String, i64>,
+    /// Accounts with a client at the last scan.
+    running: HashSet<String>,
+    /// What each account does and where it last played (see `live`).
+    live: live::Board,
+}
+
+/// Why the watcher rejoins an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    Dropped,
+    /// Its client had joined as another account: rejoined even with `watcher.reconnect` off.
+    Wrong,
+    /// Kicked for idling, with AFK without clicks on.
+    Idle,
+}
+
+impl Cause {
+    /// Its switch is on.
+    fn wanted(self, s: &serde_json::Value) -> bool {
+        let on = |p| s.pointer(p) == Some(&serde_json::Value::Bool(true));
+        match self {
+            Cause::Dropped => on("/watcher/enabled") && on("/watcher/reconnect"),
+            Cause::Wrong => on("/watcher/enabled"),
+            Cause::Idle => on("/antiAfk/rejoin"),
+        }
+    }
 }
 
 impl Shared {
-    /// Rejoin history of clients that joined as a `wrong` account, or that dropped.
-    fn history(&mut self, wrong: bool) -> &mut HashMap<String, Vec<i64>> {
-        if wrong {
-            &mut self.swaps
-        } else {
-            &mut self.rejoins
+    /// Rejoin history, one per cause.
+    fn history(&mut self, c: Cause) -> &mut HashMap<String, Vec<i64>> {
+        match c {
+            Cause::Dropped => &mut self.rejoins,
+            Cause::Wrong => &mut self.swaps,
+            Cause::Idle => &mut self.idles,
         }
     }
 }
@@ -185,6 +219,9 @@ pub struct Watcher {
     reconciling: Mutex<()>,
     /// Farm summary counts; `farm::Farm` says who feeds it.
     farm: Mutex<farm::Farm>,
+    history: Mutex<history::History>,
+    /// Running accounts that can rejoin while the vault is locked.
+    kept: Mutex<Option<kept::Kept>>,
     /// The current run, so an exit can wait for its final rect flush (`stop_wait`).
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
@@ -200,6 +237,8 @@ impl Default for Watcher {
             capable: OnceLock::new(),
             reconciling: Mutex::new(()),
             farm: Default::default(),
+            history: Default::default(),
+            kept: Default::default(),
             task: Mutex::new(None),
         }
     }
@@ -224,6 +263,10 @@ impl Watcher {
                 })
                 .collect(),
         }
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
     }
 
     fn start(&self, app: tauri::AppHandle) {
@@ -337,8 +380,7 @@ impl Watcher {
         if self.running.swap(false, Ordering::SeqCst) {
             self.epoch.fetch_add(1, Ordering::SeqCst);
             lock(&self.wake).notify_one();
-            lock(&self.shared).clients.clear();
-            lock(&self.farm).stop();
+            self.blank();
             alert::reset();
         }
     }
@@ -350,9 +392,20 @@ impl Watcher {
             .compare_exchange(my, my + 1, Ordering::SeqCst, Ordering::SeqCst);
         if next.is_ok() {
             self.running.store(false, Ordering::SeqCst);
-            lock(&self.shared).clients.clear();
-            lock(&self.farm).stop();
+            self.blank();
         }
+    }
+
+    /// Nobody watches any more: what a scan found is no longer true.
+    fn blank(&self) {
+        {
+            let mut sh = lock(&self.shared);
+            sh.clients.clear();
+            sh.running.clear();
+            sh.live.stop();
+        }
+        lock(&self.farm).stop();
+        self.unkeep();
     }
 }
 
@@ -372,8 +425,8 @@ pub fn init(app: &tauri::AppHandle) {
     }
 }
 
-/// Start/stop the scan task to match `/watcher/enabled` (and the platform capability),
-/// and make a running scan pick up new settings now. Call at startup and after every
+/// Start/stop the scan task to match the settings (`rules::wanted`, and the platform
+/// capability), and make a running scan pick up new settings now. Call at startup and after every
 /// settings save.
 pub fn reconcile(app: &tauri::AppHandle) {
     use tauri::Manager;
@@ -383,11 +436,7 @@ pub fn reconcile(app: &tauri::AppHandle) {
         .watcher
         .capable
         .get_or_init(|| st.platform.capabilities().watcher);
-    let want = cap
-        && lock(&st.settings)
-            .pointer("/watcher/enabled")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
+    let want = cap && rules::wanted(&lock(&st.settings));
     if want {
         st.watcher.start(app.clone());
         lock(&st.watcher.wake).notify_one();
@@ -470,8 +519,7 @@ struct RejoinReq {
     delay_s: u64,
     /// Disconnect came from `joined_elsewhere` (264/273/276): never unquiet auto-relaunch.
     elsewhere: bool,
-    /// The client had joined as another account: rejoined even with `watcher.reconnect` off.
-    wrong: bool,
+    cause: Cause,
     /// Watcher generation that scheduled this reconnect (stale across watcher stop/restart).
     epoch: Arc<AtomicU64>,
     my_epoch: u64,
@@ -521,17 +569,13 @@ fn reconnect_bar(
 }
 
 /// Account `id`'s saved target for `reconnect_bar` (`Some(true)` = private link); outer
-/// `None` = vault locked.
+/// `None` = its login is not at hand (vault locked, account gone).
 fn saved_target(st: &crate::AppState, id: &str) -> Option<Option<bool>> {
-    let g = lock(&st.vault);
-    let p = g.as_ref()?.payload();
-    Some(
-        p.accounts
-            .iter()
-            .find(|a| a.id == id)
-            .and_then(|a| crate::accounts::target_for(p, a))
-            .map(|t| t.private_link.is_some()),
-    )
+    kept::accounts(st, |p| {
+        let a = p.accounts.iter().find(|a| a.id == id)?;
+        Some(crate::accounts::target_for(p, a).map(|t| t.private_link.is_some()))
+    })
+    .flatten()
 }
 
 /// A friend disconnected account `id` (vault locked = false).
@@ -570,29 +614,38 @@ enum RejoinOutcome {
     /// Gave up, the launch failed, or the watcher went off: auto-relaunch (its own switch)
     /// takes over, unless `elsewhere`.
     Handback,
+    /// The vault was locked under the launch, which ends every launch: once more.
+    Again,
 }
 
 fn should_handback(elsewhere: bool, outcome: RejoinOutcome) -> bool {
     !elsewhere && outcome == RejoinOutcome::Handback
 }
 
-/// Reconnects under way. Their client is closed already and they still need the vault, for as
-/// long as a fullscreen game or the network holds them up (see `vault::clients_running`).
-static REJOINS: AtomicUsize = AtomicUsize::new(0);
+/// Reconnects under way, by account id. Their client is closed already and they still need its
+/// login, for as long as a fullscreen game or the network holds them up (see
+/// `vault::clients_running` and `kept`).
+static REJOINS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-pub(crate) struct Rejoining(());
+pub(crate) struct Rejoining(String);
 impl Rejoining {
-    pub(crate) fn start() -> Self {
-        REJOINS.fetch_add(1, Ordering::SeqCst);
-        Self(())
+    pub(crate) fn start(id: &str) -> Self {
+        lock(&REJOINS).push(id.to_owned());
+        Self(id.to_owned())
     }
     pub(crate) fn any() -> bool {
-        REJOINS.load(Ordering::SeqCst) > 0
+        !lock(&REJOINS).is_empty()
+    }
+    pub(crate) fn has(id: &str) -> bool {
+        lock(&REJOINS).iter().any(|i| i == id)
     }
 }
 impl Drop for Rejoining {
     fn drop(&mut self) {
-        REJOINS.fetch_sub(1, Ordering::SeqCst);
+        let mut g = lock(&REJOINS);
+        if let Some(i) = g.iter().position(|i| *i == self.0) {
+            g.swap_remove(i);
+        }
     }
 }
 
@@ -600,24 +653,31 @@ impl Drop for Rejoining {
 /// launcher (TURN serializes it with every other batch); target per `reconnect_bar`.
 /// Stands down if the account already has a client or an RMI launch. Every give-up hands the
 /// account back to auto-relaunch, unless a friend paused it or it joined elsewhere.
-async fn rejoin(app: tauri::AppHandle, r: RejoinReq) {
+async fn rejoin(app: tauri::AppHandle, mut r: RejoinReq, _under_way: Rejoining) {
     use tauri::Manager;
-    let _under_way = Rejoining::start();
-    let name = r.name.clone();
-    let elsewhere = r.elsewhere;
-    let outcome = rejoin_go(&app, r).await;
-    if should_handback(elsewhere, outcome) {
+    let mut outcome = RejoinOutcome::Again;
+    for _ in 0..3 {
+        outcome = rejoin_go(&app, &r).await;
+        if outcome != RejoinOutcome::Again {
+            break;
+        }
+        r.delay_s = 2;
+    }
+    if outcome == RejoinOutcome::Again {
+        outcome = RejoinOutcome::Handback;
+    }
+    if should_handback(r.elsewhere, outcome) {
         app.state::<crate::AppState>()
             .automation
             .relaunch
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .unquiet(&name);
+            .unquiet(&r.name);
     }
 }
 
 /// `rejoin` body.
-async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
+async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq) -> RejoinOutcome {
     use std::time::Duration;
     use tauri::{Emitter, Manager};
     let still_live = || r.epoch.load(Ordering::SeqCst) == r.my_epoch;
@@ -634,13 +694,11 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
         let st = app.state::<crate::AppState>();
         let on = {
             let s = lock(&st.settings);
-            let b = |p| s.pointer(p) == Some(&serde_json::Value::Bool(true));
-            b("/watcher/waitForGame")
-                && (r.wrong || b("/watcher/reconnect"))
-                && b("/watcher/enabled")
+            s.pointer("/watcher/waitForGame") == Some(&serde_json::Value::Bool(true))
+                && r.cause.wanted(&s)
         };
         if !on
-            || lock(&st.vault).is_none()
+            || !kept::known(&st, &r.id)
             || friend_paused(&st, &r.id)
             || st.automation.handed_over(&r.id)
         {
@@ -682,12 +740,7 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
     }
     let st = app.state::<crate::AppState>();
     // Turned off during the wait (the watcher itself too: its stop does not end this task).
-    let on = {
-        let s = lock(&st.settings);
-        let b = |p| s.pointer(p) == Some(&serde_json::Value::Bool(true));
-        b("/watcher/enabled") && (r.wrong || b("/watcher/reconnect"))
-    };
-    if !on {
+    if !r.cause.wanted(&lock(&st.settings)) {
         return RejoinOutcome::Handback;
     }
     if friend_paused(&st, &r.id) {
@@ -706,7 +759,13 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
         );
         return RejoinOutcome::Handback;
     }
-    let (bar, all) = reconnect_bar(r.last_join, r.plain, r.start_place, target, r.same_server);
+    let (bar, all) = reconnect_bar(
+        r.last_join.clone(),
+        r.plain,
+        r.start_place,
+        target,
+        r.same_server,
+    );
     let (a, tracker) = (app.clone(), r.tracker.clone());
     // Foreground before the launch (guarded only when it is not Roblox or RMI), and its pids;
     // both block, so off the async workers.
@@ -746,13 +805,7 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
     }
     // Another computer took it meanwhile (Run here there, Run on, or a paired computer's
     // plain Play it reports): it stays closed here.
-    let uid = lock(&st.vault).as_ref().and_then(|v| {
-        let p = v.payload();
-        p.accounts
-            .iter()
-            .find(|a| a.id == r.id)
-            .and_then(|a| a.user_id)
-    });
+    let uid = kept::accounts(&st, |p| p.accounts.iter().find(|a| a.id == r.id)?.user_id).flatten();
     let elsewhere = uid.is_some_and(|u| st.remote.running_elsewhere().iter().any(|(i, _)| *i == u));
     if elsewhere || st.automation.handed_over(&r.id) {
         log::info!(
@@ -769,9 +822,16 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
         );
         return RejoinOutcome::KeepQuiet;
     }
-    let batch = match crate::launch::launcher::start_batch(app, vec![r.id.clone()], bar, all, false)
-    {
+    let gen = crate::commands::Gen::now(&st.lock_gen);
+    let how = crate::launch::launcher::How {
+        rejoin: true,
+        ..Default::default()
+    };
+    let ids = vec![r.id.clone()];
+    let batch = crate::launch::launcher::start_batch_how(app, ids, bar, all, how, HashMap::new());
+    let batch = match batch {
         Ok(b) => b,
+        Err(_) if !gen.current(&st.lock_gen) => return RejoinOutcome::Again,
         Err(e) => {
             log::warn!(
                 "watcher: reconnect of {} failed: {e}",
@@ -780,16 +840,16 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
             return RejoinOutcome::Handback;
         }
     };
-    if lock(&st.vault).is_some() {
+    // Every 20 minutes and as expected: no message for an idle kick.
+    if r.cause != Cause::Idle && lock(&st.vault).is_some() {
         let _ = app.emit(
             "watcher://reconnect",
             serde_json::json!({ "username": r.name }),
         );
     }
     if let Some((prev, _)) = prev {
-        let b = batch.clone();
-        let _ =
-            tauri::async_runtime::spawn_blocking(move || keep_focus(prev, &r.tracker, &b)).await;
+        let (b, tracker) = (batch.clone(), r.tracker.clone());
+        let _ = tauri::async_runtime::spawn_blocking(move || keep_focus(prev, &tracker, &b)).await;
     }
     // Follow the batch to its end (at most 10 min): no launch = hand back.
     for _ in 0..600 {
@@ -797,6 +857,8 @@ async fn rejoin_go(app: &tauri::AppHandle, r: RejoinReq) -> RejoinOutcome {
             Some(v) if v["done"] == true => {
                 return if v["launched"].as_u64().unwrap_or(0) > 0 {
                     RejoinOutcome::Done
+                } else if !gen.current(&st.lock_gen) {
+                    RejoinOutcome::Again
                 } else {
                     RejoinOutcome::Handback
                 };

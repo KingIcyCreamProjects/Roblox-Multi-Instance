@@ -10,6 +10,7 @@ import type { addMessages } from "./i18n/add";
 import type { gridMessages } from "./i18n/grid";
 import type { presetsMessages } from "./i18n/presets";
 import type { reportMessages } from "./i18n/report";
+import type { historyMessages } from "./i18n/history";
 
 // Core English catalog loaded on cold boot; secondary screens register their slices on demand.
 export const coreMessages = {
@@ -77,6 +78,9 @@ export const coreMessages = {
   "vault.unlock": "Unlock",
   "vault.unlock.osTitle": "Vault locked",
   "vault.unlock.osBody": "Only your account on this computer can open this vault.",
+  "vault.kept":
+    "{n} accounts keep playing and still rejoin by themselves. Everything else is locked.",
+  "vault.kept1": "1 account keeps playing and still rejoins by itself. Everything else is locked.",
   "vault.err.wrong": "Wrong password.",
   "vault.err.damaged": "This vault file is damaged.",
   "vault.err.busy": "The vault is already being created.",
@@ -306,7 +310,8 @@ export type MsgKey =
   | keyof typeof addMessages
   | keyof typeof gridMessages
   | keyof typeof presetsMessages
-  | keyof typeof reportMessages;
+  | keyof typeof reportMessages
+  | keyof typeof historyMessages;
 
 /** The one UI locale; number and date formatting use it too. */
 export const LOCALE = "en";

@@ -175,6 +175,25 @@ export type FarmRow = {
   rejoins: number;
   down: boolean;
 };
+export type HistoryDrop = {
+  /** unix seconds */
+  at: number;
+  why: "idle" | "connection" | "elsewhere" | "server" | "rule" | "unknown";
+  /** back in after so many seconds */
+  back: number | null;
+};
+/** One account's history (watcher/history.rs): the last 7 days, today last; drops newest first. */
+export type AccountHistory = {
+  days: { day: string; sec: number; drops: number; idle: number }[];
+  drops: HistoryDrop[];
+};
+/** Last week's card. `from`: its Monday. `before`: the week before that, null when nothing is kept. */
+export type Recap = {
+  from: string;
+  sec: number;
+  before: number | null;
+  rows: { accountId: string; sec: number; drops: number }[];
+};
 export type WatcherStatus = { running: boolean; clients: WatcherClient[]; rules: WatcherRule[] };
 
 export type AppInfo = {
@@ -194,7 +213,10 @@ export type AutomationStatus = {
   apiRunning: boolean;
   wsPort: number;
   apiPort: number;
-  lan: boolean;
+  /** Who may connect (`net.scope`). */
+  scope: "pc" | "tailscale" | "lan";
+  /** The Tailscale address they also listen on; null until Tailscale is up. */
+  tailscale: string | null;
 };
 
 /** Tailscale CLI state; `funnelPort` set = Funnel already proxies the friend server. */
@@ -318,6 +340,8 @@ export type VaultStatus = {
   rememberActive: boolean;
   /** Locked and the file header is unreadable: offer backup recovery. */
   damaged: boolean;
+  /** Locked: this many running accounts still rejoin by themselves. */
+  kept: number;
 };
 
 // Accounts contract: docs/contracts/accounts.md
@@ -684,6 +708,10 @@ type Commands = {
   /** The page is up: tells Rust this version starts. A version that did not, if one was replaced. */
   update_started: [Record<string, never>, { bad: string; now: string } | null];
   update_back_seen: [Record<string, never>, void];
+  /** null: switched off in Settings */
+  history_account: [{ id: string }, AccountHistory | null];
+  history_recap: [Record<string, never>, Recap | null];
+  history_recap_clear: [Record<string, never>, void];
   automation_status: [Record<string, never>, AutomationStatus];
   automation_start: [Record<string, never>, AutomationStatus];
   automation_stop: [Record<string, never>, AutomationStatus];

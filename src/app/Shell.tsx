@@ -23,6 +23,7 @@ import { Tabs, tabOrder } from "./Tabs";
 import { TitleBar } from "./TitleBar";
 import { CheckBar } from "./CheckBar";
 import { FarmCard } from "./FarmCard";
+import { RecapCard } from "./RecapCard";
 import { Festive } from "./Festive";
 import { glide, useMelt } from "./season";
 import { useSettings, useSetSettings } from "./useSettings";
@@ -338,6 +339,7 @@ export function Shell() {
               which squeezes the whole page and lets it snap back */}
           <div className="relative min-h-0 flex-1 overflow-clip">
             <FarmCard />
+            <RecapCard />
             <div
               key={page}
               className="page-in h-full"

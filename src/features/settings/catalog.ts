@@ -32,7 +32,7 @@ export type Item = {
   >;
   /** what can go wrong with it on, under the description (i18n key) */
   warn?: MsgKey;
-  /** bool paths this value depends on: any off = the row shows dimmed */
+  /** bool paths this value depends on: any off (or on, with a leading "!") = the row shows dimmed */
   dep?: string[];
   /** text fields: example value shown while empty (i18n key) */
   placeholder?: MsgKey;
@@ -122,15 +122,16 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
         cap: "launch",
         onBlur: true,
       },
-      b("antiAfk.enabled", { cap: "clientHelpers" }),
+      b("antiAfk.rejoin", { cap: "watcher", warn: "set.antiAfk.rejoin.warn" }),
+      b("antiAfk.enabled", { cap: "clientHelpers", dep: ["!antiAfk.rejoin"] }),
       n("antiAfk.everyMin", 1, 19, {
         cap: "clientHelpers",
-        dep: ["antiAfk.enabled"],
+        dep: ["antiAfk.enabled", "!antiAfk.rejoin"],
         unit: "min",
       }),
       n("antiAfk.idleSec", 1, 120, {
         cap: "clientHelpers",
-        dep: ["antiAfk.enabled"],
+        dep: ["antiAfk.enabled", "!antiAfk.rejoin"],
         unit: "s",
       }),
     ],
@@ -171,7 +172,7 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
       b("api.enableEdit", { dep: A }),
       b("api.enableSocial", { dep: A }),
       b("api.enableSecrets", { dep: A }),
-      b("net.allowLan", { warn: "settings.lanWarn", dep: A }),
+      { path: "net.scope", kind: "enum", options: ["pc", "tailscale", "lan"], dep: A },
     ],
   },
   {
@@ -263,6 +264,7 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
       b("watcher.saveWindowRects", { cap: "windowRect", dep: W }),
       b("watcher.reconnect", { cap: "watcher", dep: W }),
       b("watcher.waitForGame", { cap: "fullscreenWait", dep: [...W, "watcher.reconnect"] }),
+      b("history.enabled", { cap: "watcher", dep: W }),
     ],
   },
   {

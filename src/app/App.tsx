@@ -140,6 +140,8 @@ export function App() {
           "snap",
           "watcherStatus",
           "farm",
+          "history",
+          "recap",
           "friendLink",
           "remoteStatus",
           "remotePeers",

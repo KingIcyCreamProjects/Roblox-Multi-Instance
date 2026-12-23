@@ -42,7 +42,7 @@ const levelName: Record<string, MsgKey> = {
 const inputCls =
   "h-[var(--control-h)] rounded-control bg-field px-2.5 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] placeholder:text-text-3 hover:shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)]";
 
-/** Thin server strip: both servers, Start/Stop, LAN warning. */
+/** Thin server strip: both servers, Start/Stop, who else can connect. */
 function StatusStrip() {
   const qc = useQueryClient();
   const { data: s, isError, refetch } = useAutomationStatus();
@@ -96,7 +96,12 @@ function StatusStrip() {
           {on ? t("auto.stop") : t("auto.start")}
         </Button>
       </div>
-      {s.lan && (
+      {on && s.scope === "tailscale" && (
+        <p role="status" className="px-3.5 text-13 text-text-3">
+          {s.tailscale ? t("auto.tailscale", { ip: s.tailscale }) : t("auto.tailscaleWait")}
+        </p>
+      )}
+      {s.scope === "lan" && (
         <p role="status" className="flex items-center gap-2 px-3.5 text-13 text-text-2">
           <TriangleAlert size={14} strokeWidth={1.75} className="shrink-0 text-warn" aria-hidden />
           {t("auto.lan")}

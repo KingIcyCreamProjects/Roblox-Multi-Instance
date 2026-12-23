@@ -180,6 +180,11 @@ export function Unlock({
             {os && !pending && <LockOpen size={16} strokeWidth={1.75} aria-hidden />}
             {pending ? t("vault.unlocking") : t("vault.unlock")}
           </Button>
+          {status.kept > 0 && (
+            <p role="status" className="text-center text-12 text-balance text-text-3">
+              {t(status.kept === 1 ? "vault.kept1" : "vault.kept", { n: status.kept })}
+            </p>
+          )}
         </form>
         {!pending && <LockNote />}
         {damaged && (
