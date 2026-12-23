@@ -281,6 +281,13 @@ impl Watcher {
             .any(|c| c.at_check && c.account_id.as_deref() == Some(id))
     }
 
+    /// Clients that show Roblox's bot check: no click of ours may land there.
+    pub(crate) fn checking_pids(&self) -> Vec<u32> {
+        let sh = lock(&self.shared);
+        let c = sh.clients.iter().filter(|c| c.at_check);
+        c.map(|c| c.pid).collect()
+    }
+
     /// One client of account `id`, as a scan would report it.
     #[cfg(test)]
     pub(crate) fn fake_client(&self, id: &str, at_check: bool, lost: bool) {

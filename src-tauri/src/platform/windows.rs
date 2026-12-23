@@ -75,8 +75,9 @@ mod nudge {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-        MOUSEEVENTF_MOVE, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT, MOUSE_EVENT_FLAGS, VK_LBUTTON,
+        VK_RBUTTON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect,
@@ -195,10 +196,24 @@ mod nudge {
                 RUNNING.store(false, Release);
             });
         }
-        // SAFETY: plain call.
+        // SAFETY: plain calls.
+        let (now, held) = unsafe {
+            let down = |k: u16| GetAsyncKeyState(i32::from(k)) < 0;
+            (GetTickCount64(), down(VK_LBUTTON) || down(VK_RBUTTON))
+        };
         HOOKED
             .load(Acquire)
-            .then(|| unsafe { GetTickCount64() }.saturating_sub(LAST.load(Acquire)))
+            .then(|| idle(now, LAST.load(Acquire), held))
+    }
+
+    /// A held mouse button sends nothing while it is held, yet the user is there: Roblox's
+    /// press and hold check broke off when anti-AFK took the focus.
+    pub(super) fn idle(now: u64, last: u64, held: bool) -> u64 {
+        if held {
+            0
+        } else {
+            now.saturating_sub(last)
+        }
     }
 
     unsafe fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32) {
@@ -907,7 +922,7 @@ impl Platform for Windows {
             let found = all_game_windows().into_iter().find(|&(p, _)| {
                 !skip.contains(&p) && cmdline(p).is_some_and(|c| has_tracker(&c, tracker_id))
             });
-            if let Some((_, hw)) = found {
+            if let Some((pid, hw)) = found {
                 // A busy window (still loading) can time the send out: try again.
                 if !set_title(hw, name) {
                     std::thread::sleep(poll_interval(t0.elapsed()));
@@ -963,6 +978,10 @@ impl Platform for Windows {
                                 break;
                             }
                             if IsIconic(hw) == 0 {
+                                // Up at its bot check: the person answers it.
+                                if shows_web_page(pid) {
+                                    break;
+                                }
                                 // Already foreground: SW_MINIMIZE hands activation to the
                                 // next window; SW_SHOWMINNOACTIVE would keep it.
                                 let fg = GetForegroundWindow() == hw;
@@ -1496,8 +1515,21 @@ fn eq_utf16z_ascii_ci(buf: &[u16], ascii: &str) -> bool {
             .all(|(&u, &b)| u < 128 && (u as u8).eq_ignore_ascii_case(&b))
 }
 
-/// `None`: unknown (see `processes`). Scans the snapshot without allocating a `String` per process.
+/// `None`: unknown (see `processes`).
 pub(crate) fn process_ids(exe: &str) -> Option<Vec<u32>> {
+    pids_where(|e| eq_utf16z_ascii_ci(&e.szExeFile, exe))
+}
+
+/// Client `pid` has a web page open: Roblox's bot check, as far as anyone has seen.
+fn shows_web_page(pid: u32) -> bool {
+    pids_where(|e| {
+        e.th32ParentProcessID == pid && eq_utf16z_ascii_ci(&e.szExeFile, "msedgewebview2.exe")
+    })
+    .is_some_and(|p| !p.is_empty())
+}
+
+/// Scans the snapshot without allocating a `String` per process.
+fn pids_where(pick: impl Fn(&PROCESSENTRY32W) -> bool) -> Option<Vec<u32>> {
     let mut out = vec![];
     let mut seen_me = false;
     let me = std::process::id();
@@ -1514,7 +1546,7 @@ pub(crate) fn process_ids(exe: &str) -> Option<Vec<u32>> {
             if e.th32ProcessID == me {
                 seen_me = true;
             }
-            if eq_utf16z_ascii_ci(&e.szExeFile, exe) {
+            if pick(&e) {
                 out.push(e.th32ProcessID);
             }
             ok = Process32NextW(snap, &mut e) != 0;
@@ -2064,6 +2096,12 @@ mod tests {
         assert_eq!(poll_interval(D::from_secs(0)), D::from_millis(100));
         assert_eq!(poll_interval(D::from_millis(9_999)), D::from_millis(100));
         assert_eq!(poll_interval(D::from_secs(10)), D::from_millis(500));
+    }
+
+    #[test]
+    fn a_held_mouse_button_is_not_idle() {
+        assert_eq!(nudge::idle(60_000, 10_000, false), 50_000);
+        assert_eq!(nudge::idle(60_000, 10_000, true), 0);
     }
 
     #[test]

@@ -135,7 +135,8 @@ async fn run<H: Host>(h: H, wake: &Notify) {
                         .ok()
                         .flatten();
                     if due_cfg(cfg, last, retry_at, idle, Instant::now()) {
-                        let (h2, skip) = (h.clone(), had.clone());
+                        let (h2, mut skip) = (h.clone(), had.clone());
+                        skip.extend(h.st().watcher.checking_pids());
                         let (done, left) =
                             tokio::task::spawn_blocking(move || h2.st().platform.nudge(&skip))
                                 .await
@@ -434,6 +435,19 @@ mod tests {
                 assert!((600..=604).contains(&gap), "client {c}: {gap} s");
             }
         }
+    }
+
+    /// A click of ours must never land on Roblox's bot check: that client is left out, the
+    /// others get theirs on time.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_at_the_bot_check_gets_no_input() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, p, _w) = start(d.path(), true);
+        p.sim().clients = 3;
+        h.0.watcher.fake_client("a", true, false); // pid 1
+        secs(11 * MIN).await;
+        let got: Vec<u32> = p.sim().got.iter().map(|g| g.0).collect();
+        assert_eq!(got, [0, 2, 0, 2]);
     }
 
     /// Off: parked, nothing is even looked at. On again: back at once, however long it was.

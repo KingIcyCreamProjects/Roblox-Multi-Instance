@@ -66,7 +66,7 @@ pub struct Obs {
     /// Its tracked client process was running and now is not, or the watcher just read in its
     /// log that it lost its server.
     pub exited: bool,
-    /// No client of it runs, as of the last process poll.
+    /// No client of it runs, as of the last process poll, or only one that lost its server.
     pub gone: bool,
     /// An RMI launch of it is running or just ended (its own close is not a crash).
     pub own: bool,
@@ -587,7 +587,7 @@ impl Drop for Fin<'_> {
 /// re-arms (counts toward the cooldown) and posts why. A reset since it was decided
 /// (server stop, token regenerate) cancels it before launch and drops its re-arm.
 async fn relaunch<H: Host>(h: H, r: Relaunch) {
-    use crate::launch::launcher::{FRIEND_PAUSED, HANDED_OVER};
+    use crate::launch::launcher::{AT_CHECK, FRIEND_PAUSED, HANDED_OVER};
     let auto = &h.st().automation;
     let eng = || auto.relaunch.lock().unwrap_or_else(PoisonError::into_inner);
     let hub = &auto.ctx.hub;
@@ -680,6 +680,14 @@ async fn relaunch<H: Host>(h: H, r: Relaunch) {
         }
         Err(e) if e == FRIEND_PAUSED || e == HANDED_OVER => {
             eng().retry_id(&r.account, Instant::now(), None, r.epoch, Some(r.launch_id));
+            fin.done = true;
+            return;
+        }
+        // Not a failure: `step` waits while the check lasts, and one that is over (its window
+        // was closed) is gone from the watcher in a moment.
+        Err(e) if e == AT_CHECK => {
+            let soon = Some(Duration::from_secs(1));
+            eng().retry_id(&r.account, Instant::now(), soon, r.epoch, Some(r.launch_id));
             fin.done = true;
             return;
         }
@@ -935,7 +943,8 @@ impl Loop {
                 };
                 Obs {
                     exited: acct.is_some_and(|a| exited.contains(&a.2) || dropped.contains(&a.1)),
-                    gone: acct.is_some_and(|a| !self.had.contains(&a.2)),
+                    gone: acct
+                        .is_some_and(|a| !self.had.contains(&a.2) || self.lost.contains(&a.1)),
                     own: acct.is_some_and(|a| auto.own_busy(&a.1)),
                     account,
                     cfg,
@@ -992,7 +1001,8 @@ impl Loop {
     }
 
     /// Minimize / close RMI-launched clients per `clients.*`. Only tracker-id clients are
-    /// in `live`, so nothing else is touched. A helper close is final (no relaunch).
+    /// in `live`, so nothing else is touched. A helper close is final (no relaunch). One at
+    /// Roblox's bot check is left alone: the person answers it.
     async fn helpers<H: Host>(
         &mut self,
         h: &H,
@@ -1007,6 +1017,7 @@ impl Loop {
             return;
         }
         let global_since = *self.global_since.get_or_insert(now);
+        let checking = h.st().watcher.checking_pids();
         let every = cfg.minimize_every_sec;
         if every > 0
             && self
@@ -1017,6 +1028,7 @@ impl Loop {
             let c: Vec<(u32, String)> = self
                 .seen
                 .iter()
+                .filter(|(p, _)| !checking.contains(p))
                 .map(|(p, x)| (*p, x.tracker.clone()))
                 .collect();
             let h = h.clone();
@@ -1031,9 +1043,11 @@ impl Loop {
         self.failed.retain(|p, _| self.seen.contains_key(p));
         let mut close = clients::to_close(&self.seen, r, global_since, now);
         close.retain(|c| {
-            self.failed
-                .get(&c.0)
-                .is_none_or(|t| now >= *t + RETRY_FAILED_CLOSE)
+            !checking.contains(&c.0)
+                && self
+                    .failed
+                    .get(&c.0)
+                    .is_none_or(|t| now >= *t + RETRY_FAILED_CLOSE)
         });
         let global_due = r.global && r.close_after.is_some_and(|d| global_since + d <= now);
         if close.is_empty() {
@@ -1582,6 +1596,7 @@ mod tests {
     struct Plat {
         live: Arc<Mutex<Vec<(u32, String)>>>,
         closed: Arc<Mutex<Vec<String>>>,
+        minimized: Arc<Mutex<Vec<u32>>>,
         /// close_pid leaves the client running (survivor).
         stuck: Arc<Mutex<bool>>,
         /// Process lists asked for.
@@ -1605,6 +1620,10 @@ mod tests {
             self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let l = self.live.lock().unwrap();
             Some(l.iter().filter(|c| t.contains(&c.1)).cloned().collect())
+        }
+        fn minimize(&self, c: &[(u32, String)]) -> usize {
+            self.minimized.lock().unwrap().extend(c.iter().map(|c| c.0));
+            c.len()
         }
         fn close_pid(&self, pid: u32, t: &str) -> std::io::Result<bool> {
             self.closed.lock().unwrap().push(t.into());
@@ -1729,6 +1748,50 @@ mod tests {
         assert_eq!(r, Err(AT_CHECK.into()));
         h.0.watcher.fake_client("A", false, true);
         assert_eq!(poll(&mut l, &h, true).await, ["A"]);
+    }
+
+    /// It lost its server within the grace of RMI's own launch and stands at the error screen:
+    /// nothing else would ever bring it back.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_lost_right_after_our_launch_relaunches_after_the_grace() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, p) = fixture(d.path());
+        let mut l = Loop::default();
+        let c = arm(&h, "Alice", 60);
+        let own = &h.0.automation;
+        own.own_begin(&["A".into()]);
+        p.set(&[(1, TA)]);
+        own.own_end(&["A".into()], Instant::now() + Duration::from_secs(20));
+        assert!(poll(&mut l, &h, true).await.is_empty());
+        h.0.watcher.fake_client("A", false, true);
+        own.ctx.hub.fake_disconnect(c);
+        assert!(poll(&mut l, &h, true).await.is_empty(), "our own launch");
+        let mut got = vec![];
+        for _ in 0..4 {
+            got.extend(poll(&mut l, &h, true).await);
+        }
+        assert_eq!(got, ["A"]);
+    }
+
+    /// The person closed the window at its bot check, and the watcher has not looked since:
+    /// refused once, tried again at once, and not counted as a failed relaunch.
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_at_a_bot_check_that_is_over_costs_a_second() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, p) = fixture(d.path());
+        let mut l = Loop::default();
+        arm(&h, "Alice", 60);
+        set(&h, "/relaunch/checkInternet", json!(false));
+        p.set(&[(1, TA)]);
+        poll(&mut l, &h, true).await;
+        h.0.watcher.fake_client("A", true, false);
+        p.set(&[]);
+        let r = l.step(&h, true, true).await.remove(0);
+        relaunch(h.clone(), r).await;
+        h.0.watcher.fake_client("A", false, false);
+        assert_eq!(poll(&mut l, &h, true).await, ["A"]);
+        let s = h.0.automation.relaunch.lock().unwrap();
+        assert_eq!(s.status("Alice", Instant::now(), 0)["count"], 1);
     }
 
     /// Review Focus 3: a relaunch already counting down is dropped by a later pause.
@@ -1880,6 +1943,32 @@ mod tests {
         }
         assert_eq!(pending(&h, "Alice"), Value::Null);
         assert_eq!(*p.closed.lock().unwrap(), [TA], "no rotation");
+    }
+
+    /// The person answers its bot check: no timer minimizes or closes that window meanwhile.
+    #[tokio::test(start_paused = true)]
+    async fn helpers_leave_a_client_at_the_bot_check_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, p) = fixture(d.path());
+        set(&h, "/clients/maxInstances", json!(1));
+        set(&h, "/clients/minimizeEverySec", json!(60));
+        let mut l = Loop::default();
+        h.0.watcher.fake_client("A", true, false); // pid 1
+        p.set(&[(1, TA)]);
+        poll(&mut l, &h, true).await;
+        p.set(&[(1, TA), (2, TB)]);
+        for _ in 0..13 {
+            poll(&mut l, &h, true).await;
+        }
+        assert_eq!(*p.minimized.lock().unwrap(), [2]);
+        assert!(p.closed.lock().unwrap().is_empty());
+        h.0.watcher.fake_client("A", false, false);
+        poll(&mut l, &h, true).await;
+        assert_eq!(
+            *p.closed.lock().unwrap(),
+            [TA],
+            "answered: the rules are back"
+        );
     }
 
     /// A close survivor is retried after a back-off, not on every poll.

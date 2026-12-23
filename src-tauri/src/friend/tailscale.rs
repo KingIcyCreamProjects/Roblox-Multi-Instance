@@ -499,6 +499,8 @@ pub async fn friend_ts_enable(app: tauri::AppHandle) -> Result<String, TsError> 
         Ok(u) => u,
         Err(e) => {
             if !was_on {
+                // a CLI that ran into the time limit may have made the entry all the same
+                let _ = blocking(move || disable_target(port)).await;
                 if let Err(m) = save(json!({ "friend": { "enabled": false } })).await {
                     log::warn!("friend remote not switched back off: {m}");
                 }
