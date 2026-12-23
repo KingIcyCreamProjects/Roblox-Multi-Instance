@@ -1361,6 +1361,12 @@ async fn listen(c: Ctx, port: u16, mut stop: oneshot::Receiver<()>) {
     }
 }
 
+/// This computer's Tailscale address, if it has one.
+pub(crate) async fn tailnet_ip() -> Option<Ipv4Addr> {
+    let ip = tokio::task::spawn_blocking(viewer::cached_self_ipv4).await;
+    ip.ok().flatten().filter(|ip| bind_ok(*ip))
+}
+
 /// This computer still has the address `ip`: one bind (never listening, no process started).
 fn has_ip(ip: Ipv4Addr) -> bool {
     tokio::net::TcpSocket::new_v4().is_ok_and(|s| s.bind((ip, 0).into()).is_ok())
@@ -1368,7 +1374,7 @@ fn has_ip(ip: Ipv4Addr) -> bool {
 
 /// The Tailscale IPv4 now differs from `ip` (checked every `RETRY`). Never for addresses
 /// outside 100.64/10 (tests on 127.0.0.1).
-async fn ip_changed(ip: std::net::IpAddr) {
+pub(crate) async fn ip_changed(ip: std::net::IpAddr) {
     let std::net::IpAddr::V4(v4) = ip else {
         return std::future::pending().await;
     };

@@ -79,11 +79,13 @@ impl Ctx {
 
 pub fn router(ctx: Ctx) -> Router {
     Router::new()
+        .route("/v1/status", get(status))
         .route("/v1/accounts", get(list))
         .route("/v1/accounts/import-cookie", post(import_cookie))
         .route("/v1/accounts/{name}", get(get_one).patch(patch))
         .route("/v1/accounts/{name}/presence", get(presence))
         .route("/v1/accounts/{name}/launch", post(launch))
+        .route("/v1/accounts/{name}/restart", post(restart))
         .route("/v1/launches/{id}", get(launch_status))
         .route("/v1/accounts/{name}/block", post(block))
         .route("/v1/accounts/{name}/unblock", post(unblock))
@@ -134,6 +136,11 @@ async fn list(State(c): State<Ctx>) -> Res {
     ok(c.backend.list_accounts().await?)
 }
 
+async fn status(State(c): State<Ctx>) -> Res {
+    c.gate("Read")?;
+    ok(c.backend.status().await?)
+}
+
 async fn get_one(State(c): State<Ctx>, Path(name): Path<String>) -> Res {
     c.gate("Read")?;
     ok(c.backend.get_account(&name).await?)
@@ -162,6 +169,12 @@ async fn launch(
     };
     let id = c.backend.launch(&name, req).await?;
     Ok((StatusCode::ACCEPTED, Json(json!({ "launchId": id }))).into_response())
+}
+
+async fn restart(State(c): State<Ctx>, Path(name): Path<String>) -> Res {
+    c.gate("Launch")?;
+    c.backend.restart(&name).await?;
+    ok(json!({ "ok": true }))
 }
 
 async fn launch_status(State(c): State<Ctx>, Path(id): Path<String>) -> Res {
@@ -220,7 +233,7 @@ async fn blocked(State(c): State<Ctx>, Path(name): Path<String>) -> Res {
 
 async fn cookie(State(c): State<Ctx>, Path(name): Path<String>, req: Request) -> Res {
     c.gate("Secrets")?;
-    // Plain HTTP: even with LAN on, a cookie never crosses the network. No peer info =
+    // Plain HTTP: whatever `net.scope` says, a cookie never crosses the network. No peer info =
     // in-process (tests); the real server always records it.
     let peer = req
         .extensions()
@@ -264,6 +277,8 @@ mod tests {
             "Launch",
         ),
         ("GET", "/v1/launches/L1", "", "Launch"),
+        ("GET", "/v1/status", "", "Read"),
+        ("POST", "/v1/accounts/alice/restart", "", "Launch"),
         ("PATCH", "/v1/accounts/alice", r#"{"alias":"A"}"#, "Edit"),
         (
             "POST",
@@ -457,7 +472,7 @@ mod tests {
     #[tokio::test]
     async fn secrets_refused_to_lan_peers() {
         let a = with(&["Secrets"]);
-        a.ctx.settings.lock().unwrap()["net"]["allowLan"] = json!(true);
+        a.ctx.settings.lock().unwrap()["net"]["scope"] = json!("lan");
         for (ip, want) in [("192.168.1.9", 403), ("127.0.0.1", 200)] {
             let mut req = Request::builder()
                 .uri("/v1/accounts/alice/cookie")
@@ -530,8 +545,14 @@ mod tests {
         ] {
             assert_eq!(raw(&a, &h).await.0, 200, "{h:?}");
         }
-        // LAN on: any host passes (origin check still applies).
-        a.ctx.settings.lock().unwrap()["net"]["allowLan"] = json!(true);
-        assert_eq!(raw(&a, &[("host", "192.168.1.5:7811")]).await.0, 200);
+        // read live: Tailscale devices, then the whole network (origin check still applies)
+        for (scope, host, want) in [
+            ("tailscale", "my-pc:7811", 200),
+            ("tailscale", "192.168.1.5:7811", 403),
+            ("lan", "192.168.1.5:7811", 200),
+        ] {
+            a.ctx.settings.lock().unwrap()["net"]["scope"] = json!(scope);
+            assert_eq!(raw(&a, &[("host", host)]).await.0, want, "{scope} {host}");
+        }
     }
 }
