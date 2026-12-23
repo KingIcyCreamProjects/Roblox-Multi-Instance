@@ -667,6 +667,9 @@ struct Scanner {
     sys: System,
     /// Roblox processes at the last scan.
     pids: HashSet<u32>,
+    /// Those of `pids` that `peek` found gone.
+    #[cfg(windows)]
+    ended: HashSet<u32>,
     /// Clients at their bot check at the last scan.
     checks: HashSet<u32>,
     /// Keyed by (pid, start time) so a reused pid is a new client.
@@ -1456,13 +1459,20 @@ impl Scanner {
     /// Something to act on since the last scan? Only new log text is read and nothing is taken
     /// in, so the scan that follows sees it all.
     fn peek(&mut self) -> bool {
-        // ponytail: elsewhere a process list costs far more than this one snapshot; a client
-        // that exits there waits for the next scan.
+        // Asks only the known clients: a list of every process twice a second took 3 % of a core.
+        // ponytail: Windows only; elsewhere a client that exits waits for the next scan.
         #[cfg(windows)]
-        if crate::platform::windows::process_ids(PROCESS_NAME).is_some_and(|now| {
-            now.len() != self.pids.len() || now.iter().any(|p| !self.pids.contains(p))
-        }) {
-            return true;
+        {
+            let known = self.pids.iter().copied();
+            let ended: HashSet<u32> = known
+                .filter(|p| crate::platform::windows::ended(*p))
+                .collect();
+            // Once each: one that something still holds open stays in the list for a while.
+            let news = !ended.is_subset(&self.ended);
+            self.ended = ended;
+            if news {
+                return true;
+            }
         }
         self.tracks.values_mut().any(Track::news)
     }
@@ -1502,6 +1512,8 @@ pub async fn run(app: AppHandle, epoch: Arc<AtomicU64>, my: u64, wake: Arc<tokio
     let mut sc = Scanner {
         sys: System::new(),
         pids: HashSet::new(),
+        #[cfg(windows)]
+        ended: HashSet::new(),
         checks: HashSet::new(),
         tracks: HashMap::new(),
         cmd_cache: HashMap::new(),

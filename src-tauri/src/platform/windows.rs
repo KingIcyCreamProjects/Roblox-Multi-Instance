@@ -14,9 +14,9 @@ use windows_sys::Wdk::System::Threading::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, FILETIME, HANDLE,
-        HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, RECT, UNICODE_STRING, WAIT_OBJECT_0,
-        WAIT_TIMEOUT, WPARAM,
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND,
+        ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT,
+        RECT, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
     },
     Graphics::{
         Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
@@ -1916,6 +1916,20 @@ pub fn start_ms(pid: u32) -> Option<i64> {
     }
 }
 
+/// Did `pid` end? Costs next to nothing, a process list 15 ms. One Windows will not let RMI ask
+/// counts as running.
+pub fn ended(pid: u32) -> bool {
+    // SAFETY: handle checked, then owned and closed once by `Handle`.
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            return GetLastError() == ERROR_INVALID_PARAMETER;
+        }
+        let h = Handle(h);
+        WaitForSingleObject(h.0, 0) == WAIT_OBJECT_0
+    }
+}
+
 /// Close one RobloxPlayerBeta.exe, verified on the same handle so a reused pid is never
 /// touched: image name, plus start time (unix secs, +-2 s) and/or tracker id in the
 /// command line when given. `ask`: WM_CLOSE its windows (owner re-checked) and wait 1 s first;
@@ -2191,6 +2205,27 @@ mod tests {
         );
         assert!(has_tracker("--app -b 555 -t x", "555"));
         assert!(!has_tracker(c, ""));
+    }
+
+    #[test]
+    fn a_process_that_ended_is_seen_at_once() {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let pid = c.id();
+        assert!(!ended(pid));
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert!(ended(pid), "gone, though this test still holds it open");
+        assert!(
+            !ended(4),
+            "Windows keeps this one to itself: counts as running"
+        );
+        assert!(ended(3), "no process has an odd id");
     }
 
     #[test]
