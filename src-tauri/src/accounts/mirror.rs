@@ -284,6 +284,11 @@ pub fn stamp(before: &VaultPayload, after: &mut VaultPayload, now: i64, removals
             a.cookie_at = later(a.cookie_at.max(gone), now);
         }
     }
+    // a restored backup does not know the removals made since: they still hold
+    for (&u, &t) in &before.sync_removed {
+        let e = after.sync_removed.entry(u).or_insert(t);
+        *e = t.max(*e);
+    }
     if removals {
         let live: HashSet<u64> = after.accounts.iter().filter_map(|a| a.user_id).collect();
         for b in before.accounts.iter().filter(|b| !b.friend_added) {
@@ -1079,6 +1084,27 @@ mod tests {
             "the restore spread instead of being undone"
         );
         assert_eq!(digest(&a), digest(&b));
+    }
+
+    #[test]
+    fn a_restore_keeps_the_removals_the_backup_does_not_know() {
+        // the backup is older than account 1, which was added, synced to b and removed on a
+        // while b was off
+        let (mut a, mut b) = (VaultPayload::default(), VaultPayload::default());
+        let backup = a.clone();
+        let id = acct(&mut a, 1, "one", &ck("a1"));
+        swap(&mut a, &mut b);
+        edit(&mut a, 100, |p| {
+            remove(p, std::slice::from_ref(&id));
+        });
+        let mut restored = backup;
+        stamp(&a, &mut restored, 200, true);
+        a = restored;
+        swap(&mut a, &mut b);
+        assert!(
+            a.accounts.is_empty() && b.accounts.is_empty(),
+            "the removed account must not come back from b"
+        );
     }
 
     #[test]

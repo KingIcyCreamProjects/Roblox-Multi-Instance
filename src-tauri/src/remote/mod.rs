@@ -3404,6 +3404,8 @@ pub fn on_change(app: &tauri::AppHandle) {
 fn show_quietly(w: &tauri::WebviewWindow, show: bool) -> tauri::Result<()> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
     let hw = w.hwnd()?;
+    // hidden, its page stops asking for the status
+    crate::shell::page_visible(w, show);
     // SAFETY: the indicator's own live top-level window handle.
     unsafe { ShowWindow(hw.0 as _, if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
     Ok(())
@@ -3451,7 +3453,7 @@ pub fn remote_status(state: tauri::State<'_, AppState>) -> RemoteStatus {
     state.remote.status()
 }
 
-#[tauri::command]
+#[tauri::command(async)] // waits for a vault save: never on the main thread
 pub fn remote_pair_code(state: tauri::State<'_, AppState>) -> Result<PairCode, String> {
     // a code lets a device in: only from behind the vault
     if crate::commands::guard(&state.vault).is_none() {

@@ -318,6 +318,12 @@ impl Platform for Linux {
                         "--", "unshare", "--time", "--fork", "flatpak", "run", SOBER, uri,
                     ])
                     .env("HOME", home);
+                // flatpak looks for apps installed with --user under HOME: keep it at the real one
+                if std::env::var_os("FLATPAK_USER_DIR").is_none() {
+                    if let Some(d) = dirs::data_dir() {
+                        cmd.env("FLATPAK_USER_DIR", d.join("flatpak"));
+                    }
+                }
                 if let Some(rt) = runtime_dir(t) {
                     // the session bus lives in the real runtime dir
                     if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
