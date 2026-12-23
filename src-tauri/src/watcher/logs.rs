@@ -2,7 +2,7 @@
 //! after itself. Logs of closed clients go after a few days, crash handler logs with them.
 //! Studio's never, and nothing RMI reads is touched: it reads only what a running client writes.
 
-use super::win;
+use super::{win, LOG_AFTER_MS, LOG_BEFORE_MS};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,9 +16,10 @@ fn is_client_log(name: &str) -> bool {
     name.ends_with(".log") && name.contains("_Player_")
 }
 
-/// Player logs in `dirs` last written before `before`, with their size. The file is asked, not
-/// its folder: Windows shows a stale time there for a file that is still open.
-fn old_logs(dirs: &[PathBuf], before: SystemTime) -> Vec<(PathBuf, u64)> {
+/// Player logs in `dirs` last written `KEEP` ago or longer, with their size. Never one that may
+/// belong to a client that runs (`starts`, secs), however long that has been silent. The file is
+/// asked, not its folder: Windows shows a stale time there for a file that is still open.
+fn old_logs(dirs: &[PathBuf], now: SystemTime, starts: &[i64]) -> Vec<(PathBuf, u64)> {
     let files = dirs.iter().filter_map(|d| std::fs::read_dir(d).ok());
     files
         .flatten()
@@ -26,17 +27,20 @@ fn old_logs(dirs: &[PathBuf], before: SystemTime) -> Vec<(PathBuf, u64)> {
         .filter(|e| e.file_name().to_str().is_some_and(is_client_log))
         .filter_map(|e| {
             let m = std::fs::metadata(e.path()).ok()?;
-            (m.is_file() && m.modified().ok()? < before).then(|| (e.path(), m.len()))
+            let old = m.is_file() && m.modified().ok()? < now - KEEP;
+            (old && !in_use(m.created().ok(), starts)).then(|| (e.path(), m.len()))
         })
         .collect()
 }
 
-/// The oldest time a log may be left alone from: `KEEP` ago, or the start of the oldest running
-/// client (secs), whichever is earlier. A client's log is written after its start.
-fn limit(now: SystemTime, oldest_client: Option<i64>) -> SystemTime {
-    let keep = now - KEEP;
-    let started = oldest_client.map(|s| UNIX_EPOCH + Duration::from_secs(s.max(0) as u64));
-    started.map_or(keep, |s| s.min(keep))
+/// As `pick_log` matches them: a client's log appears right around its start.
+fn in_use(created: Option<SystemTime>, starts: &[i64]) -> bool {
+    let ms = |t: SystemTime| Some(t.duration_since(UNIX_EPOCH).ok()?.as_millis() as i64);
+    let Some(c) = created.and_then(ms) else {
+        return !starts.is_empty(); // the disk keeps no such time
+    };
+    let near = |s: &i64| c >= s * 1000 - LOG_BEFORE_MS && c <= s * 1000 + LOG_AFTER_MS + 1000;
+    starts.iter().any(near)
 }
 
 fn delete(files: Vec<(PathBuf, u64)>) {
@@ -57,8 +61,8 @@ fn clean() {
     let Some(running) = win::running_clients() else {
         return;
     };
-    let oldest = running.iter().map(|c| c.1).min();
-    delete(old_logs(&win::log_dirs(), limit(SystemTime::now(), oldest)));
+    let starts: Vec<i64> = running.iter().map(|c| c.1).collect();
+    delete(old_logs(&win::log_dirs(), SystemTime::now(), &starts));
 }
 
 /// Twice a day while RMI runs.
@@ -95,14 +99,8 @@ mod tests {
         put("0.7_2026_Studio_D_last.log", 10);
         put("cacert.pem", 10);
         let dirs = [d.path().to_owned(), d.path().join("missing")];
-        let old = |oldest: Option<u32>| {
-            let secs = |days| {
-                (now - day * days)
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs()
-            };
-            let files = old_logs(&dirs, limit(now, oldest.map(|d| secs(d) as i64)));
+        let old = |starts: &[i64]| {
+            let files = old_logs(&dirs, now, starts);
             let mut names: Vec<String> = files
                 .iter()
                 .map(|f| f.0.file_name().unwrap().to_string_lossy().into_owned())
@@ -110,14 +108,19 @@ mod tests {
             names.sort();
             names
         };
-        let a = "0.7_2026_Player_A_CrashHandler_last.log";
-        let a2 = "0.7_2026_Player_A_last.log";
-        assert_eq!(old(None), [a, a2, "0.7_2026_Player_B_last.log"]);
-        assert_eq!(old(Some(1)).len(), 3);
-        // a client runs for a week: B may be its log, silent for five days
-        assert_eq!(old(Some(7)), [a, a2]);
-        delete(old_logs(&dirs, limit(now, None)));
-        assert!(old(None).is_empty());
+        let gone = [
+            "0.7_2026_Player_A_CrashHandler_last.log",
+            "0.7_2026_Player_A_last.log",
+            "0.7_2026_Player_B_last.log",
+        ];
+        assert_eq!(old(&[]), gone);
+        // these files appeared just now: a client that started just now may own them all
+        let secs = now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        assert!(old(&[secs]).is_empty());
+        // one that runs for a week wrote its own back then
+        assert_eq!(old(&[secs - 7 * 86_400]), gone);
+        delete(old_logs(&dirs, now, &[]));
+        assert!(old(&[]).is_empty());
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 3);
     }
 }
