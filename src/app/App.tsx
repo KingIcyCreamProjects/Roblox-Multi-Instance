@@ -7,6 +7,7 @@ import { emptySel } from "@/features/accounts/model";
 import { useAccountEvents } from "@/features/accounts/useAccounts";
 import { useSecretToast } from "@/features/automation/useSecretToast";
 import { useDraft } from "@/features/settings/draft";
+import { useReport } from "@/features/report/store";
 import { useUpdateLog } from "@/features/updates/store";
 import { useUpdatePhase } from "@/features/updates/UpdateBanner";
 import { useLaunchEvents } from "@/features/playbar/usePlay";
@@ -41,6 +42,7 @@ import { Shell, useApplyAppearance } from "./Shell";
 import { keyLetter, useUi } from "./store";
 import { TitleBar } from "./TitleBar";
 import { useSettings } from "./useSettings";
+import { STARTED } from "./started";
 import { useStateSync } from "./useStateSync";
 
 // ui.reducedMotion → motion/react: "on" always reduces, "off" never, "system" follows the OS.
@@ -75,6 +77,7 @@ export function App() {
   useAccountEvents();
   useSecretToast();
   useStateSync();
+  useQuery(STARTED);
   const unlocked = !!v?.unlocked;
   // Close-to-tray hint: held so a locked first show keeps it until the Shell's Toaster mounts.
   useEffect(() => onEvent(TRAY_HINT, () => void heldToast(t("tray.hint"))), []);
@@ -107,6 +110,7 @@ export function App() {
       }));
       useDraft.getState().clear();
       useUpdateLog.setState({ open: false, pick: null });
+      useReport.setState({ open: false });
     }
     wasUnlocked.current = unlocked;
   }, [v, unlocked]);

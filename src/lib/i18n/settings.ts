@@ -34,6 +34,9 @@ export const settingsMessages = {
   "set.tray.enabled.d": "Show an RMI icon in the system tray (the menu bar on macOS).",
   "set.updates.auto": "Check for updates automatically",
   "set.updates.auto.d": "Look for new versions on its own.",
+  "set.updates.early": "Get updates first",
+  "set.updates.early.d":
+    "New versions come here before everyone else gets them. A version that does not start is replaced by the one before.",
   "set.updates.install": "Install updates automatically",
   "set.updates.install.d": "When RMI opens and a new version is out, it installs it and restarts.",
   "set.multi.enabled": "Multi-instance",
@@ -307,7 +310,7 @@ export const settingsMessages = {
     "Hold a reconnect while a fullscreen app is in front, so it cannot take the focus.",
   "alert.title": "Phone alert",
   "alert.d":
-    "One short Discord message when an account drops out and stays out for 3 minutes, when it waits at Roblox's bot check, and when it is back.",
+    "One short Discord message when an account drops out and stays out for 3 minutes, when it waits at Roblox's bot check, when it is back, and when a preset could not start.",
   "alert.watcherOff": "Turn on the client watcher too: without it RMI cannot see any of this.",
   "alert.step1":
     "In Discord, open the settings of a channel only you can read, then Integrations and Webhooks.",
@@ -430,6 +433,10 @@ export const settingsMessages = {
   "settings.about.openLogs": "Open logs",
   "settings.about.help": "Help and news",
   "settings.about.help.d": "The tutorial, and what changed in each version.",
+  "settings.about.problem": "Send a problem",
+  "settings.about.problem.d":
+    "Makes a report without names or cookies, shows it, and opens GitHub.",
+  "settings.about.problemOpen": "Make a report",
   "settings.about.unofficial": "Unofficial and not affiliated with Roblox.",
   "settings.about.openErr": "Could not open the folder.",
   "vs.change": "Change password",

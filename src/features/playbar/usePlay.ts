@@ -16,6 +16,7 @@ import {
   onEvent,
   RECENTS_CHANGED,
   TRAY_PLAY,
+  type TrayPlay,
   type AccountsList,
   type Capabilities,
   type LaunchDone,
@@ -228,6 +229,16 @@ const cancel = () => {
   else useLaunch.setState({ batch: { ...b, cancel: true } });
 };
 
+/** Start a saved preset (its page, the palette, the tray). Rust makes the batch, which then shows on
+ * the Play button like any other. */
+export function startPreset(id: string) {
+  const why = launchBlocked(queryClient) ?? (launchBusy() ? t("launch.busy") : null);
+  if (why) return void toast(why);
+  call("preset_start", { id })
+    .catch((e) => toast(errMessage(e)))
+    .finally(() => queryClient.invalidateQueries({ queryKey: ["presets"] }));
+}
+
 export function usePlay(): { play: Play; cancel: () => void } {
   return { play, cancel };
 }
@@ -347,9 +358,10 @@ export function useLaunchEvents() {
     const offF = onEvent(FAVORITES_CHANGED, () => {
       void qc.invalidateQueries({ queryKey: ["favorites"] });
     });
-    const offT = onEvent<{ placeId?: number; accountId?: string }>(TRAY_PLAY, (p) => {
+    const offT = onEvent<TrayPlay>(TRAY_PLAY, (p) => {
       // Locked (listeners outlive the Shell): no launch, no Play bar or last-set change.
       if (!qc.getQueryData<VaultStatus>(["vault"])?.unlocked) return;
+      if (p.presetId) return startPreset(p.presetId);
       if (p.accountId) return play([p.accountId]);
       if (!p.placeId) return;
       // a recent from the tray: the current selection, else the last launched set

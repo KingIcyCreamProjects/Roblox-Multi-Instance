@@ -8,11 +8,12 @@ import { DEFAULT_ORDER, tabOrder } from "./Tabs";
 
 const with_ = (tabOrder: string[]) => ({ ui: { tabOrder } }) as unknown as Settings;
 
-test("default tab order is Home, Accounts, Discover, Automation, Devices, Settings", () => {
+test("default tab order is Home, Accounts, Discover, Presets, Automation, Devices, Settings", () => {
   expect(DEFAULT_ORDER).toEqual([
     "home",
     "accounts",
     "discover",
+    "presets",
     "automation",
     "devices",
     "settings",
@@ -26,9 +27,13 @@ test("saved order wins; junk and repeats dropped; missing tabs appended", () => 
     "discover",
     "home",
     "accounts",
+    "presets",
     "automation",
     "devices",
   ]);
+  // from before Presets existed: it does not land behind Settings
+  const old = ["home", "accounts", "discover", "automation", "devices", "settings"];
+  expect(tabOrder(with_(old))).toEqual([...old.slice(0, 5), "presets", "settings"]);
 });
 
 test("TabOrder: move down swaps the row with the next and saves the whole order", async () => {
@@ -42,7 +47,17 @@ test("TabOrder: move down swaps the row with the next and saves the whole order"
   await waitFor(() =>
     expect(mockVault.lastArgs.settings_set).toEqual({
       patch: {
-        ui: { tabOrder: ["accounts", "home", "discover", "automation", "devices", "settings"] },
+        ui: {
+          tabOrder: [
+            "accounts",
+            "home",
+            "discover",
+            "presets",
+            "automation",
+            "devices",
+            "settings",
+          ],
+        },
       },
     }),
   );

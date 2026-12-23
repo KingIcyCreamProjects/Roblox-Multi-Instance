@@ -15,6 +15,7 @@ import { ReauthSheet } from "@/features/accounts/Reauth";
 import { PlayBar, RunningBar } from "@/features/playbar/PlayBar";
 import { useLaunch } from "@/features/playbar/usePlay";
 import { tourSteps } from "@/features/onboarding/steps";
+import { useReport } from "@/features/report/store";
 import { useUpdateLog, useWhatsNew } from "@/features/updates/store";
 import { UpdateBanner } from "@/features/updates/UpdateBanner";
 import { Palette } from "./Palette";
@@ -38,6 +39,9 @@ const AutomationPage = lazyReady(() =>
   import("@/features/automation/AutomationPage").then((m) => m.AutomationPage),
 );
 const Discover = lazyReady(() => import("@/features/discover/Discover").then((m) => m.Discover));
+const PresetsPage = lazyReady(() =>
+  import("@/features/presets/PresetsPage").then((m) => m.PresetsPage),
+);
 const DevicesPage = lazyReady(() =>
   import("@/features/devices/DevicesPage").then((m) => m.DevicesPage),
 );
@@ -47,6 +51,10 @@ const SettingsPage = lazyReady(() =>
 const AddSheet = lazyReady(() => import("@/features/accounts/AddSheet").then((m) => m.AddSheet));
 const ImportSheet = lazyReady(() =>
   import("@/features/import/ImportSheet").then((m) => m.ImportSheet),
+);
+const Notices = lazyReady(() => import("./Notices").then((m) => m.Notices));
+const ReportSheet = lazyReady(() =>
+  import("@/features/report/ReportSheet").then((m) => m.ReportSheet),
 );
 const ToolsSheet = lazyReady(() => import("@/features/tools/ToolsSheet").then((m) => m.ToolsSheet));
 
@@ -172,12 +180,14 @@ function LazySheets() {
   const importSeen = useSeen(useUi((u) => u.importOpen));
   const toolsSeen = useSeen(useUi((u) => u.toolsOpen));
   const logSeen = useSeen(useUpdateLog((u) => u.open));
+  const reportSeen = useSeen(useReport((r) => r.open));
   return (
     <>
       {addSeen && <AddSheet />}
       {importSeen && <ImportSheet />}
       {toolsSeen && <ToolsSheet />}
       {logSeen && <UpdateLog />}
+      {reportSeen && <ReportSheet />}
     </>
   );
 }
@@ -222,6 +232,7 @@ const Page = memo(function Page({ page, autoOff }: { page: Route; autoOff: boole
   if (page === "accounts") return <AccountsScreen />;
   if (page === "automation" && !autoOff) return <AutomationPage />;
   if (page === "discover") return <Discover />;
+  if (page === "presets") return <PresetsPage />;
   if (page === "devices") return <DevicesPage />;
   if (page === "settings") return <SettingsPage />;
   return <div className="p-8 text-text-3" />;
@@ -320,6 +331,7 @@ export function Shell() {
         <main className="flex min-w-0 flex-1 flex-col">
           <ErrorBanner queryError={settingsErr ?? capsErr} retry={retry} />
           <UpdateBanner />
+          <Notices />
           <CheckBar />
           <TosNote />
           {/* clipped: a page gliding in must not give its scroller a scrollbar for that moment,

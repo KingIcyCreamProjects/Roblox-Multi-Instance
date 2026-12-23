@@ -12,13 +12,27 @@ const KEY = ["alert"];
 
 /** Phone alert: a Discord webhook link. Rust keeps it; the page only ever learns its end. */
 export function AlertSection() {
+  const { data: watching } = useSettings((s) => !!s.watcher.enabled);
+  return (
+    <section aria-labelledby="alert-h" className="pt-3.5">
+      <SubHeading>
+        <span id="alert-h">{t("alert.title")}</span>
+      </SubHeading>
+      <p className="text-13 text-pretty text-text-2">{t("alert.d")}</p>
+      {watching === false && <p className="mt-1 text-13 text-text-3">{t("alert.watcherOff")}</p>}
+      <AlertSetup />
+    </section>
+  );
+}
+
+/** The link itself. In the tour the primary button is Next. */
+export function AlertSetup({ tour }: { tour?: boolean }) {
   const qc = useQueryClient();
   const { data: st, error } = useQuery({
     queryKey: KEY,
     queryFn: () => call("alert_status"),
     meta: { silent: true },
   });
-  const { data: watching } = useSettings((s) => !!s.watcher.enabled);
   const [link, setLink] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; err: boolean } | null>(null);
@@ -46,12 +60,7 @@ export function AlertSection() {
   const said = msg ?? (error ? { text: errMessage(error), err: true } : null);
 
   return (
-    <section aria-labelledby="alert-h" className="pt-3.5">
-      <SubHeading>
-        <span id="alert-h">{t("alert.title")}</span>
-      </SubHeading>
-      <p className="text-13 text-pretty text-text-2">{t("alert.d")}</p>
-      {watching === false && <p className="mt-1 text-13 text-text-3">{t("alert.watcherOff")}</p>}
+    <div>
       {st?.hint ? (
         <Row id="alert" label={t("alert.on")} desc={t("alert.ends", { end: st.hint })}>
           <Button disabled={busy} onClick={() => run(call("alert_test"), t("alert.sent"))}>
@@ -93,7 +102,11 @@ export function AlertSection() {
                 onChange={(e) => setLink(e.target.value)}
                 className={clsx(inputCls, "min-w-0 flex-1 text-13")}
               />
-              <Button type="submit" variant="primary" disabled={busy || !link.trim()}>
+              <Button
+                type="submit"
+                variant={tour ? "secondary" : "primary"}
+                disabled={busy || !link.trim()}
+              >
                 {t("alert.save")}
               </Button>
             </form>
@@ -108,6 +121,6 @@ export function AlertSection() {
           {said.text}
         </p>
       )}
-    </section>
+    </div>
   );
 }

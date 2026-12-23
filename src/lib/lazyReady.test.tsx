@@ -41,7 +41,8 @@ test("a page that cannot load lands in the ErrorBoundary", async () => {
         <Page />
       </ErrorBoundary>,
     );
-    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    // the screen for it is a chunk of its own, slow to load while other tests run
+    expect(await screen.findByRole("alert", {}, { timeout: 5000 })).toBeInTheDocument();
   } finally {
     quiet.mockRestore();
   }

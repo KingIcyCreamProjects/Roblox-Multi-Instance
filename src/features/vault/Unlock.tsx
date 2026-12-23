@@ -15,6 +15,7 @@ import { vaultError } from "./useVault";
 const mainCls =
   "grid min-h-full content-start justify-items-center p-6 pt-[clamp(1.5rem,50vh-14rem,15rem)]";
 
+const LockNote = lazyReady(() => import("@/features/presets/LockNote").then((m) => m.LockNote));
 const Recovery = lazyReady(() => import("./Recovery").then((m) => m.Recovery));
 
 /**
@@ -180,6 +181,7 @@ export function Unlock({
             {pending ? t("vault.unlocking") : t("vault.unlock")}
           </Button>
         </form>
+        {!pending && <LockNote />}
         {damaged && (
           <Recovery
             onRestored={() => {

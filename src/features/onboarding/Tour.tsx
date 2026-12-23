@@ -4,6 +4,7 @@ import clsx from "clsx";
 import {
   ChevronDown,
   Copy,
+  Eye,
   FolderInput,
   Globe,
   LayoutGrid,
@@ -25,7 +26,9 @@ import { SCRIM } from "@/components/ui/Sheet";
 import { call, errMessage, type Capabilities, type Settings } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
 import { Toggle } from "@/features/settings/controls";
-import { allSteps, tourSteps, type Step } from "./steps";
+import { AfkStep, AlertStep, PresetsStep, QuietStep, UseStep } from "./NewSteps";
+import { card, Item, rowCls, tile, white } from "./parts";
+import { allSteps, forUse, tourSteps, type Step } from "./steps";
 export { tourSteps };
 
 type Row = {
@@ -71,23 +74,6 @@ const ROWS: Row[] = [
     patch: (on) => ({ tray: { enabled: on } }),
   },
 ];
-
-const card = "rounded-control bg-surface-2 shadow-[inset_0_0_0_1px_var(--hairline)]";
-const tile = "inline-grid shrink-0 place-items-center rounded-control bg-surface-3 text-text-1";
-const rowCls =
-  "flex items-center gap-3.5 border-t border-[var(--hairline)] px-4 py-3 first:border-t-0";
-
-function Item({ icon, title, body }: { icon: ReactNode; title: string; body: string }) {
-  return (
-    <div className={clsx(rowCls, "py-3.5")}>
-      <span className={clsx(tile, "size-9.5")}>{icon}</span>
-      <div>
-        <b className="block text-14 font-semibold text-text-1">{title}</b>
-        <span className="block text-13 text-text-3">{body}</span>
-      </div>
-    </div>
-  );
-}
 
 type Def = { state: "idle" | "pending" | "ok" | "err"; err?: string };
 
@@ -267,7 +253,10 @@ function Perf({ s, set }: { s: Settings; set: (patch: unknown) => void }) {
   return (
     <>
       <div className={clsx(card, "flex flex-col gap-3 p-4")}>
-        <b className="text-14 font-semibold text-text-1">{t("tour.perf.fps")}</b>
+        <div>
+          <b className="text-14 font-semibold text-text-1">{t("tour.perf.fps")}</b>
+          <p className="text-13 text-text-3">{t("tour.perf.fpsD")}</p>
+        </div>
         <div role="group" aria-label={t("tour.perf.fps")} className="flex flex-wrap gap-2">
           <Chip on={!fps.unlock} onClick={() => set({ fps: { unlock: false } })}>
             {t("tour.perf.fpsRoblox")}
@@ -284,13 +273,16 @@ function Perf({ s, set }: { s: Settings; set: (patch: unknown) => void }) {
         </div>
       </div>
       <div className={clsx(card, "flex flex-col gap-3 p-4")}>
-        <div className="flex items-center justify-between">
-          <b className="text-14 font-semibold text-text-1">{t("tour.perf.gfx")}</b>
-          <span className="text-13 text-text-2 tabular-nums">
-            {g.set || drag !== null
-              ? t("tour.perf.gfxLevel", { n: level })
-              : t("tour.perf.gfxRoblox")}
-          </span>
+        <div>
+          <div className="flex items-center justify-between">
+            <b className="text-14 font-semibold text-text-1">{t("tour.perf.gfx")}</b>
+            <span className="text-13 text-text-2 tabular-nums">
+              {g.set || drag !== null
+                ? t("tour.perf.gfxLevel", { n: level })
+                : t("tour.perf.gfxRoblox")}
+            </span>
+          </div>
+          <p className="text-13 text-text-3">{t("tour.perf.gfxD")}</p>
         </div>
         <input
           type="range"
@@ -321,15 +313,16 @@ function Perf({ s, set }: { s: Settings; set: (patch: unknown) => void }) {
   );
 }
 
-// Look A: white primary like the HomeLab wizard, not the app accent.
-const white =
-  "!bg-text-1 !text-bg hover:!bg-text-1/90 disabled:!bg-surface-3 disabled:!text-text-1";
-
 const HEADS: Record<Step, [MsgKey, MsgKey]> = {
+  use: ["tour.use.title", "tour.use.sub"],
   welcome: ["tour.welcome.title", "tour.welcome.sub"],
   add: ["tour.add.title", "tour.add.sub"],
   pick: ["tour.pick.title", "tour.pick.sub"],
   perf: ["tour.perf.title", "tour.perf.sub"],
+  quiet: ["tour.quiet.title", "tour.quiet.sub"],
+  afk: ["tour.afk.title", "tour.afk.sub"],
+  presets: ["tour.presets.title", "tour.presets.sub"],
+  alert: ["tour.alert.title", "tour.alert.sub"],
   tabs: ["tour.tabs.title", "tour.tabs.sub"],
   friend: ["tour.friend.title", "tour.friend.sub"],
   remote: ["tour.remote.title", "tour.remote.sub"],
@@ -345,11 +338,15 @@ export function Tour({ caps }: { caps: Capabilities }) {
   const [i, setI] = useState(0);
   const [dir, setDir] = useState("");
   // fixed for this showing: settings change while the tour is open (its own toggles)
-  const [frozen, setFrozen] = useState<Step[] | null>(null);
+  const [frozen, setFrozen] = useState<{ steps: Step[]; was: Settings } | null>(null);
   useEffect(() => {
-    if (s && !frozen) setFrozen(tourSteps(s, caps));
+    if (s && !frozen) setFrozen({ steps: tourSteps(s, caps), was: s });
   }, [s, caps, frozen]);
-  const steps = frozen ?? (s ? tourSteps(s, caps) : []);
+  const all = frozen?.steps ?? (s ? tourSteps(s, caps) : []);
+  // someone who has RMI already gets only the news
+  const news = !!(frozen?.was ?? s)?.onboarding.tourDone;
+  const use = s?.onboarding.use;
+  const steps = news ? all : forUse(all, use);
   const windows = steps.includes("def");
   const total = steps.length;
   useEffect(() => {
@@ -372,6 +369,7 @@ export function Tour({ caps }: { caps: Capabilities }) {
   const last = i === total - 1;
   const step = steps[i]!;
   const [title, sub] = HEADS[step];
+  const save = (patch: unknown) => set.mutate(patch);
   const rows = ROWS.filter((r) => !r.cap || caps[r.cap]);
   const choices = [
     [LogIn, "tour.add.signIn", "tour.add.signInD", () => useUi.getState().openAdd("signin")],
@@ -390,19 +388,26 @@ export function Tour({ caps }: { caps: Capabilities }) {
         <Dialog.Overlay className={SCRIM} />
         <Dialog.Content
           onInteractOutside={(e) => e.preventDefault()}
-          onOpenAutoFocus={(e) => e.preventDefault()}
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            // the first question has no answer yet, so Next can't take the focus
+            const box = e.currentTarget as HTMLElement;
+            if (!box.contains(document.activeElement)) box.focus();
+          }}
           // a "Sign in" / "Import" choice opens its sheet as the tour goes: focus stays there
           onCloseAutoFocus={(e) => e.preventDefault()}
           // centred below the title bar, and one height for every step: Next, Back and the header
           // stay where they are from step to step
-          className="sheet-pop fixed top-[calc(50%+var(--titlebar-h)/2)] left-1/2 glass z-50 flex h-[min(39rem,calc(100vh-var(--titlebar-h)-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-panel"
+          className="sheet-pop fixed top-[calc(50%+var(--titlebar-h)/2)] left-1/2 glass z-50 flex h-[min(41rem,calc(100vh-var(--titlebar-h)-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-panel outline-none"
           style={{ width: "min(36.25rem, calc(100vw - 48px))" }}
         >
           {/* header and footer stay put; only the middle scrolls when the window is short */}
           <div className="px-7 pt-6">
             <div className="flex items-center justify-between">
               <span className="text-13 font-semibold text-text-2 tabular-nums">
-                {t("tour.step", { n: i + 1, total })}
+                {step === "use"
+                  ? t("tour.hello")
+                  : t(news ? "tour.news" : "tour.step", { n: i + 1, total })}
               </span>
               <Dialog.Close
                 aria-label={t("tour.close")}
@@ -433,9 +438,15 @@ export function Tour({ caps }: { caps: Capabilities }) {
                 {t(title)}
               </Dialog.Title>
               <Dialog.Description className="mt-1.5 text-14 text-text-2">
-                {t(sub)}
+                {t(step === "pick" && use && use !== "custom" ? "tour.pick.subUse" : sub)}
               </Dialog.Description>
             </div>
+
+            {step === "use" && <UseStep s={s} was={frozen?.was ?? s} caps={caps} set={save} />}
+            {step === "quiet" && <QuietStep s={s} set={save} />}
+            {step === "afk" && <AfkStep s={s} set={save} />}
+            {step === "presets" && <PresetsStep mac={caps.os === "macos"} />}
+            {step === "alert" && <AlertStep s={s} set={save} />}
 
             {step === "welcome" && (
               <div className={card}>
@@ -449,6 +460,13 @@ export function Tour({ caps }: { caps: Capabilities }) {
                   title={t("tour.welcome.play")}
                   body={t("tour.welcome.playD")}
                 />
+                {caps.watcher && (
+                  <Item
+                    icon={<Eye size={18} aria-hidden />}
+                    title={t("tour.welcome.watch")}
+                    body={t("tour.welcome.watchD")}
+                  />
+                )}
                 {/* Grid Arrange needs window placement (none on Linux) */}
                 {caps.windowRect && (
                   <Item
@@ -505,7 +523,7 @@ export function Tour({ caps }: { caps: Capabilities }) {
               </div>
             )}
 
-            {step === "perf" && <Perf s={s} set={(p) => set.mutate(p)} />}
+            {step === "perf" && <Perf s={s} set={save} />}
 
             {step === "tabs" && (
               <div className={card}>
@@ -574,7 +592,7 @@ export function Tour({ caps }: { caps: Capabilities }) {
               disabled={last}
               onClick={done}
             >
-              {t("tour.skip")}
+              {t(news ? "tour.skipNews" : "tour.skip")}
             </Button>
             <Button
               className={clsx("ml-auto h-10 min-w-24", i === 0 && "invisible")}
@@ -591,10 +609,11 @@ export function Tour({ caps }: { caps: Capabilities }) {
               id="tour-next"
               variant="primary"
               autoFocus
+              disabled={step === "use" && !use}
               className={clsx("h-10 min-w-40", white)}
               onClick={() => (last ? done() : setI(i + 1))}
             >
-              {t(last ? "tour.start" : "tour.next")}
+              {t(!last ? "tour.next" : news ? "tour.done" : "tour.start")}
             </Button>
           </div>
         </Dialog.Content>

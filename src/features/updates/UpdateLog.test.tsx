@@ -55,6 +55,10 @@ const ALL_STEPS = [
   "friend",
   "remote",
   "homelab",
+  "quiet",
+  "afk",
+  "presets",
+  "alert",
   "def",
   "mac",
 ];
@@ -67,7 +71,7 @@ test("after the tour, a release with notes opens its log and is recorded as seen
 });
 
 test("an update that added tour steps waits for that tour before opening the log", async () => {
-  await seed({ tourDone: true, tourSeen: [] }, "0.2.1"); // 0.2.1 tour done: perf + tabs still to show
+  await seed({ tourDone: true, tourSeen: [] }, "0.2.1"); // 0.2.1 tour done: newer steps still to show
   const qc = mountAt("1.0.0");
   await waitFor(() => expect(qc.getQueryData(["caps"])).toBeDefined());
   await new Promise((r) => setTimeout(r, 20));

@@ -10,6 +10,9 @@ import {
   type GameTile,
   type LaunchTarget,
   type PresenceState,
+  type Preset,
+  type PresetState,
+  type ProblemReport,
   type RemoteTarget,
   type WatcherStatus,
 } from "./ipc";
@@ -32,7 +35,8 @@ const DEFAULTS: Record<string, unknown> = {
   recents: { max: 20 },
   startup: { launchOnLogin: false, minimized: false, accounts: "" },
   tray: { enabled: true },
-  updates: { auto: true, install: true, seen: null },
+  updates: { auto: true, install: true, early: false, seen: null },
+  presets: [],
   multi: { enabled: true, cookieLock: true },
   fps: { unlock: true, value: 60 },
   graphics: { set: true, level: 1 },
@@ -47,7 +51,7 @@ const DEFAULTS: Record<string, unknown> = {
     reducedMotion: "system",
     christmas: "auto",
     snow: true,
-    tabOrder: ["home", "accounts", "discover", "automation", "devices", "settings"],
+    tabOrder: ["home", "accounts", "discover", "presets", "automation", "devices", "settings"],
   },
   vault: { autoLockMin: 15, lockOnSleep: true },
   geo: {
@@ -118,7 +122,12 @@ const DEFAULTS: Record<string, unknown> = {
       "homelab",
       "def",
       "mac",
+      "quiet",
+      "afk",
+      "presets",
+      "alert",
     ],
+    use: "",
   },
   gridArrange: { monitor: null, order: [], layout: { type: "columns", count: 3 } },
 };
@@ -178,6 +187,25 @@ export const mockImport = {
 export const mockFarm = { rows: [] as FarmRow[] };
 export const mockWatcher: WatcherStatus = { running: false, clients: [], rules: [] };
 export const mockAlert: AlertStatus = { hint: null };
+/** What the presets do right now, by id, and the PC's sleep timer. */
+export const mockPresets = {
+  state: {} as Record<string, Partial<PresetState>>,
+  sleepMin: 0 as number | null,
+};
+export const mockProblem = {
+  crash: false,
+  back: null as { bad: string; now: string } | null,
+  report: {
+    info: [
+      "RMI 0.1.0-dev",
+      "System: Windows 11 Pro (26200), x86_64",
+      "Accounts: 3",
+      "Changed settings: launch.delayMs: 1000, theme: light",
+    ],
+    log: ["2026-12-23 21:04:05.123 [WARN] rmi_lib::launch: closing [name] timed out"],
+    locked: false,
+  } as ProblemReport,
+};
 export const mockRoblox = { bootstrapper: null as string | null };
 /** Test knobs (or `?ts=` / `?hl=` in the dev browser): Tailscale state and what Funnel does. */
 const TS = { installed: false, running: false, dnsName: null, funnelPort: null };
@@ -251,6 +279,8 @@ export const resetVaultMock = () => {
   mockHomeLab.mode = "ok";
   mockHomeLab.page = "https://github.com/KingIcyCreamProjects/HomeLab/releases/tag/v1.4.0";
   mockRoblox.bootstrapper = null;
+  Object.assign(mockPresets, { state: {}, sleepMin: 0 });
+  Object.assign(mockProblem, { crash: false, back: null });
   vault = { ...FRESH };
   mockVault.lastArgs = {};
   settings = structuredClone(DEFAULTS);
@@ -476,6 +506,20 @@ if (import.meta.env.MODE !== "test") {
     ...{ startedAt: 0, gameClient: true, lastServerEvent: null, atCheck: true },
   }));
   mockWatcher.running = mockWatcher.clients.length > 0;
+  // ?presets=1 shows some saved ones, ?crash=1 and ?back=1 the lines after a bad start
+  if (params.has("presets")) seedPresets();
+  mockProblem.crash = params.has("crash");
+  if (params.has("back")) mockProblem.back = { bad: "1.5.0", now: "1.4.0" };
+  // ?tour=1 is the first start, ?tour=new the first start after the update to 1.4
+  const tour = params.get("tour");
+  const ob = settings.onboarding as { tourSeen: string[] };
+  if (tour)
+    settings = merge(settings, {
+      onboarding: {
+        tourDone: tour === "new",
+        tourSeen: tour === "new" ? ob.tourSeen.slice(0, 10) : [],
+      },
+    });
   // a last-used set (Orbit, Kestrel) so Home's Play is live in browser dev
   if (!lastLaunchSet().length) saveLaunchSet(["acc-0", "acc-1"]);
   // ?route=discover&tab=servers&place=123 opens a screen directly in browser dev
@@ -485,6 +529,46 @@ if (import.meta.env.MODE !== "test") {
   if (tab) useDiscover.setState({ tab: tab as DiscoverTab });
   const place = Number(params.get("place"));
   if (place > 0) setTimeout(() => useDiscover.getState().viewServers(place), 500);
+}
+
+/** Four presets: running, due tonight, missed, by hand. */
+export function seedPresets() {
+  const day = (d: number, hm: string) => {
+    const x = new Date(Date.now() + d * 86_400_000);
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}T${hm}`;
+  };
+  // soon enough for the lock screen's line
+  const soon = `${String((new Date().getHours() + 3) % 24).padStart(2, "0")}:30`;
+  const preset = (id: string, name: string, accs: number[], more: Partial<Preset>): Preset => ({
+    ...{ id, name, accounts: accs.map((i) => `acc-${i}`), destination: "", server: "" },
+    ...{ mode: "any", graphics: null },
+    schedule: { on: false, days: [0, 1, 2, 3, 4, 5, 6], start: "22:00", stop: "08:00" },
+    ...more,
+  });
+  const clock = (days: number[], start: string, stop: string | null) => ({
+    schedule: { on: true, days, start, stop },
+  });
+  settings = merge(settings, {
+    presets: [
+      preset("p1", "Night farm", [0, 1, 2, 3, 4, 5], {
+        ...{ destination: "920587237", graphics: 1 },
+        ...clock([0, 1, 2, 3, 4, 5, 6], "22:00", "08:00"),
+      }),
+      preset("p2", "After school", [1, 2], clock([0, 1, 2, 3, 4, 5], soon, null)),
+      preset("p3", "Weekend event", [3], {
+        ...{ destination: "606849621", mode: "smallest" },
+        ...clock([6, 0], "11:00", "13:00"),
+      }),
+      preset("p4", "Trading", [0, 4, 6], {}),
+    ],
+  });
+  mockPresets.sleepMin = 30;
+  mockPresets.state = {
+    p1: { on: true, up: 6, until: day(1, "08:00"), next: day(1, "22:00") },
+    p2: { next: day(new Date().getHours() < 21 ? 0 : 1, soon) },
+    p3: { next: day(3, "11:00"), miss: { at: day(-1, "11:00"), why: "locked", text: null } },
+  };
 }
 
 const emit = (name: string, detail?: unknown) =>
@@ -949,6 +1033,37 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
       return mockFarm.rows;
     case "farm_clear":
       mockFarm.rows = [];
+      return;
+    case "presets_status": {
+      const all = (settings.presets ?? []) as Preset[];
+      return {
+        presets: all.map((p) => ({
+          ...{ id: p.id, on: false, up: 0, until: null, next: null, waiting: null, miss: null },
+          ...mockPresets.state[p.id],
+        })),
+        sleepMin: mockPresets.sleepMin,
+      };
+    }
+    case "preset_start":
+    case "preset_stop": {
+      const { id } = args as { id: string };
+      const p = ((settings.presets ?? []) as Preset[]).find((x) => x.id === id);
+      if (!p) throw "This preset is gone.";
+      const on = cmd === "preset_start";
+      mockPresets.state[id] = { ...mockPresets.state[id], on, up: on ? p.accounts.length : 0 };
+      return;
+    }
+    case "problem_report":
+      return structuredClone(mockProblem.report);
+    case "crash_pending":
+      return mockProblem.crash;
+    case "crash_asked":
+      mockProblem.crash = false;
+      return;
+    case "update_started":
+      return mockProblem.back;
+    case "update_back_seen":
+      mockProblem.back = null;
       return;
     case "update_check":
       return mockUpdate.version;

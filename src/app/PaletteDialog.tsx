@@ -1,12 +1,12 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import clsx from "clsx";
-import { ArrowDownToLine, Compass, CornerDownLeft, Eye, Lock, Play } from "lucide-react";
+import { ArrowDownToLine, Compass, CornerDownLeft, Eye, Layers, Lock, Play } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { label } from "@/features/accounts/model";
 import { useAccounts } from "@/features/accounts/useAccounts";
 import { useDiscover, type DiscoverTab } from "@/features/discover/shared";
 import { usePlayBar } from "@/features/playbar/store";
-import { usePlay } from "@/features/playbar/usePlay";
+import { startPreset, usePlay } from "@/features/playbar/usePlay";
 import { useLock } from "@/features/vault/useVault";
 import { t, type MsgKey } from "@/lib/i18n";
 import { SCRIM, useModalFocus } from "@/components/ui/Sheet";
@@ -96,6 +96,12 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
           useDiscover.getState().setTab(tab);
           go("discover");
         },
+      })),
+      ...(s?.presets ?? []).map((p) => ({
+        id: `preset-${p.id}`,
+        text: t("palette.preset", { name: p.name }),
+        icon: <Layers size={14} strokeWidth={1.75} />,
+        run: () => startPreset(p.id),
       })),
       ...(list?.accounts ?? []).map((a) => ({
         id: `play-${a.id}`,

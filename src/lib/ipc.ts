@@ -44,15 +44,57 @@ export type Settings = Record<string, unknown> & {
   automation: { enabled: boolean };
   dev: { enabled: boolean };
   /** `seen`: last version whose update notes were shown (null on installs before the log) */
-  updates: { auto: boolean; seen: string | null };
+  updates: { auto: boolean; early?: boolean; seen: string | null };
+  /** missing in settings from before 1.4 */
+  presets?: Preset[];
+  antiAfk: { enabled: boolean; rejoin?: boolean };
+  quiet?: { enabled: boolean };
+  vault: { autoLockMin: number; lockOnSleep: boolean };
   onboarding: {
     tosSeen: boolean;
     trayToastSeen: boolean;
     tourDone: boolean;
     /** tour steps already shown (missing in settings from before v0.3) */
     tourSeen?: string[];
+    /** the answer to the tour's first question */
+    use?: string;
   };
 };
+
+/** A saved set of accounts, a place and a clock (Rust presets.rs, setting `presets`). */
+export type Preset = {
+  id: string;
+  name: string;
+  /** account ids, in launch order */
+  accounts: string[];
+  /** as in the Play bar; empty: every account goes to the place saved for it */
+  destination: string;
+  server: string;
+  mode: LaunchMode;
+  /** 1 to 10; null: what the account or the settings say */
+  graphics: number | null;
+  /** `days`: 0 = Sunday. Times are "HH:MM"; no `stop`: it runs until somebody stops it */
+  schedule: { on: boolean; days: number[]; start: string; stop: string | null };
+};
+/** What kept a start by the clock from happening (`notStopped`: a stop). */
+export type PresetWhy = "locked" | "offline" | "closed" | "refused" | "notStopped";
+/** Times are local, without a zone: "2026-12-23T22:00". */
+export type PresetState = {
+  id: string;
+  /** it started accounts that run now */
+  on: boolean;
+  /** how many of its accounts run, whoever started them */
+  up: number;
+  until: string | null;
+  next: string | null;
+  /** due, but held up by this */
+  waiting: PresetWhy | null;
+  miss: { at: string; why: PresetWhy; text: string | null } | null;
+};
+/** `sleepMin`: the PC sleeps after that many idle minutes; 0: never, null: unknown. */
+export type PresetsStatus = { presets: PresetState[]; sleepMin: number | null };
+/** Text for a bug report, cleaned by Rust (report.rs). `locked`: without the log. */
+export type ProblemReport = { info: string[]; log: string[]; locked: boolean };
 
 export type GridRect = { x: number; y: number; w: number; h: number };
 /** Physical pixels. `id`: device name, stable across calls. */
@@ -631,6 +673,17 @@ type Commands = {
   /** What the accounts did while the window was away; empty: nothing to say. */
   farm_summary: [Record<string, never>, FarmRow[]];
   farm_clear: [Record<string, never>, void];
+  presets_status: [Record<string, never>, PresetsStatus];
+  preset_start: [{ id: string }, void];
+  /** Closes what this preset started; can take 20 s while accounts are still joining. */
+  preset_stop: [{ id: string }, void];
+  problem_report: [Record<string, never>, ProblemReport];
+  /** RMI crashed since it last asked about one. */
+  crash_pending: [Record<string, never>, boolean];
+  crash_asked: [Record<string, never>, void];
+  /** The page is up: tells Rust this version starts. A version that did not, if one was replaced. */
+  update_started: [Record<string, never>, { bad: string; now: string } | null];
+  update_back_seen: [Record<string, never>, void];
   automation_status: [Record<string, never>, AutomationStatus];
   automation_start: [Record<string, never>, AutomationStatus];
   automation_stop: [Record<string, never>, AutomationStatus];
@@ -732,8 +785,10 @@ export const LAUNCH_PROGRESS = "launch://progress";
 export const LAUNCH_DONE = "launch://done";
 export const RECENTS_CHANGED = "recents://changed";
 export const FAVORITES_CHANGED = "favorites://changed";
-/** Tray menu: `{ placeId }` = recent with the current accounts, `{ accountId }` = play one. */
+/** Tray menu: `{ placeId }` = recent with the current accounts, `{ accountId }` = play one,
+ * `{ presetId }` = start a preset. */
 export const TRAY_PLAY = "tray://play";
+export type TrayPlay = { placeId?: number; accountId?: string; presetId?: string };
 export const TRAY_HINT = "tray://hint";
 /** Update download: `[bytes so far, total bytes or null]`. */
 export const UPDATE_PROGRESS = "update://progress";

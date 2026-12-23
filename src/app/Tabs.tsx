@@ -1,6 +1,6 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import clsx from "clsx";
-import { Bot, Compass, House, MonitorSmartphone, Settings, Users } from "lucide-react";
+import { Bot, Compass, House, Layers, MonitorSmartphone, Settings, Users } from "lucide-react";
 import type { ComponentType, SyntheticEvent } from "react";
 import { useSettings } from "@/app/useSettings";
 import { Glider } from "@/components/ui/Glider";
@@ -17,6 +17,7 @@ export const TAB_ITEMS: Record<Route, Item> = {
   home: { label: "nav.home", icon: House },
   accounts: { label: "nav.accounts", icon: Users },
   discover: { label: "nav.discover", icon: Compass },
+  presets: { label: "nav.presets", icon: Layers },
   automation: { label: "nav.automation", icon: Bot },
   devices: { label: "nav.devices", icon: MonitorSmartphone },
   settings: { label: "nav.settings", icon: Settings },
@@ -24,14 +25,17 @@ export const TAB_ITEMS: Record<Route, Item> = {
 
 export const DEFAULT_ORDER = Object.keys(TAB_ITEMS) as Route[];
 
-/** Saved order, cleaned: unknown and repeated entries dropped, missing tabs appended. */
+/** Saved order, cleaned: unknown and repeated entries dropped, missing tabs (new ones, after an
+ * update) at the end, but not behind Settings where that is last. */
 export function tabOrder(s: SettingsT | undefined): Route[] {
   return cleanTabOrder(s?.ui.tabOrder);
 }
 
 function cleanTabOrder(order: string[] | undefined): Route[] {
   const saved = (order ?? []).filter((r): r is Route => Object.hasOwn(TAB_ITEMS, r));
-  return [...new Set([...saved, ...DEFAULT_ORDER])];
+  const missing = DEFAULT_ORDER.filter((r) => !saved.includes(r));
+  const at = saved.at(-1) === "settings" ? saved.length - 1 : saved.length;
+  return [...new Set([...saved.slice(0, at), ...missing, ...saved.slice(at)])];
 }
 
 /** A tab that shows its label needs no tooltip repeating it (Radix skips a prevented event). */
@@ -73,14 +77,14 @@ export function Tabs({ automation }: { automation: boolean }) {
                   onFocus={noTipWithLabel}
                   aria-current={active ? "page" : undefined}
                   className={clsx(
-                    "relative flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-13 font-semibold transition-colors duration-[var(--dur-quick)]",
+                    "relative flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-13 font-semibold transition-colors duration-[var(--dur-quick)]",
                     active ? "text-accent-ink" : "text-text-2 hover:text-text-1",
                     "focus-visible:shadow-[var(--focus-ring)]",
                   )}
                 >
                   <Icon size={16} strokeWidth={1.75} />
                   {/* icon-only when the title bar's centre gets too narrow (window width, UI scale) */}
-                  <span className={automation ? "@max-[39rem]:sr-only" : "@max-[31.5rem]:sr-only"}>
+                  <span className={automation ? "@max-[43rem]:sr-only" : "@max-[36rem]:sr-only"}>
                     {t(label)}
                   </span>
                 </button>

@@ -47,6 +47,7 @@ import { HomeLabSection } from "./HomeLabSection";
 import { RemoteExtras } from "./RemoteSection";
 import { VaultExtras } from "./VaultSection";
 import { WatcherPanel } from "./WatcherPanel";
+import { openReport } from "@/features/report/store";
 import { openUpdateLog } from "@/features/updates/store";
 
 /** Client settings a third-party bootstrapper owns (spec §6.5). */
@@ -95,6 +96,7 @@ const EXTRA_HITS: { g: (typeof GROUPS)[number]["id"]; sub: SectionId; key: MsgKe
   { g: "app", sub: "about", key: "settings.about.openLogs" },
   { g: "app", sub: "about", key: "updates.open" },
   { g: "app", sub: "about", key: "tour.replay" },
+  { g: "app", sub: "about", key: "settings.about.problem" },
 ];
 
 /** Version, update state and the one button that fits it. */
@@ -201,6 +203,11 @@ function About() {
             {t("tour.replay")}
           </Button>
           <Button onClick={() => openUpdateLog()}>{t("updates.open")}</Button>
+        </Row>
+      </div>
+      <div className={lineCls}>
+        <Row id="problem" label={t("settings.about.problem")} desc={t("settings.about.problem.d")}>
+          <Button onClick={openReport}>{t("settings.about.problemOpen")}</Button>
         </Row>
       </div>
       <p className="py-3.5 text-13 text-text-3">{t("settings.about.unofficial")}</p>
