@@ -134,6 +134,7 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
         dep: ["antiAfk.enabled", "!antiAfk.rejoin"],
         unit: "s",
       }),
+      b("quiet.enabled", { win: true }),
     ],
   },
   {

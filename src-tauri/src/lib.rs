@@ -1,3 +1,6 @@
+// the settings defaults are one long json!
+#![recursion_limit = "256"]
+
 pub mod accounts;
 mod antiafk;
 pub mod automation;
@@ -13,6 +16,8 @@ pub mod logging;
 pub mod paths;
 pub mod platform;
 mod presets;
+#[cfg(windows)]
+mod quiet;
 pub mod remote;
 mod report;
 pub mod roblox;
@@ -21,6 +26,7 @@ pub mod shell;
 pub mod tools;
 mod updates;
 pub mod vault;
+mod wall;
 pub mod watcher;
 
 use std::sync::{
@@ -388,6 +394,12 @@ pub fn run() {
             watcher::history::history_account,
             watcher::history::history_recap,
             watcher::history::history_recap_clear,
+            wall::wall_list,
+            wall::wall_show,
+            wall::wall_stop,
+            wall::wall_front,
+            wall::wall_frame,
+            wall::wall_allow,
             accounts::cmds::accounts_list,
             accounts::cmds::accounts_add_cookies,
             accounts::cmds::accounts_add_pending,
@@ -525,6 +537,8 @@ pub fn run() {
                         .unwrap_or_else(|e| e.into_inner())
                         .clone();
                     commands::sync_guards(&state, &s);
+                    #[cfg(windows)]
+                    wall::rescue(&h_bg);
                     watcher::init(&h_bg);
                     watcher::reconcile(&h_bg);
                 })
@@ -533,6 +547,7 @@ pub fn run() {
                 {
                     watcher::spawn_retitle(h.clone());
                     watcher::tray::spawn(h.clone());
+                    quiet::sync(&h);
                 }
                 watcher::spawn_log_cleanup();
                 automation::relaunch::spawn(h.clone());
@@ -582,6 +597,11 @@ pub fn run() {
             app.run(|app, e| match e {
                 // every exit path (tray Quit, last window closed, Cmd+Q) ends here
                 tauri::RunEvent::Exit => {
+                    #[cfg(windows)]
+                    {
+                        wall::quit();
+                        quiet::stop();
+                    }
                     tauri::async_runtime::block_on(shell::shutdown(app));
                     // RMI's graphics / FPS override must not outlive RMI
                     commands::restore_basic_settings(&app.state::<AppState>(), true);

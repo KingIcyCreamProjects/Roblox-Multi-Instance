@@ -31,7 +31,7 @@ pub fn defaults() -> Value {
         "presence": { "enabled": true, "intervalSec": 30 },
         "session": { "validateIntervalMin": 30 },
         "images": { "enabled": true },
-        "ui": { "showUsernames": true, "density": "comfortable", "scale": 100, "reducedMotion": "system", "christmas": "auto", "snow": true, "tabOrder": ["home", "accounts", "discover", "presets", "automation", "devices", "settings"] },
+        "ui": { "showUsernames": true, "density": "comfortable", "scale": 100, "reducedMotion": "system", "christmas": "auto", "snow": true, "tabOrder": ["home", "accounts", "wall", "discover", "presets", "automation", "devices", "settings"] },
         "vault": { "autoLockMin": 15, "lockOnSleep": true },
         // Opt-in: the default provider is plain HTTP and sees every server IP looked up.
         "geo": { "enabled": false, "urlTemplate": "http://ip-api.com/json/{ip}", "format": "{city}, {countryCode}" },
@@ -54,6 +54,8 @@ pub fn defaults() -> Value {
         "antiAfk": { "enabled": false, "everyMin": 10, "idleSec": 5, "rejoin": false },
         // Hours played and drops per account, in history.json (`watcher::history`).
         "history": { "enabled": true },
+        // Clients that are not in front work little and make no sound (Windows)
+        "quiet": { "enabled": false },
         "watcher": { "enabled": false, "scanSec": 6, "closeLowMemory": false, "lowMemoryMb": 200, "closeWrongTitle": false, "expectedTitle": "Roblox", "closeNoServer": false, "noServerSec": 60, "ignoreExisting": true, "saveWindowRects": false, "reconnect": false, "waitForGame": false },
         // Grid Arrange default (no settings row). `layout` is replaced whole, never merged
         // (with patches or these defaults): a stale key would make it a different layout.

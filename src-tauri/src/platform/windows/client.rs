@@ -74,8 +74,9 @@ pub(super) fn open(uri: &str, web: &Path) -> io::Result<()> {
         .map(drop)
 }
 
-/// Bring this client's window to the front. False: no window, or no longer that client.
-pub(super) fn show(pid: u32, tracker: &str) -> bool {
+/// Bring this client's window to the front. False: no window, or no longer that client (`None`:
+/// any client).
+pub(super) fn show(pid: u32, tracker: Option<&str>) -> bool {
     // SAFETY: handle checked, closed by `Handle`; held open so the pid can't be reused.
     let _held = unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -83,7 +84,8 @@ pub(super) fn show(pid: u32, tracker: &str) -> bool {
             return false;
         }
         let h = Handle(h);
-        if !image_is_player(h.0) || !cmdline_of(h.0).is_some_and(|c| has_tracker(&c, tracker)) {
+        let same = |t| cmdline_of(h.0).is_some_and(|c| has_tracker(&c, t));
+        if !image_is_player(h.0) || !tracker.is_none_or(same) {
             return false;
         }
         h

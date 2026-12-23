@@ -194,6 +194,28 @@ export type Recap = {
   before: number | null;
   rows: { accountId: string; sec: number; drops: number }[];
 };
+export type WallClient = {
+  pid: number;
+  accountId: string | null;
+  /** of its picture; 0: not known yet */
+  width: number;
+  height: number;
+  /** in front of the other clients */
+  front: boolean;
+  /** Quiet AFK has it on low */
+  quiet: boolean;
+  /** its picture is there (`rate` null only) */
+  picture: boolean;
+  /** why it has no picture now; away: minimized */
+  blind: "away" | "wayland" | null;
+};
+export type Wall = {
+  clients: WallClient[];
+  /** Pictures a second to ask for with `wall_frame`; null: Rust draws them behind the page. */
+  rate: number | null;
+  /** Why there are no pictures at all; old: the system is. */
+  note: "permission" | "old" | null;
+};
 export type WatcherStatus = { running: boolean; clients: WatcherClient[]; rules: WatcherRule[] };
 
 export type AppInfo = {
@@ -712,6 +734,19 @@ type Commands = {
   history_account: [{ id: string }, AccountHistory | null];
   history_recap: [Record<string, never>, Recap | null];
   history_recap_clear: [Record<string, never>, void];
+  wall_list: [Record<string, never>, Wall];
+  /** Where the pictures go, in pixels of the window (`rate` null). Until `wall_stop`, or a lock. */
+  wall_show: [
+    { tiles: { pid: number; x: number; y: number; w: number; h: number; r: number }[] },
+    void,
+  ];
+  wall_stop: [Record<string, never>, void];
+  /** Brings this client's window to the front, also one RMI did not start. */
+  wall_front: [{ pid: number }, void];
+  /** JPEG; empty: nothing new. */
+  wall_frame: [{ pid: number; width: number }, ArrayBuffer];
+  /** macOS: asks for the right to see other windows; the second time opens its settings. */
+  wall_allow: [Record<string, never>, void];
   automation_status: [Record<string, never>, AutomationStatus];
   automation_start: [Record<string, never>, AutomationStatus];
   automation_stop: [Record<string, never>, AutomationStatus];

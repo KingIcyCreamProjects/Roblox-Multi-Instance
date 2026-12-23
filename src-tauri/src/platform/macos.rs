@@ -69,6 +69,18 @@ fn snapshot() -> Option<Vec<(u32, Zeroizing<String>, i64)>> {
     Some(all.collect())
 }
 
+/// The running clients, each with its tracker id.
+pub fn trackers() -> Vec<(u32, Option<String>)> {
+    let t = |(pid, cmd, _): (_, Zeroizing<String>, _)| {
+        (pid, crate::watcher::tracker_from_cmdline(&cmd))
+    };
+    players().into_iter().map(t).collect()
+}
+
+pub fn is_player(pid: u32) -> bool {
+    players().iter().any(|p| p.0 == pid)
+}
+
 pub fn cmdline(pid: u32) -> Option<Zeroizing<String>> {
     players().into_iter().find(|p| p.0 == pid).map(|p| p.1)
 }

@@ -4467,6 +4467,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
+ "block2",
  "chacha20poly1305",
  "chrono",
  "core-foundation 0.10.1",
@@ -4482,6 +4483,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "objc2",
  "rand 0.9.5",
  "regex",
  "reqwest 0.12.28",
@@ -4509,6 +4511,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-future 0.3.2",
  "windows-sys 0.61.2",
+ "x11rb",
  "xcap",
  "zeroize",
 ]

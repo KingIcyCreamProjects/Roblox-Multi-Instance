@@ -148,6 +148,36 @@ fn clients(all: &[(u32, String)], tracker: Option<&str>) -> Vec<(u32, String)> {
     v
 }
 
+/// The processes of every client RMI can tell apart, with its tracker id.
+pub fn running() -> Vec<(u32, String)> {
+    let mut all = players();
+    all.retain(|p| !p.1.is_empty());
+    all
+}
+
+/// One entry of `running` per client.
+pub fn one_each(all: &[(u32, String)]) -> Vec<(u32, String)> {
+    clients(all, None)
+}
+
+/// The client (as in `one_each`) that process `pid`, or a parent of it, belongs to.
+pub fn client_of(mut pid: u32, all: &[(u32, String)]) -> Option<u32> {
+    for _ in 0..32 {
+        if let Some((_, t)) = all.iter().find(|p| p.0 == pid) {
+            return clients(all, Some(t)).first().map(|c| c.0);
+        }
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        pid = parent_in(&stat)?;
+    }
+    None
+}
+
+/// The parent in a `/proc/<pid>/stat` line. The name before it may hold spaces and brackets.
+fn parent_in(stat: &str) -> Option<u32> {
+    let after = stat.rsplit_once(')')?.1;
+    after.split_whitespace().nth(1)?.parse().ok()
+}
+
 fn signal(sig: &str, pids: &[u32]) {
     let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
     let _ = Command::new("kill")
@@ -383,6 +413,13 @@ impl Platform for Linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_parent_is_read_past_a_strange_name() {
+        assert_eq!(parent_in("42 (Main) S 17 42 42 0 -1"), Some(17));
+        assert_eq!(parent_in("42 (a) b (x) R 9 1"), Some(9));
+        assert_eq!(parent_in("42 (Main"), None);
+    }
 
     #[test]
     fn tracker_is_read_from_a_launch_uri() {

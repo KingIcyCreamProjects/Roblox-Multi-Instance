@@ -23,6 +23,7 @@ test("lazy i18n slices are disjoint and register every message on demand", async
     import("./i18n/settings").then((m) => ["settings", m.settingsMessages] as const),
     import("./i18n/tools").then((m) => ["tools", m.toolsMessages] as const),
     import("./i18n/tour").then((m) => ["tour", m.tourMessages] as const),
+    import("./i18n/wall").then((m) => ["wall", m.wallMessages] as const),
   ]);
 
   const seen = new Map<string, string>();
@@ -35,5 +36,5 @@ test("lazy i18n slices are disjoint and register every message on demand", async
       expect(t(k as MsgKey)).toBe(v);
     }
   }
-  expect(seen.size).toBe(1524);
+  expect(seen.size).toBe(1547);
 });
