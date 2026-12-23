@@ -111,7 +111,7 @@ function TosNote() {
   return (
     <div
       role="note"
-      className="glass-panel mx-7 mb-2 flex items-center gap-4 rounded-panel px-4 py-2 text-13 text-text-2"
+      className="glass-panel mx-7 mb-2 flex animate-fade-in items-center gap-4 rounded-panel px-4 py-2 text-13 text-text-2"
     >
       <p className="flex-1">{t("tos.note")}</p>
       <Button variant="ghost" sm onClick={() => set.mutate({ onboarding: { tosSeen: true } })}>
@@ -156,7 +156,7 @@ function PlaybarSlot({ route }: { route: Route }) {
   return (
     <>
       {(playbar || running) && (
-        <div className="flex shrink-0 animate-[fade-in_var(--dur-base)] flex-col">
+        <div className="flex shrink-0 animate-fade-in flex-col">
           {playbar ? <PlayBar /> : <RunningBar />}
         </div>
       )}
@@ -195,7 +195,7 @@ export function ErrorBanner({
   return (
     <div
       role="alert"
-      className="glass-panel mx-7 mb-2 flex items-center gap-3 rounded-panel px-4 py-2 text-13 text-text-2"
+      className="glass-panel mx-7 mb-2 flex animate-fade-in items-center gap-3 rounded-panel px-4 py-2 text-13 text-text-2"
     >
       <TriangleAlert size={14} strokeWidth={1.75} className="shrink-0 text-error" aria-hidden />
       <p className="min-w-0 flex-1 break-words">{msg}</p>

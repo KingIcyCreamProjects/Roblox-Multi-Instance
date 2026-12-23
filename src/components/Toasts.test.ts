@@ -37,6 +37,16 @@ test("default timers: 4 s plain, 8 s with action; a returned dismiss removes onl
   expect(useToasts.getState().items.map((x) => x.message)).toEqual(["act"]);
 });
 
+test("a toast on its way out takes no more clicks: a double click on Undo undoes once", async () => {
+  useToasts.setState({ items: [], locked: false });
+  render(createElement(Toaster));
+  await act(async () => void toast("removed", { label: "Undo", run: () => {} }));
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  expect(undo.closest("[inert]")).toBeNull();
+  fireEvent.click(undo);
+  expect(undo.isConnected && !undo.closest("[inert]")).toBe(false);
+});
+
 test("a toast dismisses after its ms; hover pauses the countdown, leave resumes it", () => {
   vi.useFakeTimers();
   try {

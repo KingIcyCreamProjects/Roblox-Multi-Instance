@@ -34,11 +34,11 @@ let end: number | undefined;
 export function glide() {
   if (still()) return;
   const root = document.documentElement;
-  root.dataset.glide = "";
+  root.dataset.thaw = "";
   useSeason.setState({ gliding: true });
   clearTimeout(end);
   end = window.setTimeout(() => {
-    delete root.dataset.glide;
+    delete root.dataset.thaw;
     useSeason.setState({ gliding: false });
   }, 1000);
 }

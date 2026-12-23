@@ -25,14 +25,14 @@ test("the change glides for a second, and jumps with reduced motion", () => {
   const root = document.documentElement;
   const { result } = renderHook(() => useSeason());
   act(glide);
-  expect(root).toHaveAttribute("data-glide");
+  expect(root).toHaveAttribute("data-thaw");
   expect(result.current.gliding).toBe(true);
   act(() => vi.advanceTimersByTime(1000));
-  expect(root).not.toHaveAttribute("data-glide");
+  expect(root).not.toHaveAttribute("data-thaw");
   expect(result.current.gliding).toBe(false);
   root.dataset.reducedMotion = "on";
   act(glide);
-  expect(root).not.toHaveAttribute("data-glide");
+  expect(root).not.toHaveAttribute("data-thaw");
   delete root.dataset.reducedMotion;
   vi.useRealTimers();
 });

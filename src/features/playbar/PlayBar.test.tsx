@@ -278,7 +278,7 @@ test("Play once: chevron popover plays all selected at the typed destination and
       useBarForAll: true,
     }),
   );
-  expect(screen.queryByRole("dialog", { name: t("playbar.once") })).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: t("playbar.once") })).toBeNull());
   expect(usePlayBar.getState()).toMatchObject({ destination: "6516141723", mode: "specific" });
 });
 
@@ -305,11 +305,11 @@ test("Play once: Escape and outside clicks close it", async () => {
   await user.click(chevron);
   await screen.findByRole("dialog", { name: t("playbar.once") });
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("dialog", { name: t("playbar.once") })).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: t("playbar.once") })).toBeNull());
   expect(chevron).toHaveFocus();
   await user.click(chevron);
   await user.click(document.body);
-  expect(screen.queryByRole("dialog", { name: t("playbar.once") })).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: t("playbar.once") })).toBeNull());
 });
 
 test("capsule: counts, Cancel calls launch_cancel, focus moves and returns", async () => {

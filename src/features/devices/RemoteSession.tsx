@@ -121,7 +121,7 @@ export function RemoteSession({
       onKeyUp={stop}
       // opaque (the window tint over Canvas): `bg-bg` is see-through, and the page under it showed
       // until the viewer mounted. The root holds focus for keys; it draws no ring.
-      className="fixed inset-x-0 top-[var(--titlebar-h)] bottom-0 z-50 flex animate-[fade-in_var(--dur-base)_var(--ease-out)] flex-col [background:var(--win-tint),Canvas] outline-none focus-visible:shadow-none"
+      className="fixed inset-x-0 top-[var(--titlebar-h)] bottom-0 z-50 flex animate-fade-in flex-col [background:var(--win-tint),Canvas] outline-none focus-visible:shadow-none"
     >
       {missing || !inTauri ? (
         <div className="m-auto flex max-w-md flex-col items-start gap-3 p-8">

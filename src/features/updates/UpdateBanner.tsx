@@ -52,7 +52,7 @@ export function UpdateBanner() {
   return (
     <div
       role="status"
-      className="glass-panel mx-7 mb-2 flex items-center gap-3 rounded-panel px-4 py-2 text-13 text-text-2"
+      className="glass-panel mx-7 mb-2 flex animate-fade-in items-center gap-3 rounded-panel px-4 py-2 text-13 text-text-2"
     >
       <Download size={14} strokeWidth={1.75} className="shrink-0 text-accent-text" aria-hidden />
       <p className="min-w-0 flex-1">{t("upd.ready", { v: version })}</p>

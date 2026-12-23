@@ -3,8 +3,6 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { ChevronDown, ChevronRight, Globe, Link2, Play, Save, Trash2, Wrench } from "lucide-react";
-import { AnimatePresence } from "motion/react";
-import * as m from "motion/react-m";
 import {
   memo,
   useEffect,
@@ -74,39 +72,39 @@ export const Inspector = memo(function Inspector({ list }: { list: AccountsList 
   // the kind of view, not the account or group shown: arrowing through accounts swaps the content
   // in place (the inner keys below reset its state) instead of fading the panel in from blank
   const key = group ? "group" : picked.length === 1 ? "single" : picked.length ? "multi" : "none";
+  // a new kind fades in; the first one glides in with the page
+  const [at, setAt] = useState({ key, moved: false });
+  if (at.key !== key) setAt({ key, moved: true });
 
   return (
     <aside
       aria-label={t("inspector.label")}
       className={clsx("glass-panel relative flex flex-col overflow-hidden", PANEL_W)}
     >
-      {/* no exit/wait: the panel swaps at once instead of lagging behind */}
-      <AnimatePresence initial={false}>
-        <m.div
-          key={key}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-          className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
-        >
-          {group ? (
-            <GroupPanel key={group} name={group} list={list} />
-          ) : picked.length === 1 ? (
-            <Single
-              key={picked[0].id}
-              a={picked[0]}
-              groups={list.groups}
-              groupTarget={list.groupTargets[picked[0].group]}
-              more={more}
-              onMore={setMore}
-            />
-          ) : picked.length ? (
-            <Multi picked={picked} groups={list.groups} groupTargets={list.groupTargets} />
-          ) : (
-            <Overview accounts={list.accounts} />
-          )}
-        </m.div>
-      </AnimatePresence>
+      <div
+        key={key}
+        className={clsx(
+          "min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]",
+          at.moved && "animate-fade-in",
+        )}
+      >
+        {group ? (
+          <GroupPanel key={group} name={group} list={list} />
+        ) : picked.length === 1 ? (
+          <Single
+            key={picked[0].id}
+            a={picked[0]}
+            groups={list.groups}
+            groupTarget={list.groupTargets[picked[0].group]}
+            more={more}
+            onMore={setMore}
+          />
+        ) : picked.length ? (
+          <Multi picked={picked} groups={list.groups} groupTargets={list.groupTargets} />
+        ) : (
+          <Overview accounts={list.accounts} />
+        )}
+      </div>
     </aside>
   );
 });
@@ -914,7 +912,7 @@ function Single({
         {t("inspector.more")}
       </button>
       {more && (
-        <div className="flex animate-[fade-in_var(--dur-base)_var(--ease-out)] flex-col gap-4">
+        <div className="flex animate-fade-in flex-col gap-4">
           <Hero a={a} />
           <div className="flex flex-wrap gap-2">
             {/* the blue Play is the Play bar's */}

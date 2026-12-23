@@ -56,11 +56,13 @@
   --r-chip: 6px;
   --r-pill: 999px;
 
-  /* motion */
+  /* motion: every animation takes its time and curve from here (Motion and dnd-kit: lib/motion.tsx) */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --dur-quick: 120ms;
-  --dur-base: 180ms;
-  --dur-hero: 350ms;
+  --dur-quick: 120ms; /* hovers, menus, every exit */
+  --dur-base: 180ms; /* panels, sheets, fades */
+  --dur-move: 220ms; /* what travels: pages, the pill behind the chosen item, the Play capsule */
+  --dur-hero: 350ms; /* the rare big ones: unlocking, an avatar's flight */
+  --dur-flow: 560ms; /* rows and cards settling after a scroll */
 }
 
 /* ── Semantic: dark (default, hero) ─────────────────────────── */

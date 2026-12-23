@@ -138,7 +138,7 @@ test("Christmas look: the setting puts it on the root", () => {
   put("never");
   rerender();
   expect(document.documentElement).not.toHaveAttribute("data-christmas");
-  expect(document.documentElement).toHaveAttribute("data-glide"); // it fades out
+  expect(document.documentElement).toHaveAttribute("data-thaw"); // it fades out
   expect(localStorage.getItem("rmi.christmas")).toBe("");
 });
 

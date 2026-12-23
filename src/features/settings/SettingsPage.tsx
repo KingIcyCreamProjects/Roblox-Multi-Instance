@@ -553,7 +553,7 @@ export function SettingsPage() {
       <span
         aria-hidden
         className={clsx(
-          "absolute inset-x-0 top-0 h-[var(--control-h)] rounded-control pill transition-[transform,opacity] duration-[220ms] ease-[var(--ease-out)]",
+          "absolute inset-x-0 top-0 h-[var(--control-h)] rounded-control pill transition-[transform,opacity] duration-[var(--dur-move)]",
           q && "opacity-0",
         )}
         style={{ transform: `translateY(calc(${groupAt} * (var(--control-h) + 0.25rem)))` }}
@@ -589,7 +589,7 @@ export function SettingsPage() {
               inert={!on}
               aria-hidden={!on}
               className={clsx(
-                "grid transition-[grid-template-rows,opacity] duration-[220ms] ease-[var(--ease-out)]",
+                "grid transition-[grid-template-rows,opacity] duration-[var(--dur-move)]",
                 on ? "grid-rows-[1fr]" : "grid-rows-[0fr] opacity-0",
               )}
             >
@@ -599,7 +599,7 @@ export function SettingsPage() {
                   <span
                     aria-hidden
                     className={clsx(
-                      "absolute top-1.5 -left-[1.5px] h-4 w-0.5 rounded-full bg-accent-text transition-[transform,opacity] duration-[220ms] ease-[var(--ease-out)]",
+                      "absolute top-1.5 -left-[1.5px] h-4 w-0.5 rounded-full bg-accent-text transition-[transform,opacity] duration-[var(--dur-move)]",
                       mark < 0 && "opacity-0",
                     )}
                     style={{ transform: `translateY(${Math.max(mark, 0) * 1.75}rem)` }}

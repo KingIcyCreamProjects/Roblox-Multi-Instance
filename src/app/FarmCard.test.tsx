@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { t } from "@/lib/i18n";
 import { mockBus, type FarmRow } from "@/lib/ipc";
@@ -61,6 +61,6 @@ test("the summary shows up when Rust has one, in its order, and closing it clear
   expect(rows[0].querySelectorAll("[data-pii]")).toHaveLength(2);
 
   await userEvent.click(screen.getByRole("button", { name: t("farm.close") }));
-  expect(card()).toBeNull();
+  await waitFor(() => expect(card()).toBeNull());
   expect(mockVault.lastArgs).toHaveProperty("farm_clear");
 });

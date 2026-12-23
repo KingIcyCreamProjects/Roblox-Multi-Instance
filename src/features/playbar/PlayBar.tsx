@@ -2,7 +2,7 @@ import * as Tooltip from "@radix-ui/react-tooltip";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Check, ChevronUp, Grid2X2, Play, TriangleAlert, X } from "lucide-react";
-import { useReducedMotionConfig } from "motion/react";
+import { AnimatePresence, useReducedMotionConfig } from "motion/react";
 import * as m from "motion/react-m";
 import { createPortal } from "react-dom";
 import { toast } from "@/components/Toasts";
@@ -29,7 +29,7 @@ import {
   type LaunchTarget,
 } from "@/lib/ipc";
 import { lazyReady } from "@/lib/lazyReady";
-import { MotionFeatures } from "@/lib/motion";
+import { DUR, EASE, MotionFeatures } from "@/lib/motion";
 import { useSeen } from "@/lib/useSeen";
 
 const GridPopover = lazyReady(() =>
@@ -39,10 +39,6 @@ const PlayOnce = lazyReady(() => import("./PlayOnce").then((m) => m.PlayOnce));
 import { t } from "@/lib/i18n";
 import { namesServer, targetFromBar, usePlayBar } from "./store";
 import { launchBlocked, useBatchStates, useLaunch, usePlay } from "./usePlay";
-
-const EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
-const MORPH_S = 0.22;
-const FLIGHT_S = 0.35;
 
 function Tip({ text, children }: { text: string | null; children: ReactNode }) {
   // Root + Trigger always render so toggling text never remounts (and unfocuses) the child.
@@ -84,7 +80,7 @@ function Slot({ a, launched, fly }: { a: AccountView; launched: boolean; fly: bo
   const shown = landed || !fly;
   useLayoutEffect(() => {
     if (!fly) return;
-    // every new slot widens the capsule, which morphs for MORPH_S: wait it out so the landing
+    // every new slot widens the capsule, which morphs for DUR.move: wait it out so the landing
     // spot is where the slot ends up, not where it is mid-morph
     const id = setTimeout(() => {
       const from = document
@@ -101,7 +97,7 @@ function Slot({ a, launched, fly }: { a: AccountView; launched: boolean; fly: bo
           s: from.width / to.width,
         });
       else setLanded(true); // row scrolled away: just appear
-    }, MORPH_S * 1000);
+    }, DUR.move * 1000);
     return () => clearTimeout(id);
   }, [a.id, fly]);
   return (
@@ -119,7 +115,7 @@ function Slot({ a, launched, fly }: { a: AccountView; launched: boolean; fly: bo
           strokeWidth={3.5}
           aria-hidden
           data-testid="tick"
-          className="absolute -right-1 -bottom-1 z-10 rounded-full bg-accent-ink p-px text-accent"
+          className="absolute -right-[4px] -bottom-[4px] z-10 rounded-full bg-accent-ink p-px text-accent"
         />
       )}
       {flight &&
@@ -132,7 +128,7 @@ function Slot({ a, launched, fly }: { a: AccountView; launched: boolean; fly: bo
             style={{ left: flight.left, top: flight.top, transformOrigin: "0 0" }}
             initial={{ x: flight.dx, y: flight.dy, scale: flight.s }}
             animate={{ x: 0, y: 0, scale: 1 }}
-            transition={{ duration: FLIGHT_S, ease: EXPO }}
+            transition={{ duration: DUR.hero, ease: EASE }}
             onAnimationComplete={() => setLanded(true)}
           >
             <Avatar a={a} size={24} />
@@ -170,7 +166,7 @@ function Capsule({
         key="done"
         initial={{ opacity: 0, scale: 0.9 }}
         animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: 0.18, ease: EXPO }}
+        transition={{ duration: DUR.base, ease: EASE }}
         className="flex min-w-0 items-center gap-2 px-4 text-14 font-semibold text-accent-ink tnum"
       >
         <Icon size={16} strokeWidth={2.5} aria-hidden className="shrink-0" />
@@ -193,7 +189,7 @@ function Capsule({
       layout="position"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
-      transition={{ duration: 0.18, delay: 0.06 }}
+      transition={{ duration: DUR.base, delay: 0.06, ease: EASE }}
       className={clsx(
         "flex min-w-0 items-center gap-3 pr-1.5 text-13 font-medium text-accent-ink @max-[52rem]:gap-2",
         stack.length ? "pl-2" : "pl-4",
@@ -286,7 +282,7 @@ function PlayButton({
     <MotionFeatures>
       <m.div
         layout
-        transition={{ duration: MORPH_S, ease: EXPO }}
+        transition={{ duration: DUR.move, ease: EASE }}
         className={clsx(
           "flex h-10 max-w-80 items-center overflow-hidden transition-colors duration-[var(--dur-base)]",
           running ? "min-w-42 shrink" : "shrink-0", // min fits one avatar + "n of N" + Cancel
@@ -345,7 +341,7 @@ function MultiBanner({ msg = t("play.multiBlocked") }: { msg?: string }) {
   return (
     <div
       role="note"
-      className="flex items-center gap-3 border-t border-hairline bg-surface-1 px-4 py-2 text-13 text-text-2"
+      className="flex animate-fade-in items-center gap-3 border-t border-hairline bg-surface-1 px-4 py-2 text-13 text-text-2"
     >
       <TriangleAlert size={14} strokeWidth={1.75} aria-hidden className="shrink-0 text-warn" />
       <p className="flex-1">{msg}</p>
@@ -452,22 +448,31 @@ export const PlayBar = memo(function PlayBar() {
         }}
       >
         {/* outside the bar: a nested backdrop-filter would blur only the bar */}
-        {onceOpen && !running && (
-          <PlayOnce
-            reasonFor={(bar) =>
-              blockReason(selCount, allPending, bar, caps, rbx?.installed) ??
-              // a server with no destination would be dropped (home screen): ask for the game
-              (bar.mode === "specific" && bar.server.trim() && !bar.destination.trim()
-                ? t("dest.invalid")
-                : null)
-            }
-            onPlay={(bar) => {
-              setOnceOpen(false);
-              // focus: the popover's Play is gone, so focus goes on to Cancel, then back to Play
-              play(ids, { dest: bar.destination, mode: bar.mode, server: bar.server, focus: true });
-            }}
-          />
-        )}
+        <MotionFeatures>
+          <AnimatePresence>
+            {onceOpen && !running && (
+              <PlayOnce
+                reasonFor={(bar) =>
+                  blockReason(selCount, allPending, bar, caps, rbx?.installed) ??
+                  // a server with no destination would be dropped (home screen): ask for the game
+                  (bar.mode === "specific" && bar.server.trim() && !bar.destination.trim()
+                    ? t("dest.invalid")
+                    : null)
+                }
+                onPlay={(bar) => {
+                  setOnceOpen(false);
+                  // focus: the popover's Play is gone, so focus goes on to Cancel, then back to Play
+                  play(ids, {
+                    dest: bar.destination,
+                    mode: bar.mode,
+                    server: bar.server,
+                    focus: true,
+                  });
+                }}
+              />
+            )}
+          </AnimatePresence>
+        </MotionFeatures>
         <div className="@container glass-panel mx-7 mb-5 flex h-14 shrink-0 items-center gap-2.5 rounded-full pr-2 pl-6">
           <span className="shrink-0 text-13 font-semibold tnum">
             {ids.length ? t("playbar.selected", { n: ids.length }) : t("playbar.none")}

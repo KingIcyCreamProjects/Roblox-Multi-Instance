@@ -1,13 +1,13 @@
 import clsx from "clsx";
 import { X } from "lucide-react";
-import { AnimatePresence } from "motion/react";
+import { AnimatePresence, useIsPresent } from "motion/react";
 import * as m from "motion/react-m";
 import { memo, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { useUi } from "@/app/store";
 import { t } from "@/lib/i18n";
-import { MotionFeatures } from "@/lib/motion";
+import { DUR, EASE, MotionFeatures } from "@/lib/motion";
 import { Button } from "./ui/Button";
 
 type Toast = {
@@ -56,6 +56,7 @@ function Item({ x, dismiss }: { x: Toast; dismiss: (id: number) => void }) {
   const [focus, setFocus] = useState(false);
   const [left, setLeft] = useState(x.ms);
   const paused = hover || focus;
+  const present = useIsPresent();
   useEffect(() => {
     if (paused) return;
     const t0 = Date.now();
@@ -70,10 +71,11 @@ function Item({ x, dismiss }: { x: Toast; dismiss: (id: number) => void }) {
   return (
     <m.div
       layout
+      inert={!present} // a second click on Undo while it fades must not undo twice
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 4 }}
-      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+      exit={{ opacity: 0, y: 4, transition: { duration: DUR.quick, ease: EASE } }}
+      transition={{ duration: DUR.base, ease: EASE }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       onFocus={() => setFocus(true)}

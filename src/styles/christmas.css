@@ -16,7 +16,7 @@
   --shadow-panel: 0 4px 10px -6px rgb(0 0 0 / 0.4);
 }
 
-/* The look comes and goes in one second (data-glide, app/season.ts). Registered as colours, or the
+/* The look comes and goes in one second (data-thaw, app/season.ts). Registered as colours, or the
    accent could only jump. */
 @property --accent {
   syntax: "<color>";
@@ -38,7 +38,7 @@
   inherits: true;
   initial-value: #8fb0ff;
 }
-:root[data-glide] {
+:root[data-thaw] {
   transition:
     --accent 1s,
     --accent-hover 1s,
@@ -46,30 +46,30 @@
     --accent-text 1s;
 }
 
-/* Christmas look (ui.christmas). Nothing here is drawn without data-christmas, or data-glide. */
+/* Christmas look (ui.christmas). Nothing here is drawn without data-christmas, or data-thaw. */
 .snow,
 .lights,
 .santa-hat {
   display: none;
   opacity: 0;
-  transition: opacity 600ms;
+  transition: opacity var(--dur-flow) var(--ease-out);
 }
-:root:is([data-christmas], [data-glide]) :is(.snow, .lights, .santa-hat) {
+:root:is([data-christmas], [data-thaw]) :is(.snow, .lights, .santa-hat) {
   display: block;
 }
 :root[data-christmas] :is(.lights, .santa-hat),
 :root[data-christmas="snow"] .snow {
   opacity: 1;
 }
-:root[data-glide] :is(.snow, .lights, .santa-hat) {
+:root[data-thaw] :is(.snow, .lights, .santa-hat) {
   transition: opacity 1s;
 }
 /* drawn for the first time during the glide: from nothing, or from what the last visit left */
 @starting-style {
-  :root[data-glide][data-christmas] :is(.snow, .lights, .santa-hat) {
+  :root[data-thaw][data-christmas] :is(.snow, .lights, .santa-hat) {
     opacity: 0;
   }
-  :root[data-glide]:not([data-christmas]) :is(.snow, .lights, .santa-hat) {
+  :root[data-thaw]:not([data-christmas]) :is(.snow, .lights, .santa-hat) {
     opacity: 1;
   }
 }
