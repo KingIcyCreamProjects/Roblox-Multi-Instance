@@ -3,30 +3,38 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      skip_checks:
-        description: "Build without running the checks first (only when they already passed for this commit)"
-        type: boolean
-        default: false
+  workflow_dispatch: # a trial: builds everything, publishes nothing
+
+permissions:
+  contents: read
 
 jobs:
+  # The checks already ran when this commit was pushed to main: don't run them twice. Only a
+  # finished, green run of ci.yml for a push to main counts, never one from a pull request.
+  checked:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      ok: ${{ steps.ci.outputs.ok }}
+    steps:
+      - id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success" --jq .total_count)
+          echo "ok=$([ "$n" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   check:
-    if: ${{ !inputs.skip_checks }}
+    needs: checked
+    if: needs.checked.outputs.ok != 'true'
     uses: ./.github/workflows/ci.yml
 
-  release:
-    needs: check
-    # after the checks pass, or when they were skipped on purpose from the Actions tab
-    if: ${{ !cancelled() && (needs.check.result == 'success' || needs.check.result == 'skipped') }}
-    permissions:
-      contents: write
+  build:
+    needs: [checked, check]
+    if: ${{ !cancelled() && (needs.checked.outputs.ok == 'true' || needs.check.result == 'success') }}
     strategy:
       fail-fast: false
-      # One OS at a time: each tauri-action run downloads latest.json, adds its platforms,
-      # deletes the asset and uploads its copy, so parallel runs can drop a platform (and can
-      # race to create duplicate draft releases).
-      max-parallel: 1
       matrix:
         include:
           - os: windows-latest
@@ -63,6 +71,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: false # a tag's cache is never read again
 
       - uses: actions/setup-node@v4
         with:
@@ -71,19 +80,59 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # Windows builds MSI + NSIS, macOS a universal DMG, Linux AppImage + deb + rpm
-      # (bundle.targets = "all"). latest.json is uploaded when
-      # bundle.createUpdaterArtifacts is true and the signing secrets are set.
-      # Pinned by commit: this step sees the updater signing key.
+      # (bundle.targets = "all"), each updater file with its .sig.
+      # Pinned by commit: this step sees the updater signing key. Without a tagName it only builds.
       - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2 (the commit, not the v0 tag object)
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
-          releaseName: "Roblox Multi Instance v__VERSION__"
-          releaseBody: "See the assets below to download and install."
-          releaseDraft: true
-          prerelease: false
-          uploadUpdaterJson: true
           args: ${{ matrix.args }}
+
+      - name: Collect the installers
+        shell: bash
+        run: |
+          mkdir out
+          find src-tauri/target -path '*/release/bundle/*' -type f \
+            \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.dmg' -o -name '*.app.tar.gz' \
+               -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.sig' \) -exec cp {} out/ \;
+          cd out
+          # the names every release had: dots for spaces, and the system in the Mac update's name
+          for f in *; do
+            n=${f// /.}
+            [ "$RUNNER_OS" = macOS ] && n=${n/.app.tar.gz/_universal.app.tar.gz}
+            [ "$f" = "$n" ] || mv "$f" "$n"
+          done
+          ls -l
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installers-${{ runner.os }}
+          path: out/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  # One job writes the release, after all three systems built: nothing half finished, and the
+  # jobs that run the build tools can't write to the repo.
+  release:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Update file
+        run: node tools/release-manifest.mjs out "$(node -p 'require("./package.json").version')" && ls -l out
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag \
+            --title "Roblox Multi Instance $GITHUB_REF_NAME" \
+            --notes "See the assets below to download and install."
