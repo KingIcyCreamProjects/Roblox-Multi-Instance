@@ -174,7 +174,7 @@ The session cookie is the sensitive part, since whoever has it is that account. 
 
 ## Build from source
 
-Rust 1.99.1, the version CI pins (MSVC toolchain on Windows; a newer one can show extra Clippy warnings), Node 22+, pnpm through corepack (the Tauri dev and build hooks call `npm run`, which comes with Node). On Linux you also need the Tauri system packages (WebKitGTK 4.1 and friends, as in `.github/workflows/release.yml`).
+Rust 1.100.0, the version CI pins (MSVC toolchain on Windows; a newer one can show extra Clippy warnings), Node 22+, pnpm through corepack (the Tauri dev and build hooks call `npm run`, which comes with Node). On Linux you also need the Tauri system packages (WebKitGTK 4.1 and friends, as in `.github/workflows/release.yml`).
 
 ```bash
 corepack enable
