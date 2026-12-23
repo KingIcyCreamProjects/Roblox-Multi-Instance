@@ -40,7 +40,7 @@ export function allSteps(caps: Capabilities): Step[] {
     // nothing writes FPS or graphics settings without client helpers (Linux)
     ...(caps.clientHelpers ? (["perf"] as const) : []),
     ...(caps.os === "windows" ? (["quiet"] as const) : []),
-    ...(caps.clientHelpers ? (["afk"] as const) : []),
+    ...(caps.clientHelpers || caps.watcher ? (["afk"] as const) : []),
     "presets",
     // the phone alert and the friend remote need process tracking
     ...(caps.watcher ? (["alert"] as const) : []),
@@ -94,10 +94,7 @@ export function answer(use: Use, was: Settings, caps: Capabilities) {
   const all: Record<string, object | false> = {
     multi: caps.multiInstance && { enabled: was.multi.enabled },
     watcher: caps.watcher && { enabled: was.watcher.enabled, reconnect: was.watcher.reconnect },
-    antiAfk: caps.clientHelpers && {
-      enabled: was.antiAfk.enabled,
-      rejoin: !!was.antiAfk.rejoin,
-    },
+    antiAfk: { enabled: was.antiAfk.enabled, rejoin: !!was.antiAfk.rejoin },
     quiet: caps.os === "windows" && { enabled: !!was.quiet?.enabled },
     fps: caps.clientHelpers && { unlock: was.fps.unlock, value: was.fps.value },
     graphics: caps.clientHelpers && { set: was.graphics.set, level: was.graphics.level },
@@ -106,5 +103,8 @@ export function answer(use: Use, was: Settings, caps: Capabilities) {
   };
   const patch: Record<string, object> = { onboarding: { use } };
   for (const [k, v] of Object.entries(all)) if (v) patch[k] = { ...v, ...WANTS[use][k] };
+  // no clicks here (Linux): without them it is
+  const afk = patch.antiAfk as { enabled: boolean; rejoin: boolean };
+  if (afk.enabled && !caps.clientHelpers) patch.antiAfk = { enabled: false, rejoin: caps.watcher };
   return patch;
 }

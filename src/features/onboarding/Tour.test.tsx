@@ -126,7 +126,9 @@ test("someone who has RMI 1.3 gets the four new steps, and nothing changes befor
   await call("settings_set", { patch: { onboarding: { tourDone: true, tourSeen: OLD } } });
   const s = await call("settings_get");
   expect(tourSteps(s, caps("windows"))).toEqual(NEWS);
-  expect(tourSteps(s, { ...caps("linux"), clientHelpers: false })).toEqual(["presets", "alert"]);
+  expect(tourSteps(s, { ...caps("linux"), clientHelpers: false })).toEqual([
+    ...["afk", "presets", "alert"],
+  ]);
   render(
     <QueryClientProvider client={new QueryClient()}>
       <Tour caps={caps("windows")} />
@@ -191,9 +193,11 @@ test("the answer fills in the switches, a new answer leaves nothing of the old o
 test("an answer leaves out what this system can't do", async () => {
   const s = await call("settings_get");
   const linux = { ...caps("linux"), clientHelpers: false };
-  expect(Object.keys(answer("farm", s, linux)).sort()).toEqual([
-    ...["multi", "onboarding", "startup", "tray", "watcher"],
+  const farm = answer("farm", s, linux);
+  expect(Object.keys(farm).sort()).toEqual([
+    ...["antiAfk", "multi", "onboarding", "startup", "tray", "watcher"],
   ]);
+  expect(farm.antiAfk).toEqual({ enabled: false, rejoin: true });
 });
 
 test("on Linux the Remote step says it can control others, not be controlled", async () => {
@@ -252,7 +256,7 @@ test("tourSteps: first run shows every step for the OS; a seen list beats the le
   // helpers so no perf step
   const linux = { ...caps("linux"), cookieLock: false, windowRect: false, clientHelpers: false };
   expect(tourSteps(first, { ...linux, fullscreenWait: false, audio: false })).toEqual([
-    ...["use", "welcome", "pick", "presets", "alert", "tabs", "friend", "remote", "add"],
+    ...["use", "welcome", "pick", "afk", "presets", "alert", "tabs", "friend", "remote", "add"],
   ]);
   const seen = [...OLD.filter((x) => x !== "def"), ...NEWS, "homelab"];
   expect(tourSteps(ob({ tourDone: true, tourSeen: seen }), caps("windows"))).toEqual(["def"]);

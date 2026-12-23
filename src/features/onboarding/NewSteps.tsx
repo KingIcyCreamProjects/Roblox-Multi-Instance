@@ -111,13 +111,18 @@ export function QuietStep({ s, set }: { s: Settings; set: Save }) {
   );
 }
 
-export function AfkStep({ s, set }: { s: Settings; set: Save }) {
+export function AfkStep({ s, caps, set }: { s: Settings; caps: Capabilities; set: Save }) {
   const now: Afk = s.antiAfk.rejoin ? "rejoin" : s.antiAfk.enabled ? "click" : "off";
+  const ways: Afk[] = [
+    "off",
+    ...(caps.clientHelpers ? (["click"] as const) : []),
+    ...(caps.watcher ? (["rejoin"] as const) : []),
+  ];
   return (
     <fieldset className={choices}>
       <legend className="sr-only">{t("tour.afk.legend")}</legend>
       <Glider className="pill-soft" />
-      {(["off", "click", "rejoin"] as const).map((how) => (
+      {ways.map((how) => (
         <Choice
           key={how}
           name="afk"

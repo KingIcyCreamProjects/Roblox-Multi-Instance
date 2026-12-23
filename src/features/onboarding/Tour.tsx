@@ -444,7 +444,7 @@ export function Tour({ caps }: { caps: Capabilities }) {
 
             {step === "use" && <UseStep s={s} was={frozen?.was ?? s} caps={caps} set={save} />}
             {step === "quiet" && <QuietStep s={s} set={save} />}
-            {step === "afk" && <AfkStep s={s} set={save} />}
+            {step === "afk" && <AfkStep s={s} caps={caps} set={save} />}
             {step === "presets" && <PresetsStep mac={caps.os === "macos"} />}
             {step === "alert" && <AlertStep s={s} set={save} />}
 
