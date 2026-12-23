@@ -92,7 +92,16 @@ export function Festive() {
       window.addEventListener("pointermove", move, { passive: true });
       boxes.observe(back.current!.parentElement!, { childList: true, subtree: true });
     }
-    const size = new ResizeObserver(fit); // calls once at the start too
+    let resized: number | undefined;
+    // calls once at the start too. While a window edge is dragged the picture stretches along and is
+    // laid out again ten times a second: every frame was more than macOS could draw
+    const size = new ResizeObserver(() => {
+      if (!paintLights) return fit();
+      resized ??= window.setTimeout(() => {
+        resized = undefined;
+        fit();
+      }, 100);
+    });
     size.observe(back.current!);
     size.observe(front.current!); // grows with the UI scale
     const look = new MutationObserver(fit);
@@ -107,6 +116,7 @@ export function Festive() {
     return () => {
       stop();
       clearTimeout(soon);
+      clearTimeout(resized);
       window.removeEventListener("pointermove", move);
       boxes.disconnect();
       size.disconnect();

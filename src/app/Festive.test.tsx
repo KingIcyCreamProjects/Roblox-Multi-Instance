@@ -38,9 +38,12 @@ beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
+      private called = false;
       constructor(private call: () => void) {}
       observe() {
-        this.call();
+        // like the real one: all that is observed, in one call
+        if (!this.called) this.call();
+        this.called = true;
       }
       disconnect() {}
     },
