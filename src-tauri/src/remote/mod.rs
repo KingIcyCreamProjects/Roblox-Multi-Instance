@@ -3404,6 +3404,8 @@ pub fn on_change(app: &tauri::AppHandle) {
 fn show_quietly(w: &tauri::WebviewWindow, show: bool) -> tauri::Result<()> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
     let hw = w.hwnd()?;
+    // hidden, its page stops asking for the status
+    crate::shell::page_visible(w, show);
     // SAFETY: the indicator's own live top-level window handle.
     unsafe { ShowWindow(hw.0 as _, if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
     Ok(())

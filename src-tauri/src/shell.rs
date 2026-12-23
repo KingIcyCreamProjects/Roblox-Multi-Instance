@@ -270,12 +270,24 @@ fn ensure_on_screen(w: &tauri::WebviewWindow) {
     }
 }
 
+/// Nobody tells WebView2 that its window is hidden: the page would stay "visible" and keep
+/// drawing in the tray all day. macOS and Linux do this on their own.
+pub fn page_visible(w: &tauri::WebviewWindow, on: bool) {
+    if cfg!(windows) {
+        let page: &tauri::Webview = w.as_ref();
+        if let Err(e) = if on { page.show() } else { page.hide() } {
+            log::warn!("page visible {on} failed: {e}");
+        }
+    }
+}
+
 /// Unhide, unminimize and focus the main window; shows the pending close-to-tray hint.
 pub fn show_main(app: &AppHandle) {
     let Some(w) = app.get_webview_window("main") else {
         return;
     };
     ensure_on_screen(&w);
+    page_visible(&w, true);
     for r in [w.unminimize(), w.show(), w.set_focus()] {
         if let Err(e) = r {
             log::warn!("showing the window failed: {e}");
@@ -588,11 +600,16 @@ pub fn on_close(w: &Window, api: &tauri::CloseRequestApi) {
         if flag(app, "/tray/enabled") {
             log::warn!("no tray icon, so closing the window quits");
         }
+        // Not left to "last window closed": the hidden remote indicator (kept after a session)
+        // or a sign-in window would keep RMI running with no way back to it.
+        app.exit(0);
         return;
     }
     api.prevent_close();
     if let Err(e) = w.hide() {
         log::warn!("hide failed: {e}");
+    } else if let Some(w) = app.get_webview_window("main") {
+        page_visible(&w, false);
     }
     if !flag(app, "/onboarding/trayToastSeen") {
         let _ = HINT.compare_exchange(HINT_NONE, HINT_DUE, Ordering::SeqCst, Ordering::SeqCst);
@@ -636,6 +653,8 @@ pub fn init(app: &AppHandle) {
             if let Some(Err(e)) = app.get_webview_window("main").map(|w| w.minimize()) {
                 log::warn!("start minimized failed: {e}");
             }
+        } else if let Some(w) = app.get_webview_window("main") {
+            page_visible(&w, false);
         }
     }
     if isolated {
