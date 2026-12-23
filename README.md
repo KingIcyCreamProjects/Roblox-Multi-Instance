@@ -16,7 +16,7 @@ All downloads are on [GitHub Releases][latest], under Assets.
 
 ### Windows
 
-Grab the `x64-setup.exe` installer (for example `Roblox.Multi.Instance_1.3.0_x64-setup.exe`) from the [latest release][latest] and run it. It installs for your user only. Its first page has "Add RMI to Windows Security exclusions" ticked: leave it ticked and it asks for admin once, so Windows Security stops deleting RMI ([here's why](#windows-security-says-its-a-virus)). Auto-updates never ask. An `.msi` is there too; it has no such box and may install somewhere else, so with it use the in-app "Add RMI to Windows Security" button instead of the folder below (the button finds RMI's real folder).
+Grab the `x64-setup.exe` installer (for example `Roblox.Multi.Instance_1.3.1_x64-setup.exe`) from the [latest release][latest] and run it. It installs for your user only. Its first page has "Add RMI to Windows Security exclusions" ticked: leave it ticked and it asks for admin once, so Windows Security stops deleting RMI ([here's why](#windows-security-says-its-a-virus)). Auto-updates never ask. An `.msi` is there too; it has no such box and may install somewhere else, so with it use the in-app "Add RMI to Windows Security" button instead of the folder below (the button finds RMI's real folder).
 
 Or paste this into PowerShell. It first adds RMI's folder to Windows Security's exclusions (one admin prompt, [here's why](#windows-security-says-its-a-virus)), then downloads the newest installer from the latest release and starts it. Click No on the admin prompt to skip the exclusion; the install still runs.
 
@@ -166,8 +166,8 @@ Checks: `pnpm lint`, `pnpm typecheck`, `pnpm test`, and in `src-tauri/` `cargo f
 Pushing a `v` tag runs `.github/workflows/release.yml`, which builds the bundles, makes a draft release and uploads `latest.json` for the updater. Review the draft, then publish it. You can also start it from the Actions tab.
 
 ```bash
-git tag v1.3.0
-git push origin v1.3.0
+git tag v1.3.1
+git push origin v1.3.1
 ```
 
 The tag has to match `version` in `src-tauri/tauri.conf.json` (`0.2.1-rc.1` for `v0.2.1-rc.1`), and `src-tauri/Cargo.toml` and `package.json` must carry the same version, or the run stops.

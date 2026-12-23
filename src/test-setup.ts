@@ -14,3 +14,6 @@ window.matchMedia ??= ((query: string) => ({
   addEventListener() {},
   removeEventListener() {},
 })) as unknown as typeof window.matchMedia;
+
+// Pages warm up in the background: a test file must not end while one still loads.
+afterAll(() => vi.dynamicImportSettled());

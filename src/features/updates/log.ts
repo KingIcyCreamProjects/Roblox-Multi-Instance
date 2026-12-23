@@ -1,6 +1,7 @@
 import away from "./pictures/away.webp";
 import christmas from "./pictures/christmas.webp";
 import glass from "./pictures/glass.webp";
+import snow from "./pictures/snow.webp";
 
 /** A line, or one with a "Show me" button. `to`: a tab, or a settings row (its catalog
  * path, e.g. "watcher.reconnect"). `area`: the part of the app it is about, for a long list. */
@@ -29,6 +30,76 @@ export type Update = {
 const about = (area: string, ...texts: string[]): Line[] => texts.map((text) => ({ area, text }));
 
 export const UPDATES: Update[] = [
+  {
+    version: "1.3.1",
+    date: "2026-12-23",
+    title: "Back in the game right away",
+    summary:
+      "A dropped account is back in seconds, and as the right one. RMI also uses next to nothing while it sits in the tray, and the snow piles up now.",
+    highlights: [
+      {
+        title: "Snow to shovel",
+        text: "Snow piles up on the panels while RMI is open. Push it off with the cursor. In the last week of January it melts, and on February 1 the normal look is back.",
+        image: snow,
+        to: "ui.christmas",
+      },
+    ],
+    metrics: [
+      {
+        label: "RMI starts to rejoin a dropped account",
+        before: "7 to 14 s",
+        after: "1 s",
+        gain: "7x",
+      },
+      {
+        label: "Processor use in the tray",
+        before: "12 to 18 % of a core",
+        after: "2 %",
+        gain: "6x",
+      },
+      { label: "Memory of the page in the tray", before: "294 MB", after: "202 MB" },
+    ],
+    added: [
+      "A bar names the account that waits at Roblox's bot check and brings up its window.",
+      {
+        text: "Phone alert: one short Discord message when an account stays down, waits at a bot check, or is back. Off until you paste a link.",
+        to: "watcher.enabled",
+      },
+      {
+        text: "Close Roblox completely: no Roblox icon stays by the clock.",
+        to: "client.closeFully",
+      },
+    ],
+    improved: [
+      "Rejoining no longer waits a fixed time first. Only an account that keeps dropping waits longer each time.",
+      "Nothing automated clicks into, hides or closes a window while it waits at a bot check.",
+      "The search bar shows the best match first.",
+      "Menus, banners and cards fade out instead of vanishing.",
+    ],
+    fixed: [
+      ...about(
+        "Right account",
+        "After a bot check a window could go on as another account. Every account has its own web folder now.",
+        "RMI reads who really joined, and puts the right account back in if it is the wrong one.",
+      ),
+      ...about(
+        "Staying in game",
+        "An account that crashed or lost its server in its first 30 seconds rejoins too.",
+      ),
+      ...about(
+        "App",
+        "The window no longer freezes for a moment while the vault is being saved.",
+        "Without a tray icon, closing the window always quits.",
+        "At 125 and 150 % size, icons no longer sit on top of their text, and Unlock fits a small window.",
+        "A double click on Undo no longer undoes twice.",
+      ),
+      ...about(
+        "Sync",
+        "An account you removed no longer comes back after you restore an old backup.",
+      ),
+      ...about("Linux", "Finds a Sober that was installed for one user only."),
+    ],
+  },
   {
     version: "1.3.0",
     date: "2026-12-22",
