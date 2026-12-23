@@ -46,6 +46,8 @@ pub fn defaults() -> Value {
         // Local file for the owner's HomeLab agent: account names + running pids, no secrets.
         "homelab": { "export": false },
         "antiAfk": { "enabled": false, "everyMin": 10, "idleSec": 5 },
+        // Clients that are not in front work little and make no sound (Windows)
+        "quiet": { "enabled": false },
         "watcher": { "enabled": false, "scanSec": 6, "closeLowMemory": false, "lowMemoryMb": 200, "closeWrongTitle": false, "expectedTitle": "Roblox", "closeNoServer": false, "noServerSec": 60, "ignoreExisting": true, "saveWindowRects": false, "reconnect": false, "waitForGame": false },
         // Grid Arrange default (no settings row). `layout` is replaced whole, never merged
         // (with patches or these defaults): a stale key would make it a different layout.

@@ -19,7 +19,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager};
 
 struct Win {
-    /// left, top, right, bottom; `None` while minimized.
+    /// left, top, right, bottom; `None` while minimized or on no monitor.
     rect: Option<[i32; 4]>,
     title: String,
     /// True for a Roblox game window (false for popups/dialogs so they never overwrite saved rects).
@@ -51,7 +51,9 @@ mod sys {
                 (
                     p,
                     Win {
-                        rect: w::rect(h),
+                        // past the edge while the wall shows it: not its own place
+                        rect: w::rect(h)
+                            .filter(|&[l, t, r, b]| w::on_a_monitor((l, t, r - l, b - t))),
                         title: w::title(h),
                         is_game: w::is_game_window(h),
                     },

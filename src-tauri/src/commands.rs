@@ -131,7 +131,6 @@ pub async fn grid_arrange(
 /// takes slot i; wanted accounts that aren't running are skipped, not left as holes.
 /// `keep`: ranks below it get tiled (the wanted accounts; all when `wanted` is empty), so
 /// unpicked accounts' windows stay put. Locked vault: empty, windows go by pid.
-#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn grid_order(
     state: &AppState,
     wanted: &[String],
@@ -421,6 +420,10 @@ pub async fn settings_set(
     }
     if patch.get("antiAfk").is_some() {
         crate::antiafk::wake();
+    }
+    #[cfg(windows)]
+    if patch.get("quiet").is_some() {
+        crate::quiet::sync(&app);
     }
     if patch.get("vault").is_some() {
         crate::vault::wake_autolock();

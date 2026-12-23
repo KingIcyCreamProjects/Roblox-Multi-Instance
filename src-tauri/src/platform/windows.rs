@@ -381,6 +381,8 @@ pub fn fullscreen(h: isize) -> bool {
 
 pub const ROBLOX_MUTEX: &str = "ROBLOX_singletonMutex";
 const PLAYER_EXE: &str = "RobloxPlayerBeta.exe";
+/// The copy of RMI that runs as the mutex holder (see `ensure_holder`).
+const HOLDER_EXE: &str = "rmi-mutex-holder.exe";
 /// Window class of the Roblox game window (the title can be an account name).
 const GAME_CLASS_UTF16: &[u16] = &[
     b'W' as u16,
@@ -427,7 +429,7 @@ pub fn set_title(hw: HWND, title: &str) -> bool {
 }
 
 /// Screen rect `(x, y, w, h)` overlaps at least one connected monitor.
-fn on_a_monitor((x, y, w, h): (i32, i32, i32, i32)) -> bool {
+pub fn on_a_monitor((x, y, w, h): (i32, i32, i32, i32)) -> bool {
     let r = RECT {
         left: x,
         top: y,
@@ -453,6 +455,11 @@ fn frame(hw: HWND) -> Option<([i32; 4], [i32; 4])> {
             .then_some([f.left, f.top, f.right, f.bottom])?
     };
     Some((f, [f[0] - r[0], f[1] - r[1], r[2] - f[2], r[3] - f[3]]))
+}
+
+/// Visible bounds of a window on the screen: left, top, right, bottom.
+pub fn visible_frame(hw: HWND) -> Option<[i32; 4]> {
+    frame(hw).map(|f| f.0)
 }
 
 /// Tiles the Roblox game windows on `work` (None: the primary monitor's work area) per
@@ -819,7 +826,7 @@ impl Platform for Windows {
     }
 
     fn show_client(&self, pid: u32, tracker_id: &str) -> bool {
-        client::show(pid, tracker_id)
+        client::show(pid, Some(tracker_id))
     }
 
     fn roblox_running(&self) -> Option<bool> {
@@ -891,9 +898,15 @@ impl Platform for Windows {
             // SAFETY: plain query on a window handle from EnumWindows.
             .filter(|&(pid, w)| !skip.contains(&pid) && unsafe { IsHungAppWindow(w) } == 0)
             .collect();
+        // Quiet AFK gives them their power for this, not their sound; the wall their own place
+        crate::quiet::nudging(true);
+        crate::wall::aside(true);
         // SAFETY: handles from EnumWindows / GetForegroundWindow; every call tolerates a
         // window that closed meanwhile.
-        unsafe { nudge::run(&wins) }
+        let r = unsafe { nudge::run(&wins) };
+        crate::wall::aside(false);
+        crate::quiet::nudging(false);
+        r
     }
 
     fn setup_window(
@@ -1135,6 +1148,16 @@ unsafe fn holder_stop_state() -> StopState {
     }
 }
 
+/// Brings any client to the front, also one RMI did not start. False: no window.
+pub fn front(pid: u32) -> bool {
+    client::show(pid, None)
+}
+
+/// The running holder process. It outlives RMI.
+pub fn holder_pid() -> Option<u32> {
+    process_ids(HOLDER_EXE)?.first().copied()
+}
+
 /// Body of the holder process: owns `ROBLOX_singletonMutex` outside RMI, so closing or
 /// crashing RMI (or updating it) never releases it. Prints `ok` / `busy` for the spawner.
 /// Exits once no Roblox client and no `main_exe` remain (polled every 15 s), or when RMI
@@ -1185,6 +1208,14 @@ pub fn run_holder(main_exe: &str) -> i32 {
                 named.filter(|(p, _)| *p != me).count()
             };
             let seen_self = all.iter().any(|(p, _)| *p == me);
+            if seen_self && count(main_exe) == 0 {
+                // RMI crashed: nobody else would give its quiet clients their processor back
+                for (p, n) in &all {
+                    if n.eq_ignore_ascii_case(PLAYER_EXE) {
+                        crate::quiet::release(*p);
+                    }
+                }
+            }
             idle = holder_idle(idle, seen_self, count(PLAYER_EXE), count(main_exe));
             if idle >= 2 {
                 break;
@@ -1250,7 +1281,7 @@ fn ensure_holder() -> io::Result<()> {
     // Run a copy: the updater replaces (and may kill by name) RMI's exe while the holder runs.
     // Next to RMI, not in %TEMP%: an exe copied to TEMP and run hidden is what Defender's
     // heuristics flag, and the install folder is the one users exclude.
-    let copy = cur.with_file_name("rmi-mutex-holder.exe");
+    let copy = cur.with_file_name(HOLDER_EXE);
     let made = if same_file(&cur, &copy) {
         Ok(0)
     } else {

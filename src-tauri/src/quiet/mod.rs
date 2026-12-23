@@ -1,0 +1,290 @@
+//! Quiet AFK (`quiet.enabled`, Windows): a Roblox client that is not in front works little and
+//! makes no sound (`client` does the switching), and is back at full the moment it comes to the
+//! front. Its window stays where it is, so it still has a picture on the wall.
+//!
+//! One thread, only while the setting is on. It sleeps until a window comes to the front, and
+//! looks at the clients every 2 s.
+
+mod client;
+
+use crate::platform::windows as w;
+use crate::AppState;
+pub use client::release;
+use client::Client;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
+use tauri::{AppHandle, Manager};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    PostThreadMessageW, SetTimer, EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT, WM_APP,
+    WM_TIMER,
+};
+
+const LOOK_MS: u32 = 2000;
+/// A client that just started loads its game first: joining at a crawl can fail.
+const YOUNG_MS: i64 = 90_000;
+
+static THREAD: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+/// The thread's id, to wake it. 0: none runs.
+static ID: AtomicU32 = AtomicU32::new(0);
+static STOP: AtomicBool = AtomicBool::new(false);
+/// Anti-AFK brings clients to the front one by one: they work, but stay silent.
+static NUDGING: AtomicBool = AtomicBool::new(false);
+static QUIET: Mutex<Vec<u32>> = Mutex::new(vec![]);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The clients that are quiet right now.
+pub fn pids() -> Vec<u32> {
+    lock(&QUIET).clone()
+}
+
+pub fn nudging(on: bool) {
+    NUDGING.store(on, Ordering::Relaxed);
+}
+
+fn enabled(st: &AppState) -> bool {
+    lock(&st.settings).pointer("/quiet/enabled") == Some(&serde_json::Value::Bool(true))
+}
+
+/// Windows remembers a program's mute after it ends, so the next client starts silent. While
+/// this file is there that mute may be RMI's, and RMI takes it off the next client it sees.
+fn owed(st: &AppState) -> PathBuf {
+    st.paths.root.join("quiet-sound")
+}
+
+/// The setting may have changed, or RMI starts.
+pub fn sync(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let mut t = lock(&THREAD);
+    if t.as_ref().is_some_and(|t| !t.is_finished()) {
+        // SAFETY: plain post; a thread that just ended only fails it.
+        unsafe { PostThreadMessageW(ID.load(Ordering::Acquire), WM_APP, 0, 0) };
+    } else if enabled(&st) || owed(&st).exists() {
+        let h = app.clone();
+        STOP.store(false, Ordering::Release);
+        *t = Some(std::thread::spawn(move || run(&h)));
+    }
+}
+
+/// RMI quits: every client back at full. Blocking.
+pub fn stop() {
+    STOP.store(true, Ordering::Release);
+    let t = lock(&THREAD).take();
+    if let Some(t) = t {
+        // SAFETY: as in `sync`.
+        unsafe { PostThreadMessageW(ID.load(Ordering::Acquire), WM_APP, 0, 0) };
+        let _ = t.join();
+    }
+}
+
+thread_local! {
+    static CLIENTS: RefCell<HashMap<u32, Client>> = RefCell::default();
+}
+
+/// Process whose window is in front.
+fn pid_of(hw: HWND) -> u32 {
+    let mut pid = 0;
+    // SAFETY: a null or stale window leaves 0.
+    unsafe { GetWindowThreadProcessId(hw, &mut pid) };
+    pid
+}
+
+/// A window came to the front. If it is a client, it is back at full before it draws again.
+unsafe extern "system" fn on_front(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hw: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    CLIENTS.with_borrow_mut(|all| {
+        let pid = pid_of(hw);
+        let Some(c) = all.get_mut(&pid) else { return };
+        c.wake();
+        lock(&QUIET).retain(|p| *p != pid);
+        if c.muted && !NUDGING.load(Ordering::Relaxed) {
+            for (_, v) in client::sounds()
+                .unwrap_or_default()
+                .iter()
+                .filter(|s| s.0 == pid)
+            {
+                // SAFETY: a session volume owned here.
+                c.muted &= unsafe { v.SetMute(false, std::ptr::null()) }.is_err();
+            }
+        }
+    });
+}
+
+fn run(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    // SAFETY: hook, timer and COM belong to this thread and are undone on it; the messages are
+    // the thread's own.
+    unsafe {
+        let com = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as _);
+        ID.store(GetCurrentThreadId(), Ordering::Release);
+        let hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            std::ptr::null_mut(),
+            Some(on_front),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        SetTimer(std::ptr::null_mut(), 0, LOOK_MS, None);
+        let mut m: MSG = std::mem::zeroed();
+        while look(app, &st) && !STOP.load(Ordering::Acquire) {
+            while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0
+                && !matches!(m.message, WM_TIMER | WM_APP)
+            {
+                DispatchMessageW(&m);
+            }
+        }
+        UnhookWinEvent(hook);
+        CLIENTS.with_borrow_mut(|all| {
+            all.values_mut().for_each(Client::wake);
+            sound(all, &owed(&st));
+            all.clear();
+        });
+        lock(&QUIET).clear();
+        ID.store(0, Ordering::Release);
+        if com >= 0 {
+            CoUninitialize();
+        }
+    }
+}
+
+/// One look at the clients. False: nothing left to do, the thread can end.
+fn look(app: &AppHandle, st: &AppState) -> bool {
+    let (on, owed) = (enabled(st), owed(st));
+    // SAFETY: plain query.
+    let front = pid_of(unsafe { GetForegroundWindow() });
+    let now = chrono::Utc::now().timestamp_millis();
+    let checking = st.watcher.checking_pids();
+    CLIENTS.with_borrow_mut(|all| {
+        all.retain(|_, c| !c.ended());
+        for (pid, _) in w::all_game_windows() {
+            if !all.contains_key(&pid) && w::is_player_pid(pid) {
+                let c = Client::open(pid, w::holder_pid());
+                // asked again while the process is held open: this pid is that client for good
+                if let Some(c) = c.filter(|_| w::is_player_pid(pid)) {
+                    all.insert(pid, c);
+                }
+            }
+        }
+        for (pid, c) in all.iter_mut() {
+            c.look();
+            let young = w::start_ms(*pid).is_none_or(|t| now - t < YOUNG_MS);
+            if !on || *pid == front || young || checking.contains(pid) {
+                c.wake();
+            } else {
+                c.hush();
+            }
+        }
+        if !NUDGING.load(Ordering::Relaxed) {
+            sound(all, &owed);
+        }
+        let mut now: Vec<u32> = all.iter().filter(|c| c.1.quiet).map(|c| *c.0).collect();
+        now.sort_unstable();
+        let changed = std::mem::replace(&mut *lock(&QUIET), now.clone()) != now;
+        if changed {
+            log::info!("quiet AFK: {} client(s) quiet", now.len());
+            crate::commands::state_changed(app, &["wall"]);
+        }
+    });
+    on || owed.exists()
+}
+
+/// What to do with one client's sound. `is`: muted now. `first`: seen for the first time.
+/// `owed`: that mute may be RMI's, from a client before it. Returns (mute it or not, muted by
+/// RMI).
+fn verdict(quiet: bool, is: bool, first: bool, mine: bool, owed: bool) -> (Option<bool>, bool) {
+    let mine = is && (mine || (first && owed));
+    match (quiet, is) {
+        (true, false) => (Some(true), true),
+        (false, true) if mine => (Some(false), false),
+        _ => (None, mine),
+    }
+}
+
+/// Mutes the quiet clients and gives the others their sound back. A client the person muted in
+/// Windows' mixer stays muted.
+fn sound(all: &mut HashMap<u32, Client>, owed: &std::path::Path) {
+    if all.is_empty() {
+        return;
+    }
+    let sounds = match client::sounds() {
+        Ok(s) => s,
+        Err(e) => return log::warn!("quiet: no sound list: {e}"),
+    };
+    let was_owed = owed.exists();
+    let mut heard = false;
+    for (pid, c) in all.iter_mut() {
+        let mut mine = None; // stays None while it has no sound yet
+        for (_, v) in sounds.iter().filter(|s| s.0 == *pid) {
+            // SAFETY: a session volume owned here.
+            let Ok(is) = (unsafe { v.GetMute() }) else {
+                continue;
+            };
+            let (set, by_rmi) = verdict(c.quiet, is.as_bool(), !c.heard, c.muted, was_owed);
+            if set == Some(true) {
+                // before the mute: a crash right after it must not leave the next client silent
+                if let Err(e) = std::fs::write(owed, "") {
+                    log::warn!("quiet: not muted, the note about it was not saved: {e}");
+                    continue;
+                }
+            }
+            // SAFETY: as above.
+            let ok = set.is_none_or(|on| unsafe { v.SetMute(on, std::ptr::null()) }.is_ok());
+            mine = Some(mine == Some(true) || if ok { by_rmi } else { c.muted });
+        }
+        if let Some(m) = mine {
+            c.muted = m;
+            c.heard = true;
+            heard |= !c.quiet && !m;
+        }
+    }
+    // what Windows remembers now is a client with sound
+    if was_owed && heard && all.values().all(|c| !c.muted) {
+        let _ = std::fs::remove_file(owed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verdict;
+
+    #[test]
+    fn only_rmis_own_mute_is_taken_off() {
+        // goes quiet, stays quiet, comes back
+        assert_eq!(verdict(true, false, true, false, false), (Some(true), true));
+        assert_eq!(verdict(true, true, false, true, true), (None, true));
+        assert_eq!(
+            verdict(false, true, false, true, true),
+            (Some(false), false)
+        );
+        // muted by the person in the mixer: left alone in both states
+        assert_eq!(verdict(true, true, false, false, true), (None, false));
+        assert_eq!(verdict(false, true, true, false, false), (None, false));
+        // born silent because the client before it ended muted by RMI
+        assert_eq!(
+            verdict(false, true, true, false, true),
+            (Some(false), false)
+        );
+        assert_eq!(verdict(true, true, true, false, true), (None, true));
+        // the person turned the sound back on: RMI's mute is over, a quiet one is muted again
+        assert_eq!(verdict(false, false, false, true, true), (None, false));
+    }
+}

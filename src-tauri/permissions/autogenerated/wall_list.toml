@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wall-list"
+description = "Enables the wall_list command without any pre-configured scope."
+commands.allow = ["wall_list"]
+
+[[permission]]
+identifier = "deny-wall-list"
+description = "Denies the wall_list command without any pre-configured scope."
+commands.deny = ["wall_list"]
