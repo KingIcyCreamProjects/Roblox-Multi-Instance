@@ -84,9 +84,7 @@ function Week({ days }: { days: AccountHistory["days"] }) {
                     aria-hidden
                     className={clsx(
                       "w-5 rounded-t-[4px] transition-[height,background-color] duration-[var(--dur-move)] ease-[var(--ease-out)]",
-                      today
-                        ? "bg-accent-hover"
-                        : "bg-text-3/50 group-hover:bg-text-3",
+                      today ? "bg-accent-hover" : "bg-text-3/50 group-hover:bg-text-3",
                     )}
                     style={{ height: d.sec ? `max(3px, ${(d.sec / most) * 100}%)` : 0 }}
                   />

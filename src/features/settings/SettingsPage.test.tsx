@@ -45,7 +45,8 @@ test("every catalog item has a label and description", () => {
     expect(t(`set.${it.path}` as MsgKey), it.path).not.toMatch(/^set\./); // t gives a missing key back
     expect(t(`set.${it.path}.d` as MsgKey), it.path).not.toMatch(/^set\./);
   }
-  for (const s of SECTIONS) expect(t(`set.section.${s.id}.d` as MsgKey), s.id).not.toMatch(/^set\./);
+  for (const s of SECTIONS)
+    expect(t(`set.section.${s.id}.d` as MsgKey), s.id).not.toMatch(/^set\./);
 });
 
 const saved = async () =>
