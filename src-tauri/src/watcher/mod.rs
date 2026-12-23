@@ -2,6 +2,7 @@
 //! are per OS in `win`; Linux has processes and logs but no window access, so its title and
 //! rect features do nothing. Pure logic lives in `rules`/`logparse`.
 
+pub mod alert;
 pub mod farm;
 pub mod logparse;
 pub mod rules;
@@ -258,14 +259,16 @@ impl Watcher {
         lock(&self.farm).dropped(id);
     }
 
+    /// The account whose client is `pid`.
+    pub(crate) fn account_of(&self, pid: u32) -> Option<String> {
+        let sh = lock(&self.shared);
+        let c = sh.clients.iter().find(|c| c.pid == pid)?;
+        c.account_id.clone()
+    }
+
     /// `watcher_kill` closes a client by its pid.
     pub(crate) fn closing_pid(&self, pid: u32) {
-        let id = lock(&self.shared)
-            .clients
-            .iter()
-            .find(|c| c.pid == pid)
-            .and_then(|c| c.account_id.clone());
-        if let Some(id) = id {
+        if let Some(id) = self.account_of(pid) {
             self.closing(&id);
         }
     }
@@ -329,6 +332,7 @@ impl Watcher {
             lock(&self.wake).notify_one();
             lock(&self.shared).clients.clear();
             lock(&self.farm).stop();
+            alert::reset();
         }
     }
 

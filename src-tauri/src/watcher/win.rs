@@ -667,6 +667,8 @@ struct Scanner {
     sys: System,
     /// Roblox processes at the last scan.
     pids: HashSet<u32>,
+    /// Clients at their bot check at the last scan.
+    checks: HashSet<u32>,
     /// Keyed by (pid, start time) so a reused pid is a new client.
     tracks: HashMap<(u32, i64), Track>,
     /// Cached immutable command-line parse + precise start time per live client.
@@ -935,6 +937,7 @@ impl Scanner {
                     .filter(|_| t.log.as_deref().is_some_and(closed_normally))
                 {
                     w.closing(&a.id);
+                    super::alert::closed(&a.id);
                 }
                 super::lock(&w.shared)
                     .fires
@@ -1404,18 +1407,51 @@ impl Scanner {
             sh.clients = infos;
             sh.last_fired.extend(fired.iter().copied());
         }
-        let playing = self
-            .tracks
-            .values()
-            .filter(|t| !t.lost && !t.wrong)
-            .filter_map(|t| Some(t.account.as_ref()?.0.clone()))
-            .collect();
+        let playing = self.accounts(|t| !t.lost && !t.wrong);
         if super::lock(&w.farm).scan(crate::vault::mono_now(), &playing) {
             crate::commands::state_changed(app, &["farm"]);
         }
-        if !fired.is_empty() {
+        let checks: HashSet<u32> = self
+            .tracks
+            .iter()
+            .filter(|(_, t)| t.at_check)
+            .map(|(k, _)| k.0)
+            .collect();
+        if !fired.is_empty() || checks != self.checks {
             crate::commands::state_changed(app, &["watcherStatus"]);
         }
+        self.checks = checks;
+    }
+
+    /// Accounts with a client that `pick` takes.
+    fn accounts(&self, pick: impl Fn(&Track) -> bool) -> HashSet<String> {
+        let t = self.tracks.values().filter(|t| pick(t));
+        t.filter_map(|t| Some(t.launched.as_ref()?.id.clone()))
+            .collect()
+    }
+
+    /// The phone alert's look, after every scan: also when no client runs at all any more.
+    fn alert(&self, app: &AppHandle) {
+        let st = app.state::<crate::AppState>();
+        if !self.live() {
+            return;
+        }
+        let down = super::lock(&st.watcher.farm).down().clone();
+        // One a friend stopped, another computer runs now, or that is no longer saved here.
+        let away = |id: &str| {
+            st.automation.handed_over(id)
+                || super::lock(&st.vault).as_ref().is_some_and(|v| {
+                    let a = v.payload().accounts.iter().find(|a| a.id == id);
+                    a.is_none_or(|a| a.friend_paused)
+                })
+        };
+        let seen = super::alert::Seen {
+            playing: &self.accounts(|t| !t.lost && !t.wrong && t.srv == Srv::Joined),
+            check: &self.accounts(|t| t.at_check),
+            down: &down,
+            away: &away,
+        };
+        super::alert::after_scan(app, crate::vault::mono_now(), &seen);
     }
 
     /// Something to act on since the last scan? Only new log text is read and nothing is taken
@@ -1467,6 +1503,7 @@ pub async fn run(app: AppHandle, epoch: Arc<AtomicU64>, my: u64, wake: Arc<tokio
     let mut sc = Scanner {
         sys: System::new(),
         pids: HashSet::new(),
+        checks: HashSet::new(),
         tracks: HashMap::new(),
         cmd_cache: HashMap::new(),
         isolated_linux: None,
@@ -1478,7 +1515,10 @@ pub async fn run(app: AppHandle, epoch: Arc<AtomicU64>, my: u64, wake: Arc<tokio
     while sc.live() {
         let a = app.clone();
         let Ok(back) = tauri::async_runtime::spawn_blocking(move || {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc.scan(&a)));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sc.scan(&a);
+                sc.alert(&a);
+            }));
             // Debug builds only: release builds abort on panic (Cargo.toml `panic = "abort"`).
             if r.is_err() {
                 // A track may be half-updated: start every client over next scan.

@@ -871,6 +871,25 @@ pub async fn watcher_kill(app: tauri::AppHandle, pid: u32) -> CmdResult<()> {
     .await
 }
 
+/// Bring one client's window to the front (it waits at Roblox's bot check).
+#[tauri::command]
+pub async fn watcher_show(app: tauri::AppHandle, pid: u32) -> CmdResult<()> {
+    blocking(&app, move |s| {
+        let id = s.watcher.account_of(pid);
+        let tracker = guard(&s.vault).as_ref().and_then(|v| {
+            let a = v.payload().accounts.iter();
+            a.filter(|a| Some(&a.id) == id.as_ref())
+                .map(|a| a.tracker_id.clone())
+                .next()
+        });
+        match tracker {
+            Some(t) if s.platform.show_client(pid, &t) => Ok(()),
+            _ => Err("That window is gone.".into()),
+        }
+    })
+    .await
+}
+
 /// What the accounts did while the window was away; empty when there is nothing to say.
 #[tauri::command]
 pub fn farm_summary(state: State<'_, AppState>) -> Vec<crate::watcher::farm::Row> {

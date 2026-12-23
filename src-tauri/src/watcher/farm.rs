@@ -30,6 +30,8 @@ struct Acc {
 #[derive(Default)]
 pub struct Farm {
     accs: HashMap<String, Acc>,
+    /// Dropped and not back since this time, whatever the summary shows (the phone alert).
+    down: HashMap<String, i64>,
     /// The window has the focus.
     here: bool,
     /// The focus last changed at this time (0: RMI's start, as `mono_now` counts from it).
@@ -77,7 +79,15 @@ impl Farm {
                 }
             }
         }
+        for (id, _) in self.accs.iter().filter(|(_, a)| a.down) {
+            self.down.entry(id.clone()).or_insert(now);
+        }
+        self.down.retain(|id, _| !playing.contains(id));
         news && self.due
+    }
+
+    pub fn down(&self) -> &HashMap<String, i64> {
+        &self.down
     }
 
     /// The end of this account's client that comes now is on purpose.
@@ -100,6 +110,7 @@ impl Farm {
             a.up = None;
             a.closing = None;
         }
+        self.down.clear();
     }
 
     /// The window got or lost the focus. True: show the summary.
