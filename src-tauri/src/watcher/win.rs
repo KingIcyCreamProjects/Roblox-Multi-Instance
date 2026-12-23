@@ -1785,7 +1785,7 @@ mod tests {
         assert_eq!(joined(JOIN.into()), right, "no id read yet");
         assert_eq!(joined(plays(11)), right);
         assert_eq!(joined(plays(22)), (true, Some("name-b".into()), a.clone()));
-        assert_eq!(joined("nothing new\n".into()).0, true, "still wrong");
+        assert!(joined("nothing new\n".into()).0, "still wrong");
         assert_eq!(joined(plays(33)), (true, None, a), "not saved here");
         assert_eq!(joined(plays(11)), right);
     }
