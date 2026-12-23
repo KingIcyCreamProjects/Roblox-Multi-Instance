@@ -61,7 +61,7 @@ extern "C" {
 extern "C" {
     fn CVPixelBufferLockBaseAddress(b: *const c_void, flags: u64) -> i32;
     fn CVPixelBufferUnlockBaseAddress(b: *const c_void, flags: u64) -> i32;
-    fn CVPixelBufferGetBaseAddress(b: *const c_void) -> *const u8;
+    fn CVPixelBufferGetBaseAddress(b: *const c_void) -> *mut u8;
     fn CVPixelBufferGetBytesPerRow(b: *const c_void) -> usize;
     fn CVPixelBufferGetWidth(b: *const c_void) -> usize;
     fn CVPixelBufferGetHeight(b: *const c_void) -> usize;
@@ -153,7 +153,6 @@ struct Stream {
     /// The stream keeps no reference to it.
     _output: Retained<Output>,
     picture: Arc<Mutex<Picture>>,
-    window: u32,
     width: u32,
 }
 // SAFETY: as `Sent`; `Output` holds nothing but an `Arc<Mutex>`.
@@ -265,7 +264,6 @@ fn start(at: &Window, width: u32) -> Option<Stream> {
         stream: Sent(stream),
         _output: output,
         picture,
-        window: at.id,
         width,
     })
 }

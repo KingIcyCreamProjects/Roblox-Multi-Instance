@@ -85,7 +85,10 @@ const GONE: &str = "That window is gone.";
 /// BGRA pixels as a JPEG, at most `width` wide.
 #[cfg(not(windows))]
 fn jpeg(mut px: Vec<u8>, w: u32, h: u32, width: u32) -> Option<Vec<u8>> {
-    px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    px.as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .for_each(|p| p.swap(0, 2));
     let img = image::RgbaImage::from_raw(w, h, px)?;
     // without the two bytes the remote viewer gets in front
     let b = crate::remote::encode(&img, 0, 70, width);
