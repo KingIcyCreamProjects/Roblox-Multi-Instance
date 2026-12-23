@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { TriangleAlert } from "lucide-react";
-import { memo, useDeferredValue, useEffect, useState, type CSSProperties } from "react";
+import { memo, useEffect, useState, type CSSProperties } from "react";
 import { call, errMessage, inTauri, onEvent } from "@/lib/ipc";
 import { namesHidden, useAccounts } from "@/features/accounts/useAccounts";
 import { t } from "@/lib/i18n";
 import { lazyReady } from "@/lib/lazyReady";
 import { useSeen } from "@/lib/useSeen";
+import { useSettled } from "@/lib/webkit";
 import { toast, Toaster } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
 import { Home } from "@/features/home/Home";
@@ -263,7 +264,7 @@ export function Shell() {
   };
   const route = useUi((u) => u.route);
   // deferred: the tab pill slides off at once, and a tab that is only clicked past is never built
-  const page = useDeferredValue(route);
+  const page = useSettled(route);
   // a page glides in from the side of its tab
   const [at, setAt] = useState({ page, dx: 0 });
   if (at.page !== page) {

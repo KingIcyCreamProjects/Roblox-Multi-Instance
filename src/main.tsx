@@ -6,6 +6,7 @@ import { call, inTauri } from "./lib/ipc";
 import { warmUp } from "./lib/lazyReady";
 import { queryClient } from "./lib/queryClient";
 import { logError } from "./lib/report";
+import { holdAnimations, webkit } from "./lib/webkit";
 import "./styles/index.css";
 
 // The "being controlled" bar (its own small window, see src-tauri/src/remote) renders alone.
@@ -17,6 +18,11 @@ if (indicator) document.documentElement.dataset.indicator = "";
 const load: Promise<ComponentType> = indicator
   ? import("./features/devices/RemoteIndicator").then((m) => m.RemoteIndicator)
   : import("./app/App").then((m) => m.App);
+
+if (webkit) {
+  document.documentElement.dataset.webkit = ""; // tokens.css: a softer curve
+  holdAnimations();
+}
 
 // Native window: acrylic is behind the page. Browser dev build: CSS fakes it (see .app-win).
 if (inTauri && !indicator) {

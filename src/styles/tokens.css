@@ -65,6 +65,12 @@
   --dur-flow: 560ms; /* rows and cards settling after a scroll */
 }
 
+/* WebKit draws 60 frames a second at most. There the curve above does 40 % of the way in its first
+   frame, which reads as a jump: this one takes as long and does 20 %, like the other at 165 Hz. */
+:root[data-webkit] {
+  --ease-out: cubic-bezier(0.25, 0.5, 0.2, 1);
+}
+
 /* ── Semantic: dark (default, hero) ─────────────────────────── */
 /* The window is one sheet of glass: acrylic, then --win-tint. Everything on it is a translucent veil,
    so no screen hides the desktop. The steps, back to front: window, --glass-panel (panels, bars),

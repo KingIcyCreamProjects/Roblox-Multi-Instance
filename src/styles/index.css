@@ -213,6 +213,14 @@
 :root[data-max] .app-win::before {
   display: none;
 }
+/* macOS and Linux windows have square corners here, so a border can draw the ring. In WebKit the mask
+   costs a pass over the whole window for every frame of snow. */
+:root[data-webkit] .app-win::before {
+  border: 1px solid;
+  border-image: var(--glass-rim) 1;
+  background: none;
+  mask: none;
+}
 
 /* Selects: one glass chevron on every OS instead of the Chromium / Aqua / GTK arrow.
    Unlayered so the padding beats px-* utilities. */
