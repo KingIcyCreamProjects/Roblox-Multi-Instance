@@ -162,12 +162,13 @@ pub fn stop() {
     }
 }
 
-/// `stop`, and every client is back in its place. Blocking.
+/// `stop`, and every client is back in its place. Blocking. One that hangs is left to `rescue`.
 pub fn quit() {
     stop();
     let t = lock(&STATE).as_mut().and_then(|s| s.thread.take());
-    if let Some(t) = t {
-        let _ = t.join();
+    let t0 = Instant::now();
+    while t.as_ref().is_some_and(|t| !t.is_finished()) && t0.elapsed() < Duration::from_secs(2) {
+        sleep(Duration::from_millis(10));
     }
 }
 
@@ -232,10 +233,10 @@ impl Lot {
         self.done();
     }
 
-    /// `back`: `None` stays, `Some(open)` goes back to its place.
-    fn keep(&mut self, back: impl Fn(&Parked) -> Option<bool>) {
-        for p in std::mem::take(&mut self.parked) {
-            match back(&p) {
+    /// `back`: `None` stays, `Some(open)` goes back to its place, once it can.
+    fn keep(&mut self, back: impl Fn(&mut Parked) -> Option<bool>) {
+        for mut p in std::mem::take(&mut self.parked) {
+            match p.settled().then(|| back(&mut p)).flatten() {
                 None => self.parked.push(p),
                 Some(open) => p.back(open),
             }
@@ -276,7 +277,8 @@ fn run(app: &AppHandle) {
             lot.keep(|_| Some(false));
             if let Some(s) = lock(&STATE).as_mut() {
                 s.shown.clear();
-                if s.tiles.is_none() {
+                // a client that hangs is waited for
+                if s.tiles.is_none() && lot.parked.is_empty() {
                     s.running = false;
                     break;
                 }
