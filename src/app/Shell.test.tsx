@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { Tabs } from "./Tabs";
-import { isChristmas } from "./Festive";
 import { Shell, useApplyAppearance } from "./Shell";
 import { t } from "@/lib/i18n";
 import { mockVault, resetVaultMock } from "@/lib/mock";
@@ -120,11 +119,7 @@ test("appearance: privacy is the inverse of showUsernames, scale becomes a facto
   expect(localStorage.getItem("rmi.theme")).toBe("light");
 });
 
-test("Christmas look: Auto is December and January; the setting puts it on the root", () => {
-  expect(isChristmas("auto", new Date(2026, 10, 30))).toBe(false);
-  expect(isChristmas("auto", new Date(2026, 11, 1))).toBe(true);
-  expect(isChristmas("auto", new Date(2027, 0, 31, 23, 59))).toBe(true);
-  expect(isChristmas("auto", new Date(2027, 1, 1))).toBe(false);
+test("Christmas look: the setting puts it on the root", () => {
   const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const put = (christmas: string, snow?: boolean) =>
     qc.setQueryData(["settings"], { theme: "dark", ui: { scale: 100, christmas, snow } });
@@ -143,6 +138,7 @@ test("Christmas look: Auto is December and January; the setting puts it on the r
   put("never");
   rerender();
   expect(document.documentElement).not.toHaveAttribute("data-christmas");
+  expect(document.documentElement).toHaveAttribute("data-glide"); // it fades out
   expect(localStorage.getItem("rmi.christmas")).toBe("");
 });
 

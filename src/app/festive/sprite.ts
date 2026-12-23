@@ -1,7 +1,8 @@
 /** Draws the frame at `t` seconds. */
 export type Paint = (t: number) => void;
 /** Lays a picture out for one canvas size and theme. `w` and `h` are in px at 100% UI scale, `k` is
- * device pixels per such px. `still`: drawn once and left there (reduced motion). */
+ * device pixels per such px. `still`: drawn once and left there (reduced motion). `melt`: how much of
+ * the season is gone, 0 to 1 (season.ts). */
 export type Scene = (
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -9,6 +10,7 @@ export type Scene = (
   k: number,
   light: boolean,
   still: boolean,
+  melt: number,
 ) => Paint;
 
 /** 0 to 1, always the same for the same `n`: the snow and the string look alike on every screen. */

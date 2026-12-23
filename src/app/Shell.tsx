@@ -20,7 +20,8 @@ import { Palette } from "./Palette";
 import { Tabs, tabOrder } from "./Tabs";
 import { TitleBar } from "./TitleBar";
 import { FarmCard } from "./FarmCard";
-import { Festive, isChristmas } from "./Festive";
+import { Festive } from "./Festive";
+import { glide, useMelt } from "./season";
 import { useSettings, useSetSettings } from "./useSettings";
 import { keyLetter, useUi, type Route } from "./store";
 
@@ -50,12 +51,12 @@ const ToolsSheet = lazyReady(() => import("@/features/tools/ToolsSheet").then((m
 export function useApplyAppearance() {
   const { data: appearance } = useSettings(
     (s) =>
-      `${s.theme}|${s.ui.density}|${s.ui.showUsernames ? 1 : 0}|${s.ui.reducedMotion}|${s.ui.scale}|${s.ui.christmas}|${s.ui.snow === false ? 0 : 1}`,
+      `${s.theme}|${s.ui.density}|${s.ui.showUsernames ? 1 : 0}|${s.ui.reducedMotion}|${s.ui.scale}|${s.ui.snow === false ? 0 : 1}`,
   );
+  const xmas = useMelt() < 1;
   useEffect(() => {
     if (!appearance) return;
-    const [rawTheme, density, show, reducedMotion, scaleStr, christmas, snow] =
-      appearance.split("|");
+    const [rawTheme, density, show, reducedMotion, scaleStr, snow] = appearance.split("|");
     const root = document.documentElement;
     const apply = () => {
       const theme =
@@ -72,9 +73,8 @@ export function useApplyAppearance() {
           requestAnimationFrame(() => delete root.dataset.themeSwitching),
         );
       }
-      // ponytail: the date is read here only, so an app left open past January keeps the look
-      // until its next start or settings change
-      const xmas = isChristmas(christmas);
+      // main.tsx put back the look of the last visit: a season that ended since then fades out
+      if (xmas !== root.hasAttribute("data-christmas")) glide();
       if (xmas) root.dataset.christmas = snow === "1" ? "snow" : "";
       else delete root.dataset.christmas;
       try {
@@ -101,7 +101,7 @@ export function useApplyAppearance() {
     const mq = matchMedia("(prefers-color-scheme: light)");
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
-  }, [appearance]);
+  }, [appearance, xmas]);
 }
 
 function TosNote() {

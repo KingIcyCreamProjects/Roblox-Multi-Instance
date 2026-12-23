@@ -5,6 +5,8 @@ import { useUi } from "./store";
 
 const paint = vi.hoisted(() => vi.fn());
 vi.mock("./festive/snow", () => ({ snow: () => paint }));
+const near = vi.hoisted(() => vi.fn());
+vi.mock("./festive/bank", () => ({ shovel: near }));
 const paintLights = vi.hoisted(() => vi.fn());
 vi.mock("./festive/lights", () => ({ lights: () => paintLights }));
 
@@ -96,6 +98,19 @@ test("reduced motion gets one still picture", () => {
   expect(paint).toHaveBeenCalled();
   window.dispatchEvent(new Event("focus"));
   expect(frames()).toBe(0);
+});
+
+test("reduced motion draws again only where the cursor meets snow", async () => {
+  document.documentElement.dataset.reducedMotion = "on";
+  near.mockReturnValue(false);
+  setup("always");
+  const move = () => window.dispatchEvent(new Event("pointermove"));
+  move();
+  expect(frames()).toBe(0);
+  near.mockReturnValue(true);
+  move();
+  move();
+  expect(frames()).toBe(1);
 });
 
 test("nothing is there with Christmas off or under a remote session", () => {

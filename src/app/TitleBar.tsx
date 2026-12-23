@@ -19,7 +19,7 @@ import { logError } from "@/lib/report";
 import { t } from "@/lib/i18n";
 import { useLock } from "@/features/vault/useVault";
 import { openUpdateLog } from "@/features/updates/store";
-import { isChristmas } from "./Festive";
+import { useMelt } from "./season";
 import { useUi } from "./store";
 import { useSettings, useSetSettings } from "./useSettings";
 
@@ -50,7 +50,7 @@ export function TitleBar({
   children?: ReactNode;
 }) {
   const { data: showUsernames } = useSettings((s) => s.ui.showUsernames);
-  const { data: christmas } = useSettings((s) => isChristmas(s.ui.christmas));
+  const melt = useMelt();
   const snow = useSettings((s) => s.ui.snow).data !== false;
   const set = useSetSettings();
   const hidden = showUsernames === false;
@@ -114,7 +114,7 @@ export function TitleBar({
       <div data-tauri-drag-region className="-mr-2 flex items-center justify-end gap-0.5">
         {!minimal && (
           <>
-            {christmas && (
+            {melt < 1 && showUsernames !== undefined && (
               <IconButton
                 label={t(snow ? "title.snowOff" : "title.snowOn")}
                 onClick={() => set.mutate({ ui: { snow: !snow } })}
