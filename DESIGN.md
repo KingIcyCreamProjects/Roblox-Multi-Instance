@@ -47,7 +47,7 @@ A blocked or disabled primary drops the accent for `--surface-3`. A faded accent
 
 Segoe UI Variable for everything, Geist where it is missing, Geist Mono only for data: ids, JobIds, ports, paths, log lines.
 
-- **64 / 44px, 600**: Home hero (wide, narrow). **28px, 600**: vault screens, empty states. **20px, 600**: page sections, panel and sheet titles.
+- **64 to 44px, 600**: Home hero (smaller in a low or narrow window). **28px, 600**: vault screens, empty states. **20px, 600**: page sections, panel and sheet titles.
 - **14px**: rows and descriptions. **13px**: buttons, labels, secondary lines. **12px**: hints, tooltips.
 - Sentence case everywhere. No eyebrow labels, no all-caps.
 - Counts, pings and times use `tnum`.
