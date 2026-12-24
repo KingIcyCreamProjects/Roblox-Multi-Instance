@@ -163,6 +163,32 @@ test("after log out and back in: no 'Updated' line on the login form, avatar com
   expect(document.querySelector(".card img.av")).not.toBeNull();
 });
 
+test.each([401, 200])("a slow %i to the old login leaves the new one alone", async (status) => {
+  boot("inGame", 60);
+  await wait(10);
+  const real = fetch;
+  let answer!: (r: Response) => void;
+  vi.stubGlobal("fetch", (path: string, opts?: RequestInit) =>
+    path === "/v1/accounts" ? new Promise<Response>((r) => (answer = r)) : real(path, opts),
+  );
+  await wait(5000); // a poll is on its way
+  document.getElementById("logout")!.click();
+  vi.stubGlobal("fetch", (path: string, opts?: RequestInit) =>
+    path === "/login" ? Promise.resolve(json({ token: "new" })) : real(path, opts),
+  );
+  (document.getElementById("user") as HTMLInputElement).value = "me";
+  (document.getElementById("pass") as HTMLInputElement).value = "pw";
+  document.getElementById("login")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await wait(10);
+  listError = new Response("{}", { status: 502 }); // the next poll must not repair the picture
+  const body = status === 200 ? [acc] : { error: { code: "unauthorized" } };
+  answer(new Response(JSON.stringify(body), { status }));
+  await wait(10);
+  expect(localStorage.getItem("rmiToken")).toBe("new");
+  expect(document.getElementById("login")!.hidden).toBe(true);
+  expect(document.querySelectorAll(".card")).toHaveLength(0);
+});
+
 test("a timed-out 'Still starting' note clears once Roblox is up", async () => {
   boot("paused", null);
   await wait(10);

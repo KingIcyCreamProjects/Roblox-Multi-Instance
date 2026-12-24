@@ -439,9 +439,10 @@ async function refresh() {
   if (!token) return;
   if (busy) { again = true; return; } // an action's result shows right after the poll in flight
   busy = true;
+  const t = token;
   try {
     const list = await (await api("/v1/accounts")).json();
-    if (!token) return; // dropped meanwhile
+    if (token !== t) return; // logged out meanwhile, maybe in again as someone else
     $("login").hidden = true;
     $("logout").hidden = false;
     $("list").hidden = false;
@@ -453,7 +454,7 @@ async function refresh() {
     updatedText();
     if (Date.now() - addAt > ADD_INFO_MS) addInfo();
   } catch (e) {
-    fail(e);
+    if (token === t) fail(e); // an old login's "logged out" must not end the new one
   } finally {
     busy = false;
     if (again) { again = false; refresh(); }
