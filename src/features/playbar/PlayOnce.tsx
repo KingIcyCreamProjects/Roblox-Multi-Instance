@@ -59,7 +59,7 @@ export function PlayOnce({
           e.preventDefault();
           go();
         }}
-        className="h-9 rounded-control bg-field px-3 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] placeholder:text-text-3 focus:shadow-[var(--focus-ring)] focus:outline-none [&::-webkit-calendar-picker-indicator]:opacity-40"
+        className="h-9 rounded-control bg-field px-3 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] placeholder:text-text-3 focus:shadow-[var(--focus-ring)] focus:outline-none"
       />
       <datalist id={`${id}-recents`}>
         {recents.map((r) => (

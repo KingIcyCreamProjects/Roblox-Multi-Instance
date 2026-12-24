@@ -92,7 +92,7 @@ function Who({
             size={14}
             strokeWidth={1.75}
             aria-hidden
-            className="pointer-events-none absolute left-3 text-text-3"
+            className="pointer-events-none absolute left-[12px] text-text-3"
           />
           <input
             value={q}
@@ -241,10 +241,7 @@ function Editor({ start, isNew, close }: { start: Preset; isNew: boolean; close:
                   ...(e.target.value ? {} : { server: "", mode: "any" }),
                 })
               }
-              className={clsx(
-                inputCls,
-                "text-13 [&::-webkit-calendar-picker-indicator]:opacity-40",
-              )}
+              className={clsx(inputCls, "text-13")}
             />
             <datalist id={`${id}-recents`}>
               {recents.map((r) => (

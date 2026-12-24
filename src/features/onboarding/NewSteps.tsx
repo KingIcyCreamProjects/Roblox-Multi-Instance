@@ -52,7 +52,7 @@ function Choice({
         aria-label={title}
         checked={on}
         onChange={onPick}
-        className="size-4 shrink-0 accent-[var(--text-1)] focus-visible:shadow-none"
+        className="size-4 [--accent-ink:var(--bg)] [--accent:var(--text-1)] focus-visible:shadow-none"
       />
     </label>
   );
