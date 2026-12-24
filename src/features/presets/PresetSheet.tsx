@@ -92,7 +92,7 @@ function Who({
             size={14}
             strokeWidth={1.75}
             aria-hidden
-            className="pointer-events-none absolute left-3 text-text-3"
+            className="pointer-events-none absolute left-[12px] text-text-3"
           />
           <input
             value={q}
@@ -116,7 +116,7 @@ function Who({
                 aria-checked={is}
                 data-hov
                 onClick={() => flip(a.id)}
-                className="flex h-11 w-full items-center gap-3 rounded-control px-2 text-left focus-visible:shadow-[var(--focus-ring)]"
+                className="flex h-11 w-full items-center gap-3 rounded-control px-2 text-left focus-visible:shadow-[inset_0_0_0_2px_var(--accent-text)]"
               >
                 <Avatar a={a} size={28} round />
                 <span className="min-w-0 flex-1">
@@ -133,10 +133,10 @@ function Who({
                 <span
                   aria-hidden
                   className={clsx(
-                    "grid size-4.5 shrink-0 place-items-center rounded-[5px] transition-colors duration-[var(--dur-quick)]",
+                    "grid size-4.5 shrink-0 place-items-center rounded-[0.3rem] transition-colors duration-[var(--dur-quick)]",
                     is
                       ? "bg-accent text-accent-ink"
-                      : "bg-field shadow-[inset_0_0_0_1px_var(--hairline-strong)]",
+                      : "bg-field shadow-[inset_0_0_0_1px_color-mix(in_oklch,var(--text-3)_65%,transparent)]",
                   )}
                 >
                   {is && <Check size={12} strokeWidth={3} />}
@@ -201,7 +201,8 @@ function Editor({ start, isNew, close }: { start: Preset; isNew: boolean; close:
         save();
       }}
     >
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-8">
+      {/* a low window scrolls both halves together, or the account list would have no room left */}
+      <div className="fade-b -mx-2 grid min-h-0 flex-1 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] grid-rows-[minmax(20rem,1fr)] gap-8 overflow-y-auto px-2">
         <div className="flex min-h-0 flex-col gap-4">
           <label className="flex flex-col gap-1.5">
             <span className={headCls}>{t("pre.ed.name")}</span>
@@ -241,10 +242,7 @@ function Editor({ start, isNew, close }: { start: Preset; isNew: boolean; close:
                   ...(e.target.value ? {} : { server: "", mode: "any" }),
                 })
               }
-              className={clsx(
-                inputCls,
-                "text-13 [&::-webkit-calendar-picker-indicator]:opacity-40",
-              )}
+              className={clsx(inputCls, "text-13")}
             />
             <datalist id={`${id}-recents`}>
               {recents.map((r) => (

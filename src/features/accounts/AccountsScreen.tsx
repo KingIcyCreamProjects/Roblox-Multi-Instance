@@ -95,7 +95,7 @@ export function AccountsScreen() {
   } else if (!list) {
     body = (
       <Column>
-        <div role="alert" className="flex flex-col items-start gap-3 px-6 pt-10">
+        <div role="alert" className="flex flex-col items-start gap-3 pt-10">
           <p className="text-14 text-text-1">{t("accounts.loadErr")}</p>
           <Button variant="primary" onClick={() => void refetch()}>
             {t("error.retry")}

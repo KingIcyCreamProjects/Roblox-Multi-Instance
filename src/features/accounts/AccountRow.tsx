@@ -49,7 +49,7 @@ function place(
  * content's, so the columns line up from row to row. A narrow list drops the destination first,
  * then the status words (the dot on the avatar stays). */
 const COLS =
-  "grid grid-cols-[minmax(0,1.2fr)_8.5rem_minmax(0,1fr)_3rem] gap-x-3 @max-[44rem]:grid-cols-[minmax(0,1.1fr)_6.5rem_minmax(0,1fr)_3rem] @max-[30rem]:grid-cols-[minmax(0,1fr)_6.5rem_auto_3rem] @max-[26rem]:grid-cols-[minmax(0,1fr)_auto_auto_3rem]";
+  "grid grid-cols-[minmax(0,1.2fr)_8.5rem_minmax(0,1fr)_3rem] gap-x-3 @max-[44rem]:grid-cols-[minmax(0,1.7fr)_6.5rem_minmax(0,1fr)_3rem] @max-[30rem]:grid-cols-[minmax(0,1fr)_6.5rem_auto_3rem] @max-[26rem]:grid-cols-[minmax(0,1fr)_auto_auto_3rem]";
 const ROW_BOX = clsx("relative h-full items-center rounded-control pr-2 pl-[1.875rem]", COLS);
 
 /** A row's tag tick, identity, status and destination cells: the list row and its drag ghost draw

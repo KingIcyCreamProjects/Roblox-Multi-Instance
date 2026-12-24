@@ -29,7 +29,7 @@ Four levels, back to front:
 - **One edge per surface.** Never a border inside a border: inside a panel, group with space or a single divider.
 - **The highlight** (`Glider`) is one block per tab row, list or menu that slides: `pill` behind the chosen item, `pill-soft` where the row has small text, `--pill-over` under the pointer. Rows only carry `data-hov` and never draw their own hover. Several chosen at once: each draws `pill-soft`. A chosen or hovered row lifts `--text-3` to `--text-2`, which keeps it at 4.5:1.
 - **The tint carries the contrast.** `--text-3` keeps 4.5:1 on the window with a pure white desktop behind it. Check a white one after any change to `--win-tint`.
-- **Fallbacks.** Less transparency asked for (`prefers-reduced-transparency`): floats are solid and blur nothing. Transparency effects off (no `data-acrylic`): a greyer, denser tint over an opaque base. Maximized (`data-max`): square corners and no edge. Otherwise 8px corners, like every Windows 11 window.
+- **Fallbacks.** Less transparency asked for (`prefers-reduced-transparency`): floats are solid and blur nothing. Transparency effects off (no `data-acrylic`): a greyer, denser tint over an opaque base. Maximized (`data-max`): square corners and no edge. Otherwise 8px corners, like every Windows 11 window. In a Windows contrast theme (`forced-colors`) there is no glass at all: boxes get a line and the chosen thing a thick one.
 - **Art dissolves.** Full-width art (`.hero-art`) and scrollers (`.fade-b`) fade into the glass. No hard seam across the window.
 
 ## Colour
@@ -47,14 +47,14 @@ A blocked or disabled primary drops the accent for `--surface-3`. A faded accent
 
 Segoe UI Variable for everything, Geist where it is missing, Geist Mono only for data: ids, JobIds, ports, paths, log lines.
 
-- **64 / 44px, 600**: Home hero (wide, narrow). **28px, 600**: vault screens, empty states. **20px, 600**: page sections, panel and sheet titles.
+- **64 to 44px, 600**: Home hero (smaller in a low or narrow window). **28px, 600**: vault screens, empty states. **20px, 600**: page sections, panel and sheet titles.
 - **14px**: rows and descriptions. **13px**: buttons, labels, secondary lines. **12px**: hints, tooltips.
 - Sentence case everywhere. No eyebrow labels, no all-caps.
 - Counts, pings and times use `tnum`.
 
 ## Layout
 
-- Title bar 64px: mark and name, the tab capsule centred in the window, app buttons, window buttons. Narrow windows drop the name first, then the tab labels.
+- Title bar 64px: mark and name, the tab capsule centred in the window, app buttons, window buttons. Narrow windows and big UI scales drop, in this order: the name, the tab labels, the snow, update log and names buttons (Settings and the palette have them too), and last the mark and the lock button. The capsule never lies over a button.
 - Page content starts and ends 28px from the window edge, in line with the mark and the close button. Spacing steps are 4 and 8px.
 - Accounts and Discover put a list on the left and a glass panel on the right. The Play bar floats at the bottom of Home and Accounts.
 - Windows from 960x620 up, UI scale 100 to 200%. Sizes are rem, so `--ui-scale` grows everything together.
@@ -78,10 +78,10 @@ Segoe UI Variable for everything, Geist where it is missing, Geist Mono only for
 - **Summary card** (`app/FarmCard.tsx`): "While you were away", a float at the top right of the page, as wide as the Accounts panel. Trouble first. It stays until it is closed. The weekly recap (`app/RecapCard.tsx`) uses the same place and shape and waits until this one is closed.
 - **Account history** (`features/accounts/History.tsx`): in the panel of one account. Seven thin bars, today in the accent, the rest grey; the numbers are in the tooltips. Drops below as plain lines, newest first, three before "Show all".
 - **Banner**: one `.glass-panel` line under the title bar, with one action.
-- **Fields**: `--field` well with a hairline. Focus is the global ring (`--focus-ring`).
+- **Fields**: `--field` well with a hairline. Focus is the global ring (`--focus-ring`). Ticks and radio buttons are the same well with a clearer edge, filled with the accent once chosen (`index.css`, so a plain `<input>` has the look).
 - **Account row**: tag tick, avatar with presence dot, name, state, game. Actions show on hover and focus. Selected is the sliding highlight, the keyboard cursor is an accent ring.
 - **Play bar and capsule**: Play turns into a progress capsule with "n of N" and Cancel, then settles back.
-- **Empty, loading, error**: empty states are the mark, a title, one sentence and at most two actions. Loading is a skeleton in the shape of the real layout. Errors are one line plus Retry, where the data would be.
+- **Empty, loading, error**: empty states are `Empty` in `src/components/ui/Empty.tsx`: a sign on a small tile of glass, a title, one sentence and at most two actions. Loading is a skeleton in the shape of the real layout. Errors are one line plus Retry, where the data would be.
 
 ## Mark and icon
 

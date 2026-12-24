@@ -68,6 +68,10 @@
     height: 100%;
     background: transparent;
   }
+  /* a hint too long for its field ends in dots, not in half a letter */
+  input:placeholder-shown {
+    text-overflow: ellipsis;
+  }
   /* browser dev build: no acrylic, so fake the desktop behind the window */
   :root:not([data-native]):not([data-indicator]) body {
     background:
@@ -260,16 +264,66 @@
   mask: none;
 }
 
-/* Selects: one glass chevron on every OS instead of the Chromium / Aqua / GTK arrow.
-   Unlayered so the padding beats px-* utilities. */
+/* Native controls in the look of the app. Unlayered, so the padding beats px-* utilities. */
+:root {
+  /* lucide's chevron and clock, in a grey that reads in both themes (an image takes no currentColor) */
+  --i-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b90a0' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --i-clock: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b90a0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='M12 6.5V12l3.5 2'/%3E%3C/svg%3E");
+  --i-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+}
+/* Selects, a field with suggestions and a time: the same mark on every OS instead of the Chromium,
+   Aqua or GTK one. */
 select:not([multiple]) {
   appearance: none;
   padding-right: 2rem;
-  /* lucide's chevron, in a grey that reads in both themes (an image takes no currentColor) */
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b90a0' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-image: var(--i-chevron);
   background-position: right 0.625rem center;
   background-size: 1rem;
   background-repeat: no-repeat;
+}
+input:is([list], [type="time"])::-webkit-calendar-picker-indicator {
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  padding: 0;
+  color: transparent; /* the arrow of [list] is drawn in the text colour whatever its appearance */
+  opacity: 1;
+  background: var(--i-chevron) center / contain no-repeat;
+}
+input[type="time"]::-webkit-calendar-picker-indicator {
+  background-image: var(--i-clock);
+}
+/* Ticks and radio buttons: a well like every field, filled once chosen. The native ones are an opaque
+   grey box. High contrast keeps those. */
+@media not (forced-colors: active) {
+  input:is([type="checkbox"], [type="radio"]) {
+    appearance: none;
+    flex-shrink: 0;
+    background: var(--field);
+    border-radius: 0.3rem;
+    transition:
+      background-color var(--dur-quick) var(--ease-out),
+      box-shadow var(--dur-quick) var(--ease-out);
+  }
+  input[type="radio"] {
+    border-radius: 50%;
+  }
+  /* a clearer line than a text field has: this small, it is all there is to see */
+  input:is([type="checkbox"], [type="radio"]):not(:checked, :focus-visible) {
+    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--text-3) 65%, transparent);
+  }
+  input:is([type="checkbox"], [type="radio"]):not(:checked, :disabled, :focus-visible):hover {
+    box-shadow: inset 0 0 0 1px var(--text-3);
+  }
+  input[type="checkbox"]:checked {
+    background: var(--accent) var(--i-check) center / 78% no-repeat;
+  }
+  input[type="radio"]:checked {
+    background: radial-gradient(var(--accent-ink) 32%, transparent 38%), var(--accent);
+  }
+  input:is([type="checkbox"], [type="radio"]):disabled {
+    opacity: 0.4;
+  }
 }
 
 /* Glass: menus, sheets, popovers, tooltips, toasts. They cover content, so they blur it. The edge is a
@@ -310,7 +364,7 @@ select:not([multiple]) {
    The native track picked its own dark grey against a light accent. */
 .range {
   appearance: none;
-  height: 4px;
+  height: 0.25rem;
   border-radius: 999px;
   background:
     linear-gradient(var(--accent), var(--accent)) 0 / var(--fill, 0%) 100% no-repeat,
@@ -318,8 +372,8 @@ select:not([multiple]) {
 }
 .range::-webkit-slider-thumb {
   appearance: none;
-  width: 16px;
-  height: 16px;
+  width: 1rem;
+  height: 1rem;
   border-radius: 999px;
   background: var(--on-image);
   box-shadow: 0 1px 3px oklch(0 0 0 / 0.35);
@@ -658,6 +712,42 @@ body[style*="pointer-events: none"] .titlebar button:not(.win-ctl button) {
   }
   80% {
     transform: translateX(3px);
+  }
+}
+
+/* A Windows contrast theme drops every background and shadow, and with them all the glass: boxes get a
+   line, the chosen thing a thick one, and a switch the system's own colours. */
+@media (forced-colors: active) {
+  :is(.glass, .glass-panel),
+  :is([role="switch"], textarea, input:not([type="checkbox"], [type="radio"], [type="range"])):not(
+    :focus-visible
+  ) {
+    outline: 1px solid !important; /* Radix writes none on its menus */
+    outline-offset: -1px;
+  }
+  :is(
+    [aria-current],
+    [aria-selected="true"],
+    [aria-pressed="true"],
+    [role="radio"][aria-checked="true"]
+  ):not(:focus-visible),
+  [data-highlighted] {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+  [role="switch"][data-state="checked"] {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  [role="switch"] > span {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  [role="switch"][data-state="checked"] > span {
+    background: Canvas;
+  }
+  .range {
+    forced-color-adjust: none;
   }
 }
 

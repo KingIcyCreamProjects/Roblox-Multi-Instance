@@ -48,7 +48,7 @@ export function Home() {
   if (!list)
     return (
       <div className="flex h-full flex-col px-7 pt-2">
-        <div role="alert" className="flex flex-col items-start gap-3 px-6 pt-10">
+        <div role="alert" className="flex flex-col items-start gap-3 pt-10">
           <p className="text-14 text-text-1">{t("accounts.loadErr")}</p>
           <Button variant="primary" onClick={() => void refetch()}>
             {t("error.retry")}
@@ -153,7 +153,7 @@ function Hero({ g, list }: { g: HeroGame; list: AccountsList }) {
           id="home-hero"
           title={g.name}
           // the clamp clips at the line box: room for descenders below the last line
-          className="max-w-[20ch] line-clamp-2 pb-[0.14em] text-44 leading-[1.02] font-semibold tracking-[-0.035em] text-balance text-text-1 @3xl:text-64"
+          className="max-w-[20ch] line-clamp-2 pb-[0.14em] text-44 leading-[1.02] font-semibold tracking-[-0.035em] text-balance text-text-1 @3xl:text-[clamp(2.75rem,8vh,4rem)]"
         >
           {g.name}
         </h1>
@@ -203,8 +203,9 @@ function NoHero() {
   );
 }
 
-/** The hero picture: short enough that "Jump back in" shows whole above the Play bar. */
-const art = "hero-art aspect-video max-h-[min(46vh,28rem)] min-h-65 w-full";
+/** The hero picture: short enough that "Jump back in" shows whole above the Play bar (24.5rem is the
+ * title bar, that strip and the bar), tall enough for a name on two lines. */
+const art = "hero-art aspect-video max-h-[min(46vh,28rem,100vh-24.5rem)] min-h-56 w-full";
 
 function HeroSkeleton() {
   return <div aria-hidden className={clsx(art, "animate-pulse bg-[var(--skeleton)]")} />;

@@ -232,7 +232,7 @@ test("connect mounts the shared viewer; the token is never in the URL", async ()
   expect(useUi.getState().route).toBe(route);
   o.onClose();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(close).toHaveBeenCalled();
+  await waitFor(() => expect(close).toHaveBeenCalled());
   expect(btn).toHaveFocus();
   expect(useUi.getState().remoteOpen).toBe(false);
 });

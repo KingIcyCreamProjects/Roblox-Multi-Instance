@@ -339,7 +339,7 @@ function GroupPanel({ name, list }: { name: string; list: AccountsList }) {
   return (
     <div className="flex flex-col gap-4 p-[1.375rem]">
       <div>
-        <h2 data-pii className="truncate text-20 leading-tight font-semibold text-text-1">
+        <h2 data-pii className="truncate text-20 leading-snug font-semibold text-text-1">
           {name}
         </h2>
         <p className="mt-0.5 text-12 text-text-3 tnum">
@@ -854,7 +854,7 @@ function Single({
     // isolate: the glow behind the avatar stays under everything else in here
     <div className="isolate flex flex-col gap-4 p-[1.375rem]">
       <div>
-        <h2 data-pii className="truncate text-20 leading-tight font-semibold text-text-1">
+        <h2 data-pii className="truncate text-20 leading-snug font-semibold text-text-1">
           {label(a)}
         </h2>
         <p className="mt-0.5 flex items-center gap-1.5 text-12 text-text-3">

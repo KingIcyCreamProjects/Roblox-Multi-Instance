@@ -21,7 +21,7 @@ export const USER = /^[A-Za-z0-9_]{3,20}$/;
 export function Form({ onSubmit, children }: { onSubmit: () => void; children: ReactNode }) {
   return (
     <form
-      className="flex max-w-[420px] flex-col gap-4"
+      className="flex max-w-105 flex-col gap-4"
       onSubmit={(e: FormEvent) => {
         e.preventDefault();
         onSubmit();

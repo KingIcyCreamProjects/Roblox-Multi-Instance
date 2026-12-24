@@ -78,7 +78,9 @@ export function Games() {
       />
     );
   else if (!games.length)
-    body = <Quiet>{query ? t("games.noMatch", { q: query }) : t("games.none")}</Quiet>;
+    body = (
+      <Quiet icon={Search}>{query ? t("games.noMatch", { q: query }) : t("games.none")}</Quiet>
+    );
   else
     body = (
       <>

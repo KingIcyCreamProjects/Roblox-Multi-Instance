@@ -9,10 +9,12 @@ import {
   KeyRound,
   Search,
   Send,
+  SquareTerminal,
   TriangleAlert,
 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { Empty } from "@/components/ui/Empty";
 import { Glider } from "@/components/ui/Glider";
 import { IconButton } from "@/components/ui/IconButton";
 import { openExternal } from "@/lib/events";
@@ -73,7 +75,7 @@ function StatusStrip() {
     <span className="flex items-center gap-2 text-13 text-text-2">
       <span
         aria-hidden
-        className={clsx("size-[7px] shrink-0 rounded-full", running ? "bg-online" : "bg-text-3")}
+        className={clsx("size-2 shrink-0 rounded-full", running ? "bg-online" : "bg-text-3")}
       />
       {label}
       <span className="text-text-3">
@@ -83,8 +85,8 @@ function StatusStrip() {
     </span>
   );
   return (
-    <div className="flex flex-col pb-1">
-      <div className="flex min-h-11 flex-wrap items-center gap-x-[18px] px-3.5">
+    <div className="flex flex-col pb-2">
+      <div className="flex min-h-11 flex-wrap items-center gap-x-5 gap-y-1 px-3.5">
         {row(t("auto.ws"), s.wsRunning, s.wsPort)}
         {row(t("auto.api"), s.apiRunning, s.apiPort)}
         <Button
@@ -111,22 +113,26 @@ function StatusStrip() {
   );
 }
 
-function Empty({ port }: { port: number }) {
+function NoScripts({ port }: { port: number }) {
   const { data: tok } = useToken();
   return (
-    <div className="mx-auto flex max-w-xl flex-col gap-4 p-8">
-      <p className="text-14 text-text-1">{t("auto.empty")}</p>
-      <div className="flex flex-col gap-1">
+    <Empty
+      under
+      icon={<SquareTerminal size={30} strokeWidth={1.5} aria-hidden />}
+      title={t("auto.empty")}
+      body={t("auto.empty.d")}
+    >
+      <div className="flex basis-full flex-col gap-1.5">
         <span className="text-12 text-text-3">{t("auto.connectUrl")}</span>
-        <code className="rounded-control bg-field px-3 py-2 font-mono text-12 break-all text-text-2">
+        <code className="rounded-control bg-field px-3.5 py-2.5 font-mono text-12 break-all text-text-2 shadow-[inset_0_0_0_1px_var(--hairline)]">
           {wsUrl(port, tok ? maskToken(tok) : "")}
         </code>
       </div>
-      <Button className="self-start" onClick={() => void openExternal(DOCS_URL).catch(reportError)}>
+      <Button onClick={() => void openExternal(DOCS_URL).catch(reportError)}>
         <ExternalLink size={14} strokeWidth={1.75} aria-hidden />
         {t("auto.docs")}
       </Button>
-    </div>
+    </Empty>
   );
 }
 
@@ -328,7 +334,7 @@ function ConsoleView({ a }: { a: AutomationAccount }) {
     void call("automation_save_console", { account: a.account }).catch(reportError);
 
   return (
-    <section aria-label={t("auto.console")} className="flex min-h-40 flex-1 flex-col gap-3">
+    <section aria-label={t("auto.console")} className="flex min-h-44 flex-1 flex-col gap-3">
       <div className="flex items-center gap-1.5">
         <div className="relative flex-1">
           <Search
@@ -441,7 +447,7 @@ function SendBar({ account, connected }: { account: string; connected: boolean }
         {t("auto.to", { name: account })}
       </span>
       <input
-        className="h-10 min-w-0 flex-1 rounded-full bg-field px-[18px] text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] placeholder:text-text-3 focus-visible:shadow-[var(--focus-ring)] disabled:opacity-60"
+        className="h-10 min-w-0 flex-1 rounded-full bg-field px-4.5 text-13 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline)] placeholder:text-text-3 focus-visible:shadow-[var(--focus-ring)] disabled:opacity-60"
         // no name here: a placeholder can't be blurred in privacy mode ("To {name}" is beside it)
         placeholder={connected ? t("auto.sendHint") : t("auto.notConnected")}
         aria-label={t("auto.sendHint")}
@@ -481,18 +487,18 @@ function Panel({ a }: { a: AutomationAccount }) {
   return (
     <aside
       aria-label={a.account}
-      className="glass-panel w-[clamp(300px,38%,26.25rem)] shrink-0 rounded-panel"
+      className="glass-panel w-[25rem] max-w-[42%] shrink-0 rounded-panel"
     >
-      <div className="flex h-full flex-col gap-3.5 overflow-y-auto p-5">
+      <div className="fade-b flex h-full flex-col gap-3.5 overflow-y-auto p-[1.375rem]">
         <div>
-          <h2 data-pii className="truncate text-16 font-semibold text-text-1">
+          <h2 data-pii className="truncate text-20 leading-snug font-semibold text-text-1">
             {a.account}
           </h2>
           <p className="mt-0.5 flex items-center gap-1.5 text-12 text-text-3">
             <span
               aria-hidden
               className={clsx(
-                "size-[7px] shrink-0 rounded-full",
+                "size-2 shrink-0 rounded-full",
                 a.connected ? "bg-online" : "bg-text-3",
               )}
             />
@@ -526,16 +532,19 @@ export function AutomationPage() {
   return (
     <div className="flex h-full flex-col">
       {!sel ? (
-        <div className="px-7 pt-1">
+        <div className="min-h-0 overflow-y-auto px-7 pt-1">
           <StatusStrip />
-          <Empty port={st?.wsPort ?? 7810} />
+          <NoScripts port={st?.wsPort ?? 7810} />
         </div>
       ) : (
         <>
           <div className="flex min-h-0 flex-1 gap-4 px-7 pt-1 pb-3">
             <section className="flex min-w-0 flex-1 flex-col">
               <StatusStrip />
-              <nav aria-label={t("auto.accounts")} className="min-h-0 overflow-y-auto">
+              <nav
+                aria-label={t("auto.accounts")}
+                className="fade-b -mt-1 min-h-0 overflow-y-auto pt-1 pb-6"
+              >
                 <ul className="flex flex-col">
                   <Glider className="pill-soft" />
                   {snap.map((a) => (
