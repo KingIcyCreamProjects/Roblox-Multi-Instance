@@ -471,6 +471,9 @@ fn stop(app: &AppHandle, id: &str) {
     if let Some(b) = batch {
         launcher::cancel(&b);
     }
+    for h in &held {
+        crate::watcher::Rejoining::call_off(&h.id);
+    }
     // Before the close, for every one of them: auto-relaunch must not read it as a crash.
     {
         let names: BTreeMap<String, String> =
