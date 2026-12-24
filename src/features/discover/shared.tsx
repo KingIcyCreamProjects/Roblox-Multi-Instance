@@ -207,7 +207,7 @@ export const PanelEmpty = ({ children }: { children: ReactNode }) => (
 export function PanelTitle({ title, sub }: { title: ReactNode; sub?: ReactNode }) {
   return (
     <div className="min-w-0">
-      <h2 className="line-clamp-2 text-20 leading-tight break-words font-semibold text-text-1">
+      <h2 className="line-clamp-2 text-20 leading-snug break-words font-semibold text-text-1">
         {title}
       </h2>
       {sub && <p className="mt-0.5 truncate text-12 text-text-3">{sub}</p>}

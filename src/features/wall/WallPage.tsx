@@ -223,7 +223,7 @@ function Tile({
             data-pii={!!a || undefined}
             className={clsx(
               "block truncate font-semibold text-on-image",
-              small ? "text-12" : "text-14 leading-tight",
+              small ? "text-12" : "text-14 leading-snug",
             )}
           >
             {a ? label(a) : t("wall.unknown")}
