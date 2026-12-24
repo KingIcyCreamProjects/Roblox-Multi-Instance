@@ -250,3 +250,37 @@ test("shareAccountsList keeps unchanged AccountView refs when only presence.upda
   };
   expect(shareAccountsList(first, onlyTimestamp)).toBe(first);
 });
+
+test("a burst of accounts://changed never cancels the list on its way; one more follows", async () => {
+  resetAccountsMock(3);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { result } = renderHook(() => (useAccountEvents(), useAccounts()), { wrapper: wrap(qc) });
+  await waitFor(() => expect(result.current.data).toBeDefined());
+  const answers: (() => void)[] = [];
+  const list = await ipc.call("accounts_list");
+  const spy = vi
+    .spyOn(ipc, "call")
+    .mockImplementation(() => new Promise((r) => answers.push(() => r(list as never))));
+  const changed = () =>
+    act(() => void mockBus.dispatchEvent(new CustomEvent("accounts://changed", { detail: null })));
+  for (let i = 0; i < 20; i++) changed();
+  expect(spy).toHaveBeenCalledTimes(1);
+  await act(async () => answers[0]());
+  await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+  await act(async () => answers[1]());
+  expect(spy).toHaveBeenCalledTimes(2);
+});
+
+test("a sign-in result during a save waits with its refetch", async () => {
+  const qc = new QueryClient();
+  const spy = vi.spyOn(qc, "invalidateQueries");
+  renderHook(() => useAccountEvents(), { wrapper: wrap(qc) });
+  let finish = () => {};
+  const save = saving(qc, new Promise<void>((r) => (finish = r)));
+  const detail = { ok: true, username: "bob", error: null };
+  act(() => void mockBus.dispatchEvent(new CustomEvent("signin://result", { detail })));
+  expect(spy).not.toHaveBeenCalled();
+  finish();
+  await save;
+  expect(spy).toHaveBeenCalledTimes(1);
+});

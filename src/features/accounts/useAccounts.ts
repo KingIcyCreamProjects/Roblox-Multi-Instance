@@ -34,12 +34,26 @@ let lastRateToast = 0;
  * mid-save would revert the optimistic list); one refetch follows the last save. */
 let inflight = 0;
 let missed = false;
+/** The refetch on its way. A burst (one event per account launched, checked or closed) must not
+ * cancel it, or a slow one never lands: it finishes, then one more picks up the rest. */
+let running: Promise<void> | null = null;
+let again = false;
 const refetch = (qc: QueryClient): Promise<void> => {
   if (inflight) {
     missed = true;
     return Promise.resolve();
   }
-  return qc.invalidateQueries({ queryKey: KEY });
+  if (running) {
+    again = true;
+    return running;
+  }
+  running = qc.invalidateQueries({ queryKey: KEY }).finally(() => {
+    running = null;
+    if (!again) return;
+    again = false;
+    return refetch(qc);
+  });
+  return running;
 };
 export async function saving<T>(qc: QueryClient, p: Promise<T>): Promise<T> {
   inflight++;
@@ -48,7 +62,7 @@ export async function saving<T>(qc: QueryClient, p: Promise<T>): Promise<T> {
   } finally {
     if (--inflight === 0 && missed) {
       missed = false;
-      void qc.invalidateQueries({ queryKey: KEY });
+      void refetch(qc);
     }
   }
 }
@@ -175,7 +189,7 @@ export function useAccountEvents() {
               ? codeText(r.error)
               : t("signin.failed"),
         );
-        void qc.invalidateQueries({ queryKey: KEY });
+        void refetch(qc);
       }),
       onEvent<{ username: string }>("watcher://reconnect", ({ username }) =>
         toast(
