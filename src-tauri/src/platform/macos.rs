@@ -62,8 +62,11 @@ fn own_home(home: &Path, real: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(home.join("Library"))?;
     for part in ["Library/Logs", "Library/Roblox", "Pictures", "Movies"] {
         let at = home.join(part);
-        if std::fs::read_link(&at).is_ok_and(|to| to == real.join(part)) {
-            continue;
+        match std::fs::read_link(&at) {
+            Ok(to) if to == real.join(part) => continue,
+            // the user folder has another name now (renamed, or moved over from another Mac)
+            Ok(_) => std::fs::remove_file(&at)?,
+            Err(_) => {}
         }
         std::fs::create_dir_all(real.join(part))?;
         std::os::unix::fs::symlink(real.join(part), at)?;
@@ -759,6 +762,12 @@ mod tests {
         own_home(&home, &real).unwrap(); // the next launch
         std::fs::write(home.join("Library/Logs/x"), "log").unwrap();
         assert!(real.join("Library/Logs/x").exists());
+        // the user folder got another name
+        let renamed = t.join("renamed");
+        std::fs::rename(&real, &renamed).unwrap();
+        own_home(&home, &renamed).unwrap();
+        assert!(home.join("Library/Logs/x").exists());
+        let real = renamed;
         // the account is gone: its folder goes, the real one stays
         std::fs::remove_dir_all(&home).unwrap();
         assert!(real.join("Library/Logs/x").exists());
