@@ -13,7 +13,10 @@ use crate::accounts::cmds::{expire_session, mutate};
 use crate::accounts::{new_id, now_iso, SessionState};
 use crate::commands::{ensure_multi, guard, CmdResult, Gen, LOCKED};
 use crate::platform::RobloxInstall;
-use crate::roblox::{api::auth, RobloxError, Secret};
+use crate::roblox::{
+    api::{auth, users},
+    RobloxError, Secret,
+};
 use crate::vault::model::VaultPayload;
 use crate::AppState;
 use serde::Serialize;
@@ -527,6 +530,15 @@ async fn launch_one_in<H: Host>(
     } else {
         Vec::new()
     };
+    // The session is not known to be good. A cookie saved with the wrong account (an old
+    // manager's mixed-up file) still gets a ticket: the client would sign in as somebody else.
+    if acc.session != SessionState::Ok {
+        match cancellable(cancel, users::authenticated(&st.roblox, &cookie)).await? {
+            Ok(u) if acc.user_id.is_some_and(|x| x != u.id) => return Err(EXPIRED.into()),
+            Err(RobloxError::Unauthorized) => return Err(expire(h, id, &cookie).await),
+            _ => {} // no answer: the ticket below says why
+        }
+    }
     // Overlap `auth::ticket` with network-bound destination resolution (server scan, follow,
     // share) once local validation has passed; locally invalid bars still reject before ticket.
     // `auth::ticket` validates the cookie directly (catching 401), saving a redundant
@@ -1604,6 +1616,28 @@ mod tests {
         assert_eq!(r, Err(Fail::Error(EXPIRED.into())));
         assert_eq!(account(&h, "L2").session, SessionState::Expired);
         assert!(!h.1.lock().unwrap().contains(&"open".to_string()));
+    }
+
+    /// A session check found the saved cookie signs in as somebody else ("bob" is user 7).
+    #[tokio::test]
+    async fn another_users_cookie_never_opens_a_client() {
+        let d = tempfile::tempdir().unwrap();
+        let h = host(d.path(), "L2b", "good", serde_json::json!({}), false).await;
+        let set = |uid: u64, s: SessionState| {
+            let mut g = h.0.vault.lock().unwrap();
+            let a = &mut g.as_mut().unwrap().payload_mut().accounts[0];
+            (a.user_id, a.session) = (Some(uid), s);
+        };
+        for s in [SessionState::Expired, SessionState::Unknown] {
+            set(8, s);
+            let r = launch_one(&h, &CancellationToken::new(), "b", "L2b", &bar("5"), false).await;
+            assert_eq!(r, Err(EXPIRED.into()));
+            assert!(!h.1.lock().unwrap().contains(&"open".to_string()));
+        }
+        // its own cookie, wrongly marked signed out: still launches
+        set(7, SessionState::Expired);
+        let r = launch_one(&h, &CancellationToken::new(), "b", "L2b", &bar("5"), false).await;
+        assert_eq!(r, Ok(None));
     }
 
     #[tokio::test]
