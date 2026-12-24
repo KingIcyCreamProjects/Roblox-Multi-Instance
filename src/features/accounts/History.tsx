@@ -46,6 +46,7 @@ export function History({ id }: { id: string }) {
     queryKey: ["history", id],
     queryFn: () => call("history_account", { id }),
     refetchInterval: 60_000, // the hours of a running account; a drop refetches by itself
+    staleTime: 60_000, // opened again later: ask at once, not a minute after
     meta: { silent: true },
   });
   if (!data) return null; // off in Settings
