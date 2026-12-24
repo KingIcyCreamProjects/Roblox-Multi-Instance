@@ -830,7 +830,12 @@ impl Loop {
             self.n += 1;
             return vec![];
         }
-        let poll_now = self.n.is_multiple_of(POLL_EVERY);
+        // Only an account with auto-relaunch on, or a client helper, wants to know what runs.
+        let wanted = (helpers && cfg.any_helper) || auto.ctx.hub.any_relaunch();
+        if !wanted {
+            self.had.clear();
+        }
+        let poll_now = wanted && self.n.is_multiple_of(POLL_EVERY);
         // (username, id, trackerId, friendPaused) of every saved account.
         let accts: Vec<(String, String, String, bool)> = {
             let g = guard(&st.vault);
@@ -2372,6 +2377,7 @@ mod tests {
             a.wake_relaunch();
             secs(2).await;
         }
+        arm(&h, "bob", DELAY); // its polls show the loop is awake
         secs(30).await;
         assert!(polls(&p) >= 5, "{} polls in 30 s", polls(&p));
         a.stop().await;
@@ -2449,6 +2455,28 @@ mod tests {
             assert_eq!(polls(&p), n, "parked");
             set(&h, "/automation/enabled", json!(true));
         }
+    }
+
+    /// Servers up with scripts connected, but no auto-relaunch on and no helper: nobody needs the
+    /// process list. Turned on with the client already running, its exit still counts.
+    #[tokio::test(start_paused = true)]
+    async fn run_reads_processes_only_when_relaunch_or_a_helper_wants_them() {
+        let _lb = crate::launch::launcher::LIVE_BATCHES.lock().await;
+        let d = tempfile::tempdir().unwrap();
+        let (h, p) = running(d.path(), Plat::default());
+        let hub = &h.0.automation.ctx.hub;
+        h.0.automation.start().await.unwrap();
+        hub.fake_connect("bob");
+        p.set(&[(1, TB)]);
+        secs(600).await;
+        assert_eq!(polls(&p), 0);
+        arm(&h, "bob", DELAY);
+        secs(10).await;
+        assert!(polls(&p) > 0);
+        p.set(&[]);
+        secs(ACTED).await;
+        assert_eq!(count(&h), 1);
+        launch_over(&h).await;
     }
 
     /// Client helpers without the servers: parked until one is on and the vault is open.
