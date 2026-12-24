@@ -58,6 +58,8 @@ type UniversePlace = { placeId: number; name: string; isRoot: boolean };
 | `favorites_reorder` | `{ ids }` | `void` | |
 | `recents_list` | – | `Recent[]` | newest first, capped `recents.max` |
 | `recents_clear` | – | `void` | |
+| `private_servers_list` | – | `PrivateServer[]` | newest first, at most 8, vault must be open |
+| `private_server_forget` | `{ link }` | `void` | accounts that play there still rejoin |
 | `outfits_list` | `{ username }` | `{ userId, outfits: Outfit[] }` | |
 | `outfit_wear` | `{ outfitId, accountId }` | `{ missing: MissingAsset[] }` | never purchases |
 
