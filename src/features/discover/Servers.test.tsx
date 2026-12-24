@@ -234,3 +234,57 @@ test("Set server, then join starts a reserved batch", async () => {
   );
   await stopStream(user);
 });
+
+test("a player found before their server is in the list gets the row once its page arrives", async () => {
+  useUi.setState({ sel: { ids: ["acc-1"], anchor: "acc-1", cursor: "acc-1" } });
+  const orig = ipc.call;
+  const spy = vi
+    .spyOn(ipc, "call")
+    .mockImplementation(((cmd: string, args: never) =>
+      cmd === "servers_stream" || cmd === "servers_find_player"
+        ? Promise.resolve({ streamId: cmd })
+        : orig(cmd as never, args)) as typeof ipc.call);
+  const send = (event: string, detail: object) =>
+    act(() => void ipc.mockBus.dispatchEvent(new CustomEvent(event, { detail })));
+  const rows = (...ids: string[]) =>
+    ids.map((jobId) => ({ jobId, playing: 3, maxPlayers: 10, ping: 40, fps: 60, kind: "public" }));
+  const pageOf = (n: number, ...ids: string[]) =>
+    send("servers://page", {
+      streamId: "servers_stream",
+      rows: rows(...ids),
+      page: n,
+      done: false,
+      error: null,
+      stopped: false,
+    });
+  const user = userEvent.setup();
+  wrap();
+  await user.click(screen.getByRole("button", { name: t("servers.refresh") }));
+  pageOf(1, "job-a", "job-b");
+  await user.type(screen.getByLabelText(t("servers.find.label")), "kestrel");
+  await user.click(screen.getByRole("button", { name: t("servers.find.go") }));
+  send("servers://find", {
+    streamId: "servers_find_player",
+    pagesScanned: 3,
+    found: { jobId: "job-c" },
+    done: true,
+    error: null,
+  });
+  expect(active()).toBeNull();
+  pageOf(2, "job-c");
+  expect(await screen.findByText(t("servers.find.found"))).toBeInTheDocument();
+  expect(active()).toMatch(/job-c$/);
+  spy.mockRestore();
+});
+
+test("View servers hands the keyboard to the list, and the first arrow picks the first server", async () => {
+  const user = userEvent.setup();
+  wrap();
+  act(() => useDiscover.getState().viewServers(PLACE));
+  const grid = screen.getByRole("grid");
+  expect(grid).toHaveFocus();
+  await waitFor(() => expect(page()).toBeGreaterThan(0));
+  fireEvent.keyDown(grid, { key: "ArrowDown" });
+  expect(active()).toBeTruthy();
+  await stopStream(user);
+});

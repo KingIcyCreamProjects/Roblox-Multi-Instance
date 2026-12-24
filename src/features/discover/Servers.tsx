@@ -144,11 +144,14 @@ export function Servers() {
   );
   const active = useMemo(
     () => (activeId === null ? -1 : view.findIndex((r) => r.jobId === activeId)),
-    [view, activeId],
+    // unfiltered and unsorted, view is list.rows itself: version marks growth here too
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [view, list.version, activeId],
   );
   const foundInView = useMemo(
     () => !!find.found && view.some((r) => r.jobId === find.found),
-    [find.found, view],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [find.found, view, list.version],
   );
 
   const { data: uiScale } = useSettings((s) => s.ui.scale);
@@ -215,6 +218,8 @@ export function Servers() {
   useEffect(() => {
     if (!refreshPending) return;
     useDiscover.setState({ refreshPending: false });
+    // the button that was pressed sits in a hidden tab now: the keyboard goes on in this list
+    scrollRef.current?.focus({ preventScroll: true });
     if (kind === "private" && !account) {
       setKind("public");
       refresh("public");

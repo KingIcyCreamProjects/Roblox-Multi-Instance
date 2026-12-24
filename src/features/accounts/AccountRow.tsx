@@ -423,11 +423,12 @@ export const GroupHeader = memo(function GroupHeader({
             onFocus={(e) => e.currentTarget.select()}
             onBlur={(e) => done(e.currentTarget.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") done(e.currentTarget.value);
-              if (e.key === "Escape") {
-                e.stopPropagation();
-                done(null);
-              }
+              if (e.key !== "Enter" && e.key !== "Escape") return;
+              const esc = e.key === "Escape";
+              if (esc) e.stopPropagation();
+              done(esc ? null : e.currentTarget.value);
+              // the field goes away: the keyboard goes on in the list
+              e.currentTarget.closest<HTMLElement>('[role="grid"]')?.focus();
             }}
             className="-ml-1 h-8 min-w-0 flex-1 rounded-control bg-field px-2 text-13 font-semibold text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus-visible:shadow-[var(--focus-ring)]"
           />

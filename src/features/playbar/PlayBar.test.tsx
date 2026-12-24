@@ -21,7 +21,7 @@ import { mockVault, resetAccountsMock } from "@/lib/mock";
 import { t } from "@/lib/i18n";
 import { PlayBar } from "./PlayBar";
 import { lastLaunchSet, saveLaunchSet, usePlayBar } from "./store";
-import { useLaunch, useLaunchEvents, usePlay } from "./usePlay";
+import { startPreset, useLaunch, useLaunchEvents, usePlay } from "./usePlay";
 
 beforeEach(() => {
   resetAccountsMock(6);
@@ -612,4 +612,23 @@ test("idle presence updates do not re-render PlayBar when selection summary is u
   });
   await waitFor(() => expect(playBtn()).toHaveAttribute("aria-disabled", "true"));
   expect(renders).toBeGreaterThan(0);
+});
+
+test("a double click on a preset starts it once", async () => {
+  let started = () => {};
+  const spy = vi
+    .spyOn(ipc, "call")
+    .mockImplementation(((cmd: string) =>
+      cmd === "preset_start"
+        ? new Promise<void>((r) => (started = r))
+        : Promise.resolve(null)) as typeof ipc.call);
+  const starts = () => spy.mock.calls.filter(([c]) => c === "preset_start").length;
+  startPreset("p1");
+  startPreset("p1");
+  expect(starts()).toBe(1);
+  expect(useToasts.getState().items.at(-1)?.message).toBe(t("launch.busy"));
+  await act(async () => started());
+  startPreset("p1");
+  expect(starts()).toBe(2);
+  await act(async () => started());
 });

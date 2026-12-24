@@ -525,6 +525,8 @@ function GroupPicker({
   const [name, setName] = useState("");
   // Enter/Esc then the unmount blur: only the first one counts
   const settled = useRef(false);
+  /** Enter/Esc ended the field: the group list takes the keyboard back (a click elsewhere keeps it). */
+  const back = useRef(false);
   const startAdding = () => {
     settled.current = false;
     setAdding(true);
@@ -557,17 +559,20 @@ function GroupPicker({
           onChange={(e) => setName(e.target.value)}
           onBlur={() => done(true)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") done(true);
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              done(false);
-            }
+            if (e.key !== "Enter" && e.key !== "Escape") return;
+            if (e.key === "Escape") e.stopPropagation();
+            back.current = true;
+            done(e.key === "Enter");
           }}
           className={clsx(inputCls, "h-8")}
         />
       ) : (
         <select
           id={id}
+          ref={(el) => {
+            if (el && back.current) el.focus();
+            back.current = false;
+          }}
           data-pii
           value={value ?? ""}
           onChange={(e) => (e.target.value === "\0new" ? startAdding() : onPick(e.target.value))}

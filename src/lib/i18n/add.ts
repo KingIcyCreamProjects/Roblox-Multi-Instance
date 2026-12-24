@@ -35,6 +35,8 @@ export const addMessages = {
   "add.res.skipped": "Skipped",
   "add.toast": "Added {n} accounts",
   "add.toast1": "Added 1 account",
+  "add.toastBad": "{n} lines were not added",
+  "add.toastBad1": "1 line was not added",
 } as const;
 
 registerMessages(addMessages);

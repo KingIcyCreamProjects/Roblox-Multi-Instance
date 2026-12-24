@@ -31,7 +31,12 @@ export function RecapCard() {
     meta: { silent: true },
   });
   const { data: list } = useAccounts();
-  const show = !!data && !!list && away?.length === 0;
+  // rows of removed accounts do not count: FarmCard shows nothing for them
+  const show =
+    !!data &&
+    !!list &&
+    !!away &&
+    !away.some((r) => list.accounts.some((a) => a.id === r.accountId));
   const close = () => {
     qc.setQueryData<Recap | null>(KEY, null);
     call("history_recap_clear").catch(reportError);

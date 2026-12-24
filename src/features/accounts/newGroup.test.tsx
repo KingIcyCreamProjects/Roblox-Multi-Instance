@@ -154,3 +154,39 @@ test("group header More -> Rename renames in place, keeping focus in the field",
   );
   expect(await screen.findByText("Crew")).toBeInTheDocument();
 });
+
+test("Enter or Esc in the rename field gives the keyboard back to the list", async () => {
+  const user = userEvent.setup();
+  setup();
+  for (const keys of ["Crew{Enter}", "{Escape}"]) {
+    const name = keys === "{Escape}" ? "Crew" : "Main";
+    const head = (await screen.findByText(name)).closest('[role="row"]') as HTMLElement;
+    await user.click(within(head).getByRole("button", { name: t("group.menu", { name }) }));
+    await user.click(await screen.findByText(t("group.rename")));
+    const input = await screen.findByLabelText(t("group.renameLabel", { name }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(input).toHaveFocus();
+    await user.clear(input);
+    await user.keyboard(keys);
+    expect(screen.getByRole("grid")).toHaveFocus();
+  }
+});
+
+test("Enter or Esc in the new group field goes back to the group list; a click away does not", async () => {
+  const user = userEvent.setup();
+  setup();
+  await user.click(await screen.findByText("Orbit"));
+  const add = screen.getByRole("button", { name: t("accounts.newGroup") });
+  const field = () => screen.findByPlaceholderText(t("inspector.newGroupName"));
+  for (const keys of ["Crew{Enter}", "{Escape}"]) {
+    await user.click(add);
+    await field();
+    await user.keyboard(keys);
+    expect(screen.getByLabelText(t("inspector.group"))).toHaveFocus();
+  }
+  await user.click(add);
+  await field();
+  const search = screen.getByRole("searchbox");
+  await user.click(search);
+  expect(search).toHaveFocus();
+});

@@ -58,3 +58,9 @@ test("it waits while the away summary is on screen", async () => {
   await userEvent.click(screen.getByRole("button", { name: t("farm.close") }));
   expect(await card()).toBeInTheDocument();
 });
+
+test("an away summary of only removed accounts shows nothing, so it does not hold the week back", async () => {
+  mockFarm.rows = [{ accountId: "acc-9", ranSec: 60, drops: 0, rejoins: 0, down: false }];
+  open();
+  expect(await card()).toBeInTheDocument();
+});

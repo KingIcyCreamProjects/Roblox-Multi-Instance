@@ -64,3 +64,29 @@ test("when a drop was: today, yesterday, a weekday, a date", () => {
   expect(when(at(18, 9), now)).toBe("Friday 09:05");
   expect(when(at(2, 9), now)).toBe("Dec 2 09:05");
 });
+
+test("an account opened again a minute later shows its new hours at once", async () => {
+  const now = vi.spyOn(Date, "now");
+  const at = Date.now();
+  const spy = vi.spyOn(ipc, "call").mockResolvedValue({ days: mockWeek([]), drops: [] });
+  // as in the app: nothing goes stale by itself
+  const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const show = () =>
+    render(
+      <QueryClientProvider client={qc}>
+        <Tooltip.Provider>
+          <History id="a" />
+        </Tooltip.Provider>
+      </QueryClientProvider>,
+    );
+  const first = show();
+  await screen.findByText(t("history.none"));
+  first.unmount();
+  const again = show();
+  expect(spy).toHaveBeenCalledTimes(1);
+  again.unmount();
+  now.mockReturnValue(at + 90_000);
+  show();
+  expect(spy).toHaveBeenCalledTimes(2);
+  await screen.findByText(t("history.none"));
+});
