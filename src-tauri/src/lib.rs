@@ -165,6 +165,9 @@ pub fn run() {
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
+    // The log's masking rules take 4 ms to build. Ready before the first line, which the main
+    // thread writes while the page waits for it.
+    std::thread::spawn(|| logging::redact(""));
     let portable = std::env::args().any(|a| a == "--portable");
     // E2E (debug only): own data dir, and no single-instance hand-off to a running RMI or
     // shared window-state file, so a test run never touches the user's instance.
@@ -523,7 +526,7 @@ pub fn run() {
             }
             // Paired computers learn which accounts run here (their friend page names this one).
             remote::viewer::spawn_push(app.handle().clone());
-            // Show the window & register tray before blocking holder/process-scan startup work.
+            // Show the window before blocking holder/process-scan startup work.
             shell::init(app.handle());
             // Take mutex / cookie lock off the main thread, then start everything that can launch Roblox.
             let h = app.handle().clone();
