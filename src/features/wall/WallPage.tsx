@@ -124,6 +124,19 @@ function useSize(ref: RefObject<HTMLElement | null>) {
   return size;
 }
 
+/** Pixels of the screen per pixel of the page: another number on a monitor with another scaling,
+ * while the page keeps its size. */
+function useScale() {
+  const [k, setK] = useState(window.devicePixelRatio);
+  useEffect(() => {
+    const same = window.matchMedia(`(resolution: ${k}dppx)`);
+    const read = () => setK(window.devicePixelRatio);
+    same.addEventListener("change", read);
+    return () => same.removeEventListener("change", read);
+  }, [k]);
+  return k;
+}
+
 function Tiles({
   clients,
   rate,
@@ -135,6 +148,7 @@ function Tiles({
 }) {
   const box = useRef<HTMLDivElement>(null);
   const { w, h } = useSize(box);
+  const scale = useScale();
   const aspect = shape(clients);
   const rects = useMemo(
     () => layout(clients.length, w, h, aspect, GAP),
@@ -150,7 +164,9 @@ function Tiles({
   });
   return (
     <div ref={box} className="relative min-h-0 flex-1">
-      {rate === null && !covered && <Behind box={box} clients={clients} rects={rects} />}
+      {rate === null && !covered && (
+        <Behind box={box} clients={clients} rects={rects} scale={scale} />
+      )}
       {clients.map((c, i) => {
         const at = rects[i];
         return (
@@ -235,7 +251,7 @@ function Tile({
           >
             {a ? label(a) : t("wall.unknown")}
           </span>
-          {!small && (
+          {(!small || stuck) && (
             <span
               className={clsx(
                 "block truncate text-12",
@@ -271,10 +287,12 @@ function Behind({
   box,
   clients,
   rects,
+  scale: k,
 }: {
   box: RefObject<HTMLElement | null>;
   clients: WallClient[];
   rects: Rect[];
+  scale: number;
 }) {
   const [win, setWin] = useState<HTMLElement | null>(null);
   const [at, setAt] = useState<{ w: number; h: number; rects: Rect[] }>();
@@ -300,7 +318,6 @@ function Behind({
   useLayoutEffect(() => {
     if (!win) return;
     const [o, b] = [win.getBoundingClientRect(), box.current!.getBoundingClientRect()];
-    const k = window.devicePixelRatio;
     // on whole pixels of the screen, as the browser draws the tiles: no blurred edge
     const snap = (v: number) => Math.round(v * k) / k;
     const moved = rects.map((r) => {
@@ -313,7 +330,7 @@ function Behind({
       return r ? { pid: +pid, x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k, r: R * k } : [];
     });
     tell(() => call("wall_show", { tiles }));
-  }, [win, box, rects, pids]);
+  }, [win, box, rects, pids, k]);
   if (!win || !at) return null;
   const path = holes(at.w, at.h, at.rects, R);
   return createPortal(
