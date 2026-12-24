@@ -1562,6 +1562,56 @@ fn auto_quality_follows_acks() {
     assert!(s.get("cap").is_none() && s.get("enc").is_none() && s.get("kb").is_none());
 }
 
+/// One period on a line that cannot keep up: the window full for all of it, `kbytes` got through.
+fn choked(t: &mut Tune, kbytes: u64) -> u32 {
+    t.sent = std::iter::repeat_n(Instant::now(), MAX_UNACKED).collect();
+    t.full_since = Some(Instant::now() - STATS_EVERY);
+    (t.min_rtt, t.rtt) = (Some(Duration::from_millis(20)), Duration::from_millis(400));
+    (t.frames, t.bytes) = (20, kbytes * 1000);
+    t.tick(Quality::Auto, 1920)["br"].as_u64().unwrap() as u32
+}
+
+/// Periods in which the line keeps up, until auto steps up again.
+fn calm_until_up(t: &mut Tune) -> u32 {
+    let level = t.level;
+    (t.full_since, t.rtt) = (None, Duration::from_millis(20));
+    t.sent.clear();
+    (1..99)
+        .find(|_| {
+            t.frames = 60;
+            t.tick(Quality::Auto, 1920);
+            t.level < level
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_bad_line_gets_its_bitrate_at_once_and_is_not_pushed_over_and_over() {
+    let on = || Tune {
+        coder: Some("test".into()),
+        ..Tune::default()
+    };
+    // 16 Mbit/s asked for, 1.6 went through (400 KB in 2 s): the lowest step now, not in 6 s
+    assert_eq!(choked(&mut on(), 400), 3_000);
+    // 7 Mbit/s went through: the step just below
+    let mut t = on();
+    assert_eq!(choked(&mut t, 1_750), 6_000);
+    // each step up that does not hold doubles the wait, to a minute at most
+    let waits = [3, 6, 12, 24, 30, 30].map(|_| {
+        let n = calm_until_up(&mut t);
+        assert_eq!(choked(&mut t, 1_750), 6_000);
+        n
+    });
+    assert_eq!(waits, [3, 6, 12, 24, 30, 30]);
+    // the line is good again: from the first step that holds, one every 6 s
+    calm_until_up(&mut t);
+    assert_eq!(
+        (calm_until_up(&mut t), calm_until_up(&mut t)),
+        (CALM_TICKS, CALM_TICKS)
+    );
+    assert_eq!(t.level, 0);
+}
+
 #[test]
 fn identical_frames_are_skipped() {
     let f = Fake::default();

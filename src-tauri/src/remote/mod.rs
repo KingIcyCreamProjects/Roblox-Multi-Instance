@@ -2062,8 +2062,11 @@ struct Tune {
     /// Round trip of the last acknowledged frame and the session's shortest one.
     rtt: Duration,
     min_rtt: Option<Duration>,
-    /// Calm periods in a row; auto steps up after `CALM_TICKS`.
+    /// Calm periods in a row; auto steps up after `need` of them.
     calm: u32,
+    need: u32,
+    /// The last change was a step up, and it has not held for `CALM_TICKS` yet.
+    tried: bool,
     frames: u32,
     bytes: u64,
     /// Capture (grab, pointer, compare) and resize + encode time this period, with counts.
@@ -2078,8 +2081,11 @@ struct Tune {
     coder: Option<String>,
 }
 
-/// Calm `STATS_EVERY` periods before auto steps quality up again (6 s).
+/// Calm `STATS_EVERY` periods before auto steps quality up again (6 s). Every step up the line
+/// does not hold doubles them, to a minute at most: else a line between two steps stutters for
+/// 2 s out of every 8.
 const CALM_TICKS: u32 = 3;
+const CALM_MOST: u32 = 30;
 /// Ack round trips below this never count as congestion.
 const SLOW_RTT: Duration = Duration::from_millis(150);
 
@@ -2093,6 +2099,8 @@ impl Default for Tune {
             rtt: Duration::ZERO,
             min_rtt: None,
             calm: 0,
+            need: CALM_TICKS,
+            tried: false,
             frames: 0,
             bytes: 0,
             cap: (Duration::ZERO, 0),
@@ -2140,11 +2148,11 @@ impl Tune {
         self.w = w;
     }
 
-    /// Every `STATS_EVERY` while streaming (`auto` only): one step down when the window was
-    /// full over half the period while acks take well over the link's own round trip (a far
-    /// but fast link fills the window too, at its base RTT), or a frame is unacknowledged for
-    /// over a second; one step up
-    /// after `CALM_TICKS` periods that were nearly never full or kept the base round trip.
+    /// Every `STATS_EVERY` while streaming (`auto` only): down when the window was full over
+    /// half the period while acks take well over the link's own round trip (a far but fast link
+    /// fills the window too, at its base RTT), or a frame is unacknowledged for over a second.
+    /// H.264 goes straight to the step the line carried in that time, JPEG one step. One step
+    /// up after `need` periods that were nearly never full or kept the base round trip.
     /// Then the `stats` message.
     fn tick(&mut self, q: Quality, w: u32) -> Value {
         let now = Instant::now();
@@ -2158,14 +2166,28 @@ impl Tune {
                 .is_some_and(|t| t.elapsed() > Duration::from_secs(1));
             // queueing: the round trip grew past twice the session's best (and 150 ms)
             let slow = self.rtt > (self.min_rtt.unwrap_or_default() * 2).max(SLOW_RTT);
-            if late || (full > STATS_EVERY / 2 && slow) {
-                self.level = (self.level + 1).min(LEVELS.len() - 1);
+            let busy = full > STATS_EVERY / 2;
+            if late || (busy && slow) {
+                let most = LEVELS.len() - 1;
+                let mut to = self.level + 1;
+                if busy && self.frames > 0 && self.coder.is_some() {
+                    let kbps = self.bytes as f64 * 8.0 / 1000.0 / full.as_secs_f64();
+                    let fits = |l: &(u32, f32)| f64::from(l.0) <= kbps;
+                    to = to.max(H264_LEVELS.iter().position(fits).unwrap_or(most));
+                }
+                self.level = to.min(most);
                 self.calm = 0;
+                if std::mem::take(&mut self.tried) {
+                    self.need = (self.need * 2).min(CALM_MOST);
+                }
             } else if self.frames > 0 && (full < STATS_EVERY / 10 || !slow) {
                 self.calm += 1;
-                if self.calm >= CALM_TICKS {
-                    self.level = self.level.saturating_sub(1);
-                    self.calm = 0;
+                if self.tried && self.calm >= CALM_TICKS {
+                    (self.tried, self.need) = (false, CALM_TICKS);
+                }
+                if self.calm >= self.need && self.level > 0 {
+                    self.level -= 1;
+                    (self.calm, self.tried) = (0, true);
                 }
             } else {
                 self.calm = 0;
