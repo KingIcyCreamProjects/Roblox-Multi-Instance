@@ -36,6 +36,19 @@ pub async fn page(
     cursor: Option<&str>,
     cookie: Option<&Secret>,
 ) -> Result<(Vec<Server>, Option<String>)> {
+    page_by(c, place_id, kind, cursor, cookie, "").await
+}
+
+/// `page` with Roblox's own sort or filter in `query` (`&sortOrder=Asc`). Without one the
+/// fullest servers come first.
+pub async fn page_by(
+    c: &RobloxClient,
+    place_id: u64,
+    kind: Kind,
+    cursor: Option<&str>,
+    cookie: Option<&Secret>,
+    query: &str,
+) -> Result<(Vec<Server>, Option<String>)> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct R {
@@ -46,7 +59,7 @@ pub async fn page(
         Kind::Public => "Public",
         Kind::Private => "VIP",
     };
-    let mut p = format!("/v1/games/{place_id}/servers/{k}?limit=100");
+    let mut p = format!("/v1/games/{place_id}/servers/{k}?limit=100{query}");
     if let Some(cur) = cursor {
         p += "&cursor=";
         p.extend(url::form_urlencoded::byte_serialize(cur.as_bytes()));

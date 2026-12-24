@@ -19,6 +19,7 @@ use std::{
 pub(crate) const TTL: Duration = Duration::from_secs(600);
 const SHARE_TTL: Duration = Duration::from_secs(30);
 const FOLLOW_TTL: Duration = Duration::from_secs(60);
+const SCAN_TTL: Duration = Duration::from_secs(30);
 const CACHE_MAX: usize = 512;
 pub const SHARE_FAILED: &str = "Couldn't resolve this share link";
 
@@ -439,11 +440,36 @@ pub fn pick_server(s: &[servers::Server], mode: Mode) -> Option<&servers::Server
     }
 }
 
-async fn scan(c: &RobloxClient, place_id: u64, mode: Mode, pages: u32) -> Result<String, String> {
+/// Server lists read for one batch (by place): its next accounts pick from them too. A list is
+/// several pages and Roblox limits it hard.
+pub type Scans = Mutex<HashMap<u64, (Vec<servers::Server>, Instant)>>;
+
+async fn scan(
+    c: &RobloxClient,
+    place_id: u64,
+    mode: Mode,
+    pages: u32,
+    scans: &Scans,
+) -> Result<String, String> {
+    // Smallest reads one page and wants it fresh: the account before may have filled that one.
+    if mode == Mode::Random {
+        let g = scans.lock().unwrap_or_else(PoisonError::into_inner);
+        let list = g.get(&place_id).filter(|(_, at)| at.elapsed() < SCAN_TTL);
+        if let Some(id) = list.and_then(|(l, _)| pick_server(l, mode)?.id.clone()) {
+            return Ok(id);
+        }
+    }
+    // Roblox lists the fullest servers first, thousands of them in a big game: the smallest is
+    // never on those pages, so ask for the emptiest first.
+    let query = match mode {
+        Mode::Smallest => "&excludeFullGames=true&sortOrder=Asc",
+        _ => "&excludeFullGames=true",
+    };
     let mut all = vec![];
     let mut cursor: Option<String> = None;
     for _ in 0..pages.max(1) {
-        let page = servers::page(c, place_id, servers::Kind::Public, cursor.as_deref(), None);
+        let kind = servers::Kind::Public;
+        let page = servers::page_by(c, place_id, kind, cursor.as_deref(), None, query);
         let (s, next) = match page.await {
             Ok(r) => r,
             // Roblox limits this list hard: an open server from the pages read so far is
@@ -455,14 +481,23 @@ async fn scan(c: &RobloxClient, place_id: u64, mode: Mode, pages: u32) -> Result
             Err(e) => return Err(e.to_string()),
         };
         all.extend(s);
+        // emptiest first: the pages after only hold fuller ones
+        if mode == Mode::Smallest && pick_server(&all, mode).is_some() {
+            break;
+        }
         match next {
             Some(n) if !n.is_empty() => cursor = Some(n),
             _ => break,
         }
     }
-    pick_server(&all, mode)
+    let id = pick_server(&all, mode)
         .and_then(|s| s.id.clone())
-        .ok_or_else(|| "No open server found. Try Any server.".into())
+        .ok_or("No open server found. Try Any server.")?;
+    if mode == Mode::Random {
+        let mut g = scans.lock().unwrap_or_else(PoisonError::into_inner);
+        g.insert(place_id, (all, Instant::now()));
+    }
+    Ok(id)
 }
 
 /// True when local destination/server checks pass and `join_request_checked` will perform
@@ -506,7 +541,7 @@ pub async fn join_request(
     recents: &[Recent],
     pages: u32,
 ) -> Result<(Option<JoinRequest>, Option<u64>), String> {
-    join_request_checked(c, bar, cookie, recents, pages)
+    join_request_checked(c, bar, cookie, recents, pages, &Scans::default())
         .await
         .map_err(ResolveError::into_message)
 }
@@ -517,11 +552,12 @@ pub async fn join_request_checked(
     cookie: &Secret,
     recents: &[Recent],
     pages: u32,
+    scans: &Scans,
 ) -> Result<(Option<JoinRequest>, Option<u64>), ResolveError> {
     if bar.home && bar.destination.trim().is_empty() && bar.server.trim().is_empty() {
         return Ok((None, None));
     }
-    let (r, p) = game_request(c, bar, cookie, recents, pages).await?;
+    let (r, p) = game_request(c, bar, cookie, recents, pages, scans).await?;
     Ok((Some(r), p))
 }
 
@@ -531,6 +567,7 @@ async fn game_request(
     cookie: &Secret,
     recents: &[Recent],
     pages: u32,
+    scans: &Scans,
 ) -> Result<(JoinRequest, Option<u64>), ResolveError> {
     let server = parse_server(&bar.server);
     if bar.mode == Mode::Specific {
@@ -598,7 +635,7 @@ async fn game_request(
         },
         m => JoinRequest::Job {
             place_id,
-            job_id: scan(c, place_id, m, pages).await?,
+            job_id: scan(c, place_id, m, pages, scans).await?,
         },
     };
     Ok((req, Some(place_id)))
@@ -943,11 +980,54 @@ mod tests {
             .route("/v1/games/6/servers/Public", get(page(10)));
         let c = crate::roblox::mock(app).await;
         for m in [Mode::Smallest, Mode::Random] {
-            assert_eq!(scan(&c, 5, m, 3).await.as_deref(), Ok("j1"));
+            let r = scan(&c, 5, m, 3, &Scans::default()).await;
+            assert_eq!(r.as_deref(), Ok("j1"));
         }
         // only full servers so far: the failure is the answer
-        let e = scan(&c, 6, Mode::Smallest, 3).await.unwrap_err();
+        let e = scan(&c, 6, Mode::Smallest, 3, &Scans::default())
+            .await
+            .unwrap_err();
         assert!(!e.contains("No open server"), "{e}");
+    }
+
+    /// Roblox's list as it is: 700 servers, the fullest first unless asked otherwise.
+    #[tokio::test]
+    async fn smallest_finds_the_emptiest_and_a_batch_reads_the_list_once() {
+        use axum::{extract::Query, routing::get, Json};
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static HITS: AtomicUsize = AtomicUsize::new(0);
+        let list = |Query(q): Query<HashMap<String, String>>| async move {
+            HITS.fetch_add(1, SeqCst);
+            let mut all: Vec<u32> = (0..700).map(|i| 700 - i).collect();
+            if q.get("sortOrder").is_some_and(|o| o == "Asc") {
+                all.reverse();
+            }
+            let at: usize = q.get("cursor").map_or(0, |c| c.parse().unwrap());
+            let data: Vec<Value> = all[at..at + 100]
+                .iter()
+                .map(|n| json!({"id": format!("s{n}"), "playing": n, "maxPlayers": 1000}))
+                .collect();
+            let next = (at + 100 < 700).then(|| (at + 100).to_string());
+            Json(json!({"nextPageCursor": next, "data": data}))
+        };
+        let app = axum::Router::new().route("/v1/games/5/servers/Public", get(list));
+        let c = crate::roblox::mock(app).await;
+        let batch = Scans::default();
+        assert_eq!(
+            scan(&c, 5, Mode::Smallest, 5, &batch).await.as_deref(),
+            Ok("s1"),
+            "the one with the fewest players, not the smallest of the 500 fullest"
+        );
+        assert_eq!(HITS.swap(0, SeqCst), 1);
+        for _ in 0..10 {
+            scan(&c, 5, Mode::Random, 5, &batch).await.unwrap();
+        }
+        assert_eq!(HITS.swap(0, SeqCst), 5, "ten accounts, one list");
+        // the next batch reads its own
+        scan(&c, 5, Mode::Random, 5, &Scans::default())
+            .await
+            .unwrap();
+        assert_eq!(HITS.load(SeqCst), 5);
     }
 
     #[test]
