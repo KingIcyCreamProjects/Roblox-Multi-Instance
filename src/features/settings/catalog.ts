@@ -44,6 +44,8 @@ export type Item = {
   host?: boolean;
   /** Windows only: hidden on macOS and Linux */
   win?: boolean;
+  /** macOS only: hidden on Windows and Linux */
+  mac?: boolean;
   /** hidden on Linux only: no foreground window or window raising there */
   noLinux?: boolean;
 };
@@ -117,6 +119,7 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
       // Windows' per-app graphics choice, written for the exe each launch starts
       { path: "client.gpu", kind: "gpu", win: true },
       b("client.closeFully", { win: true }),
+      b("client.keepAwake", { mac: true }),
       {
         path: "client.customSettingsPath",
         kind: "text",

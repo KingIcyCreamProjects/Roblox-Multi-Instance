@@ -35,8 +35,8 @@ const about = (area: string, ...texts: string[]): Line[] => texts.map((text) => 
 
 export const UPDATES: Update[] = [
   {
-    version: "1.4.1",
-    date: "2026-12-23",
+    version: "1.4.2",
+    date: "2026-12-24",
     title: "All in one",
     summary:
       "See every client on one page, let the minimized ones rest, and start whole sets of accounts by the clock. A dropped account is back in seconds.",
@@ -106,6 +106,12 @@ export const UPDATES: Update[] = [
         text: "Close Roblox completely: no Roblox icon stays by the clock.",
         to: "client.closeFully",
       },
+      "RMI remembers your private servers: paste a link once, then it is one click, and accounts rejoin there.",
+      {
+        text: "Keep the Mac awake: it does not fall asleep while a game runs. With the lid shut only on the charger.",
+        to: "client.keepAwake",
+      },
+      "Start a new vault: when yours can't be opened or its password is gone. The old one and its backups are kept.",
       "Send a problem (Settings, About): a report without names or cookies. You read it first and post it yourself.",
       { text: "Get updates first, if you want to try new versions early.", to: "updates.early" },
     ],
@@ -115,7 +121,7 @@ export const UPDATES: Update[] = [
       "The local API answers on this computer only, or on your own Tailscale network if you pick that.",
       "On the Mac, pages and menus move smoothly, and permissions stay after an update from this version on.",
       "Rejoining no longer waits a fixed time first. Only an account that keeps dropping waits longer each time.",
-      "After a long internet outage, or while Roblox has trouble, RMI keeps trying to put your accounts back.",
+      "After a long internet outage, or while Roblox has trouble, RMI keeps trying to put your accounts back. The list says what an account waits for.",
       "Smallest server finds the emptiest one with one request.",
       "A minimized RMI, and a wall that is covered by other windows, stop drawing.",
       "The remote screen fits a slow line right away and no longer stutters every few seconds.",

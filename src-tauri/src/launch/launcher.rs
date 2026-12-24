@@ -423,8 +423,8 @@ struct BatchCtx {
     /// Cached `platform.capabilities().multi_instance` from batch start (avoids re-probing
     /// Windows registry/filesystem install state on every account).
     multi_instance: Option<bool>,
-    /// Pending `(account_id, iso_timestamp)` `lastLaunchedAt` updates flushed once per batch.
-    launched_at: Vec<(String, String)>,
+    /// Launches to save (account id, time, private server link), flushed once per batch.
+    launched_at: Vec<(String, String, Option<String>)>,
     /// Start lock generation for flushing `launched_at`.
     start_gen: Option<Gen>,
     /// Place IDs already queued for `push_recent` in this batch.
@@ -703,6 +703,7 @@ async fn launch_one_in<H: Host>(
             .unwrap_or_else(PoisonError::into_inner)
             .install_done = true;
     }
+    let link = req.as_ref().and_then(super::private::link_of);
     let url = req.map(|r| build_place_launcher_url(&r, &tracker, &new_id()));
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -722,7 +723,8 @@ async fn launch_one_in<H: Host>(
     let deferred = batch_ctx.is_some_and(|c| {
         let mut g = c.lock().unwrap_or_else(PoisonError::into_inner);
         if g.defer_save {
-            g.launched_at.push((id.to_owned(), now.clone()));
+            g.launched_at
+                .push((id.to_owned(), now.clone(), link.clone()));
             g.start_gen.get_or_insert(start);
             true
         } else {
@@ -734,9 +736,7 @@ async fn launch_one_in<H: Host>(
         let saved = blocking(h, move |st| {
             // Routine save: Vault::save throttles backups (one per 5 min at most).
             mutate(st, start, |p| {
-                if let Some(a) = p.accounts.iter_mut().find(|a| a.id == id2) {
-                    a.last_launched_at = Some(now2);
-                }
+                super::private::launched(p, &id2, &now2, link);
                 Ok(())
             })
         })
@@ -1117,11 +1117,8 @@ pub fn start_batch_how<H: Host>(
         if let (false, Some(start)) = (launched_at.is_empty(), start_gen) {
             let saved = blocking(&a, move |st| {
                 mutate(st, start, |p| {
-                    let mut by_id: HashMap<String, String> = launched_at.into_iter().collect();
-                    for acc in &mut p.accounts {
-                        if let Some(ts) = by_id.remove(&acc.id) {
-                            acc.last_launched_at = Some(ts);
-                        }
+                    for (id, at, link) in launched_at {
+                        super::private::launched(p, &id, &at, link);
                     }
                     Ok(())
                 })

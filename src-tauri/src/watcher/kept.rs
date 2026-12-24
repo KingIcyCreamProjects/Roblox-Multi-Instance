@@ -44,6 +44,7 @@ impl Kept {
                 username: a.username.clone(),
                 tracker_id: a.tracker_id.clone(),
                 launch_target: target_for(p, a),
+                last_private: a.last_private.clone(),
                 fps_cap: a.fps_cap,
                 graphics: a.graphics,
                 window_rect: a.window_rect,

@@ -8,6 +8,7 @@ import { usePop } from "@/lib/motion";
 import { call, type LaunchMode } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { Chip } from "./DestChip";
+import { PrivatePicks } from "./PrivatePicks";
 import { ServerPick } from "./ServerPick";
 import { usePlayBar } from "./store";
 
@@ -69,6 +70,10 @@ export function PlayOnce({
       <div className="min-h-5">
         <Chip id={`${id}-pv`} input={bar.destination} />
       </div>
+      <PrivatePicks
+        value={bar.destination}
+        onPick={(destination) => setBar({ destination, server: "", mode: "any" })}
+      />
       <ServerPick
         mode={bar.mode}
         job={bar.server}

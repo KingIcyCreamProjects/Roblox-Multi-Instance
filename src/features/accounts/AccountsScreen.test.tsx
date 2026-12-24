@@ -168,6 +168,29 @@ test("collapsed groups survive leaving the Accounts screen", async () => {
   ).toBeInTheDocument();
 });
 
+test("a row says what its reconnect waits for, but a dead login comes first", async () => {
+  const list = (await ipc.call("accounts_list")).accounts;
+  Object.assign(list[0], { waiting: "internet" });
+  Object.assign(list[1], { waiting: "roblox", session: "expired" });
+  const orig = ipc.call;
+  const spy = vi
+    .spyOn(ipc, "call")
+    .mockImplementation((cmd, args) =>
+      cmd === "accounts_list"
+        ? Promise.resolve({ accounts: list, groups: [], groupTargets: {} } as never)
+        : orig(cmd, args as never),
+    );
+  try {
+    setup();
+    const waits = await screen.findByText(t("waiting.internet"));
+    expect(waits).toHaveAttribute("title", t("waiting.internet.d"));
+    expect(screen.getAllByText(t("session.expired"))).not.toHaveLength(0);
+    expect(screen.queryByText(t("waiting.roblox"))).toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 test("search filters rows and shows a no-match state", async () => {
   const user = userEvent.setup();
   setup();

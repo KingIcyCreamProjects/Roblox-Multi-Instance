@@ -1290,14 +1290,15 @@ impl Scanner {
                     }
                 };
                 let dest = || {
-                    super::saved_target(&st, &id).is_some_and(|tg| {
-                        super::has_destination(
-                            t.last_join.clone(),
-                            t.plain_join(),
-                            t.start_place,
-                            tg,
-                        )
-                    })
+                    super::last_private(&st, &id).is_some()
+                        || super::saved_target(&st, &id).is_some_and(|tg| {
+                            super::has_destination(
+                                t.last_join.clone(),
+                                t.plain_join(),
+                                t.start_place,
+                                tg,
+                            )
+                        })
                 };
                 match d {
                     Rejoin::Ignore => {}

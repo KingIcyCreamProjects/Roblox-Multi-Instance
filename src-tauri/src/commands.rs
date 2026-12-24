@@ -416,6 +416,10 @@ pub async fn settings_set(
     if patch.get("client").is_some() {
         crate::watcher::tray::wake();
     }
+    #[cfg(target_os = "macos")]
+    if patch.get("client").is_some() {
+        crate::awake::wake();
+    }
     if patch.get("homelab").is_some() {
         let h = app.clone();
         tauri::async_runtime::spawn_blocking(move || crate::homelab::sync(&h));
@@ -1931,6 +1935,8 @@ fn restore_impl(
         // `Foreign`: the backup has to pass the same key store below, so if it opens and the
         // vault does not, the vault is the broken one.
         Err(VaultError::Corrupt | VaultError::Foreign(_)) => {}
+        // No vault at all: it was put aside (`start_new_impl`) or its file is gone.
+        Err(VaultError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(verr(e)),
     }
     // Password/portable backups must decrypt with the entered password (Vault::open checks).
@@ -1966,6 +1972,44 @@ fn restore_impl(
         "damaged vault replaced from backup; old file kept as {}",
         keep.display()
     );
+    Ok(())
+}
+
+/// The vault that can't be opened becomes the newest backup, so the first-run screen comes up.
+/// It deletes nothing: a restore from there undoes it. One that opens without a password is not
+/// lost, so it stays.
+fn start_new_impl(c: &Ctx, os: impl FnOnce() -> CmdResult<Arc<dyn OsWrap>>) -> CmdResult<()> {
+    const OPEN: &str = "The vault is open.";
+    if guard(c.slot).is_some() {
+        return Err(OPEN.into());
+    }
+    let mode = vault::format::decode_header_from_file(&c.vault);
+    if matches!(mode, Ok(Ok(h)) if h.mode == Mode::Os) {
+        match Vault::open(&c.vault, None, os()?) {
+            Ok(_) => return Err("The vault opens fine.".into()),
+            Err(VaultError::Corrupt | VaultError::Foreign(_)) => {}
+            Err(e) => return Err(verr(e)),
+        }
+    }
+    let g = guard(c.slot);
+    if g.is_some() {
+        return Err(OPEN.into());
+    }
+    // An unlock still on its way belongs to the old vault.
+    c.gen.fetch_add(1, Ordering::SeqCst);
+    store::put_aside(&c.vault).map_err(verr)?;
+    vault::cache_remove(&c.cache);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn vault_start_new(app: tauri::AppHandle) -> CmdResult<()> {
+    blocking(&app, |state| {
+        start_new_impl(&Ctx::of(state), || state.os().map_err(verr))
+    })
+    .await?;
+    log::warn!("vault put aside to start a new one");
+    state_changed(&app, &["vault"]);
     Ok(())
 }
 
@@ -2759,6 +2803,65 @@ mod tests {
         std::fs::write(t.path(), &bytes).unwrap();
         restore_impl(&t.c(), &name, None, || Ok(os())).unwrap();
         assert!(Vault::open(&t.path(), None, os()).is_ok());
+    }
+
+    #[test]
+    fn a_new_vault_keeps_the_old_one_and_a_restore_brings_it_back() {
+        let t = setup(Some("hunter22"));
+        unlock(&t, Some("hunter22"), true).unwrap();
+        set_marker(&t, "mine");
+        assert_eq!(
+            start_new_impl(&t.c(), || Ok(os())).unwrap_err(),
+            "The vault is open."
+        );
+        t.lock();
+        let (old, gen) = (std::fs::read(t.path()).unwrap(), t.c().gen_now());
+        start_new_impl(&t.c(), || Ok(os())).unwrap();
+        assert!(!Vault::exists(&t.path()));
+        assert!(!t.c().cache.exists(), "its remembered key goes too");
+        assert!(gen.check(t.c().gen).is_err(), "a late unlock is cancelled");
+        let newest = |n: &String| store::parse_backup_name(n);
+        let kept = t.backups().into_iter().max_by_key(newest).unwrap();
+        let kept_at = t.root.join("backups").join(&kept);
+        assert_eq!(std::fs::read(&kept_at).unwrap(), old);
+
+        // back again, only with its password
+        assert_eq!(
+            restore_impl(&t.c(), &kept, Some("wrongpw1"), || Ok(os())).unwrap_err(),
+            "WRONG_PASSWORD"
+        );
+        assert!(!Vault::exists(&t.path()));
+        restore_impl(&t.c(), &kept, Some("hunter22"), || Ok(os())).unwrap();
+        assert_eq!(std::fs::read(t.path()).unwrap(), old);
+
+        // or the new one is made, and the old backups stay in a folder of their own
+        start_new_impl(&t.c(), || Ok(os())).unwrap();
+        Vault::create(&t.path(), CreateMode::Os, os()).unwrap();
+        assert!(!kept_at.exists());
+        let aside = std::fs::read_dir(&t.root).unwrap().flatten();
+        let aside = aside.map(|e| e.path().join(&kept)).find(|p| p.exists());
+        assert_eq!(std::fs::read(aside.unwrap()).unwrap(), old);
+    }
+
+    #[test]
+    fn a_vault_that_opens_without_a_password_is_not_put_aside() {
+        let t = setup(None);
+        let bytes = std::fs::read(t.path()).unwrap();
+        assert_eq!(
+            start_new_impl(&t.c(), || Ok(os())).unwrap_err(),
+            "The vault opens fine."
+        );
+        assert_eq!(std::fs::read(t.path()).unwrap(), bytes);
+        // damaged: it goes
+        std::fs::write(t.path(), &bytes[..bytes.len() - 3]).unwrap();
+        start_new_impl(&t.c(), || Ok(os())).unwrap();
+        assert!(!Vault::exists(&t.path()));
+        // an empty placeholder is nothing to keep
+        let n = t.backups().len();
+        std::fs::write(t.path(), b"").unwrap();
+        start_new_impl(&t.c(), || Ok(os())).unwrap();
+        assert!(!Vault::exists(&t.path()));
+        assert_eq!(t.backups().len(), n);
     }
 
     #[test]

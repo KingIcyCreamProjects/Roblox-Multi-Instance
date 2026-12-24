@@ -27,7 +27,8 @@ pub fn defaults() -> Value {
         // `gpu`: graphics card the Roblox clients RMI starts render on (Windows), as
         // `VEN&DEV&SUBSYS` hex; "" lets Windows decide.
         // `closeFully`: no Roblox left by the clock (watcher::tray, Windows)
-        "client": { "customSettingsPath": null, "bootstrapperPassthrough": true, "gpu": "", "closeFully": false },
+        // `keepAwake`: no sleep while a game runs (crate::awake, macOS)
+        "client": { "customSettingsPath": null, "bootstrapperPassthrough": true, "gpu": "", "closeFully": false, "keepAwake": true },
         "presence": { "enabled": true, "intervalSec": 30 },
         "session": { "validateIntervalMin": 30 },
         "images": { "enabled": true },

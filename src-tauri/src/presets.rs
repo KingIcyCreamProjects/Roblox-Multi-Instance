@@ -474,6 +474,8 @@ fn stop(app: &AppHandle, id: &str) {
     for h in &held {
         crate::watcher::Rejoining::call_off(&h.id);
     }
+    // Their rows wait for nothing any more.
+    crate::accounts::cmds::emit_changed(app);
     // Before the close, for every one of them: auto-relaunch must not read it as a crash.
     {
         let names: BTreeMap<String, String> =

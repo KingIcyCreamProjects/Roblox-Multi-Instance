@@ -309,6 +309,25 @@ pub fn backups_to_keep(keys: &[BackupKey], today: NaiveDate) -> BTreeSet<BackupK
     keep
 }
 
+/// Moves the vault file into the backups, as the newest one, and prunes none of them. An empty
+/// file (see `Vault::exists`) holds nothing and goes away.
+pub fn put_aside(path: &Path) -> Result<()> {
+    if fs::metadata(path)?.len() == 0 {
+        return Ok(fs::remove_file(path)?);
+    }
+    let dir = backup_dir(path);
+    fs::create_dir_all(&dir)?;
+    let stamp = chrono::Utc::now().format(BACKUP_FMT).to_string();
+    let to = (0..)
+        .map(|n| match n {
+            0 => dir.join(format!("vault-{stamp}.rmiv")),
+            _ => dir.join(format!("vault-{stamp}-{n}.rmiv")),
+        })
+        .find(|p| !p.exists())
+        .expect("unbounded range");
+    Ok(fs::rename(path, to)?)
+}
+
 fn backup(path: &Path) -> Result<()> {
     let dir = backup_dir(path);
     fs::create_dir_all(&dir)?;

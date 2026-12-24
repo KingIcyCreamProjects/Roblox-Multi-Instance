@@ -7,13 +7,21 @@ import { logError } from "@/lib/report";
 import { PasswordField } from "./PasswordField";
 import { vaultError } from "./useVault";
 
+const when = (iso: string) =>
+  new Date(iso).toLocaleString(LOCALE, { dateStyle: "medium", timeStyle: "short" });
+
+/** What the backups folder holds, newest first. */
+export const useBackups = () =>
+  useQuery({ queryKey: ["vault", "backups"], queryFn: () => call("vault_backups") });
+
 /**
  * Damaged-vault recovery on the locked screen: restore a backup (Rust only allows this
  * while the current file can't be opened, and keeps the damaged file) or open the folder.
+ * `list`: the backups show right away.
  */
-export function Recovery({ onRestored }: { onRestored?: () => void }) {
+export function Recovery({ onRestored, list }: { onRestored?: () => void; list?: boolean }) {
   const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!list);
   const [pw, setPw] = useState("");
   /** name of the backup being restored */
   const [pending, setPending] = useState<string | null>(null);
@@ -24,11 +32,7 @@ export function Recovery({ onRestored }: { onRestored?: () => void }) {
   useEffect(() => {
     if (wrongPw && !pending) input.current?.focus();
   }, [wrongPw, pending]);
-  const { data: backups, isError } = useQuery({
-    queryKey: ["vault", "backups"],
-    queryFn: () => call("vault_backups"),
-    enabled: open,
-  });
+  const { data: backups, isError } = useBackups();
 
   const restore = async (name: string) => {
     setPending(name);
@@ -58,14 +62,24 @@ export function Recovery({ onRestored }: { onRestored?: () => void }) {
 
   return (
     <section aria-label={t("vault.damaged.restore")} className="flex flex-col gap-4">
-      <div className="flex flex-wrap justify-center gap-2">
-        {!open && (
-          <Button variant="primary" onClick={() => setOpen(true)}>
-            {t("vault.damaged.restore")}
-          </Button>
-        )}
-        <Button onClick={() => void openFolder()}>{t("vault.damaged.openFolder")}</Button>
-      </div>
+      <p className="min-h-5 text-center text-13 text-balance text-text-2 tabular-nums">
+        {backups &&
+          (backups.length > 1
+            ? t("vault.backups.n", { n: backups.length, when: when(backups[0].createdAt) })
+            : backups.length
+              ? t("vault.backups.1", { when: when(backups[0].createdAt) })
+              : t("vault.backups.0"))}
+      </p>
+      {backups?.length !== 0 && (
+        <div className="flex flex-wrap justify-center gap-2">
+          {!open && (
+            <Button variant="primary" onClick={() => setOpen(true)}>
+              {t("vault.damaged.restore")}
+            </Button>
+          )}
+          <Button onClick={() => void openFolder()}>{t("vault.damaged.openFolder")}</Button>
+        </div>
+      )}
       {err && !wrongPw && (
         <p role="alert" className="text-13 text-error">
           {err}
@@ -96,16 +110,10 @@ export function Recovery({ onRestored }: { onRestored?: () => void }) {
               {t("vs.backups.err")}
             </p>
           )}
-          {backups?.length === 0 && <p className="text-13 text-text-3">{t("vs.backups.none")}</p>}
           <ul className="-mr-2 flex max-h-64 flex-col gap-1 overflow-y-auto pr-2">
             {backups?.map((b) => (
               <li key={b.name} className="flex items-center gap-3">
-                <span className="text-13 text-text-2 tabular-nums">
-                  {new Date(b.createdAt).toLocaleString(LOCALE, {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                  })}
-                </span>
+                <span className="text-13 text-text-2 tabular-nums">{when(b.createdAt)}</span>
                 <Button
                   className="ml-auto"
                   disabled={!!pending}

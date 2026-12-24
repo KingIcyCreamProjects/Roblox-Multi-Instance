@@ -105,6 +105,9 @@ pub struct Account {
     pub last_validated_at: Option<String>,
     pub session: SessionState,
     pub launch_target: Option<LaunchTarget>,
+    /// Backend only: link of the private server its last launch went to, so a rejoin finds it
+    /// again (the client's log never names it). `None`: that launch went somewhere else.
+    pub last_private: Option<String>,
     pub fps_cap: Option<u32>,
     /// Roblox graphics level 1-10 this account starts at; `None` = the global setting.
     pub graphics: Option<u8>,
@@ -788,6 +791,8 @@ pub struct AccountViewRow {
     pub has_password: bool,
     pub has_cookie: bool,
     pub headshot: Option<String>,
+    /// What its rejoin waits for (`watcher::Wait`).
+    pub waiting: Option<crate::watcher::Wait>,
 }
 
 impl AccountViewRow {
@@ -828,6 +833,7 @@ impl AccountViewRow {
             has_password: s.is_some_and(|s| s.password.is_some()),
             has_cookie: s.is_some_and(|s| !s.cookie.is_empty()),
             headshot,
+            waiting: crate::watcher::Rejoining::waits(&a.id),
         }
     }
 }

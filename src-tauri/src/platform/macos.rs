@@ -145,6 +145,14 @@ fn snapshot() -> Option<Vec<(u32, Zeroizing<String>, i64)>> {
     player_pids().map(|p| with_cmd(&p))
 }
 
+/// A game is open, not just Roblox's home screen or its app by the clock. `None`: could not look.
+pub fn in_game() -> Option<bool> {
+    use crate::watcher::{is_game_client, is_home_launch};
+    let found = snapshot()?;
+    let mut cmds = found.iter().map(|(_, cmd, _)| cmd);
+    Some(cmds.any(|c| is_game_client(c) && !is_home_launch(c)))
+}
+
 /// The running clients, each with its tracker id.
 pub fn trackers() -> Vec<(u32, Option<String>)> {
     let t = |(pid, cmd, _): (_, Zeroizing<String>, _)| {

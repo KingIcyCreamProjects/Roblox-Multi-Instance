@@ -14,6 +14,7 @@ import {
   type PresenceState,
   type Preset,
   type PresetState,
+  type PrivateServer,
   type ProblemReport,
   type RemoteTarget,
   type WatcherStatus,
@@ -43,7 +44,13 @@ const DEFAULTS: Record<string, unknown> = {
   multi: { enabled: true, cookieLock: true },
   fps: { unlock: true, value: 60 },
   graphics: { set: true, level: 1 },
-  client: { customSettingsPath: null, bootstrapperPassthrough: true, gpu: "" },
+  client: {
+    customSettingsPath: null,
+    bootstrapperPassthrough: true,
+    gpu: "",
+    closeFully: false,
+    keepAwake: true,
+  },
   presence: { enabled: true, intervalSec: 30 },
   session: { validateIntervalMin: 30 },
   images: { enabled: true },
@@ -168,9 +175,13 @@ const FRESH: MockVault = {
   kept: 0,
 };
 let vault: MockVault = { ...FRESH };
+/** The vault `vault_start_new` put with the backups. */
+let aside: MockVault | null = null;
 const BACKUPS = [
   { name: "vault-20260101-120000.rmiv", createdAt: "2026-01-01T12:00:00Z", size: 4096 },
 ];
+/** Private servers accounts were launched to (or `?private=<n>`). */
+export const mockPrivate = { list: [] as PrivateServer[] };
 /** Updater mock: `version` = available update; install always fails (no restart in tests). */
 export const mockUpdate = { version: null as string | null };
 
@@ -319,6 +330,8 @@ export const resetVaultMock = () => {
   Object.assign(mockPresets, { state: {}, sleepMin: 0 });
   Object.assign(mockProblem, { crash: false, back: null });
   vault = { ...FRESH };
+  aside = null;
+  mockPrivate.list = [];
   mockVault.lastArgs = {};
   settings = structuredClone(DEFAULTS);
 };
@@ -537,8 +550,18 @@ if (import.meta.env.MODE !== "test") {
     vault = { ...FRESH, mode: "password", password: "password", damaged: true };
   // the vault file of another computer: it never opens here
   if (params.get("vault") === "otherpc") vault = { ...FRESH, mode: "os", otherPc: true };
+  if (params.get("vault") === "aside") aside = { ...FRESH, mode: "os" };
   const q = Number(params.get("accounts"));
   resetAccountsMock(params.has("accounts") && Number.isFinite(q) && q >= 0 ? q : 14);
+  const waits = ["internet", "roblox", "game"] as const;
+  for (const [i, w] of waits.entries())
+    if (params.has("waiting") && accounts[i]) accounts[i].waiting = w;
+  mockPrivate.list = GAMES.slice(0, Number(params.get("private"))).map((name, i) => ({
+    link: `https://www.roblox.com/games/${920587237 + i}?privateServerLinkCode=mock${i}`,
+    placeId: 920587237 + i,
+    name,
+    lastPlayedAt: iso(60 * 5 * (i + 1) ** 3),
+  }));
   mockFarm.rows = accounts.slice(0, Number(params.get("farm"))).map((a, i) => ({
     accountId: a.id,
     ranSec: 28_740 - 1_900 * i,
@@ -878,6 +901,11 @@ let batchSeq = 0;
 
 function launchCall(cmd: string, a: Record<string, unknown>): unknown {
   switch (cmd) {
+    case "private_servers_list":
+      return [...mockPrivate.list];
+    case "private_server_forget":
+      mockPrivate.list = mockPrivate.list.filter((s) => s.link !== a.link);
+      return;
     case "launch_start": {
       const ids = a.accountIds as string[];
       if (!ids.length) throw "Pick at least one account.";
@@ -1053,11 +1081,22 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
       return;
     }
     case "vault_backups":
-      return BACKUPS;
+      return vault.mode || aside ? BACKUPS : [];
+    case "vault_start_new":
+      if (vault.unlocked) throw "The vault is open.";
+      aside = vault;
+      vault = { ...FRESH };
+      return;
     case "vault_restore": {
       const a = args as { name: string; password: string | null };
       if (!BACKUPS.some((b) => b.name === a.name)) throw "Unknown backup.";
       if (vault.unlocked) return; // payload swap, stays unlocked
+      if (aside && !vault.mode) {
+        if (aside.mode === "password" && a.password !== aside.password) throw "WRONG_PASSWORD";
+        vault = { ...aside, damaged: false, otherPc: false };
+        aside = null;
+        return;
+      }
       if (!vault.damaged) throw "The vault opens fine: unlock it, then restore from Settings.";
       reauth(a.password);
       vault.damaged = false; // file replaced; still locked

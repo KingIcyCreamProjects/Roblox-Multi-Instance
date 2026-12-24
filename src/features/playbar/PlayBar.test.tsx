@@ -17,7 +17,7 @@ import {
   RECENTS_CHANGED,
   TRAY_PLAY,
 } from "@/lib/ipc";
-import { mockVault, resetAccountsMock } from "@/lib/mock";
+import { mockPrivate, mockVault, resetAccountsMock } from "@/lib/mock";
 import { t } from "@/lib/i18n";
 import { PlayBar } from "./PlayBar";
 import { lastLaunchSet, saveLaunchSet, usePlayBar } from "./store";
@@ -296,6 +296,35 @@ test("Play once: a server with no destination is blocked, not dropped to the hom
   await user.click(within(pop).getByRole("button", { name: t("playbar.play") }));
   expect(await screen.findByText(t("dest.invalid"), { selector: "p" })).toBeInTheDocument();
   expect(mockVault.lastArgs.launch_start).toBeUndefined();
+});
+
+test("Play once: a private server from before is one click, and can be forgotten", async () => {
+  const user = userEvent.setup();
+  const link = (n: number) => `https://www.roblox.com/games/${n}?privateServerLinkCode=c`;
+  mockPrivate.list = [
+    { link: link(1), placeId: 1, name: "My game", lastPlayedAt: new Date().toISOString() },
+    { link: link(2), placeId: 2, name: null, lastPlayedAt: new Date().toISOString() },
+  ];
+  setup();
+  select("acc-1");
+  await user.click(await screen.findByRole("button", { name: t("playbar.once") }));
+  const pop = await screen.findByRole("dialog", { name: t("playbar.once") });
+  const nameless = t("private.forget", { name: t("pv.private") });
+  await user.click(await within(pop).findByRole("button", { name: nameless }));
+  await waitFor(() =>
+    expect(within(pop).queryByRole("button", { name: nameless })).not.toBeInTheDocument(),
+  );
+  expect(mockVault.lastArgs.private_server_forget).toEqual({ link: link(2) });
+  await user.click(within(pop).getByRole("button", { name: /^My game/ }));
+  expect(within(pop).getByRole("combobox", { name: t("playbar.once") })).toHaveValue(link(1));
+  // it is in the field now: not offered a second time
+  expect(within(pop).queryByRole("button", { name: /^My game/ })).toBeNull();
+  await user.click(within(pop).getByRole("button", { name: t("playbar.play") }));
+  await waitFor(() =>
+    expect(mockVault.lastArgs.launch_start).toMatchObject({
+      bar: { destination: link(1), server: "", mode: "any" },
+    }),
+  );
 });
 
 test("Play once: Escape and outside clicks close it", async () => {

@@ -7,6 +7,7 @@ import { call } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
 import { GateHead } from "./GateHead";
 import { PasswordField } from "./PasswordField";
+import { Recovery, useBackups } from "./Recovery";
 import { vaultError } from "./useVault";
 
 type Mode = "password" | "os";
@@ -30,6 +31,9 @@ function strength(p: string): MsgKey {
 export function FirstRun() {
   const qc = useQueryClient();
   const { mutate: setSettings } = useSetSettings();
+  // left by a vault that was put aside, or whose file is gone
+  const { data: backups = [] } = useBackups();
+  const [earlier, setEarlier] = useState(false);
   const [mode, setMode] = useState<Mode>("password");
   const [pw, setPw] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -147,6 +151,17 @@ export function FirstRun() {
 
         <p className="text-center text-12 text-text-3">{t("tos.note")}</p>
       </form>
+      {earlier ? (
+        <div className="mt-5 w-full max-w-[25rem] border-t border-hairline pt-5">
+          <Recovery list />
+        </div>
+      ) : (
+        backups.length > 0 && (
+          <Button variant="ghost" className="mt-2" onClick={() => setEarlier(true)}>
+            {t("vault.new.earlier")}
+          </Button>
+        )
+      )}
     </main>
   );
 }

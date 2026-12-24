@@ -620,17 +620,25 @@ async fn relaunch<H: Host>(h: H, r: Relaunch) {
         job_id: r.job_id,
         ..Default::default()
     };
-    let (bar, given) = bar_of(&req);
+    let (uid, private) = guard(&h.st().vault)
+        .as_ref()
+        .and_then(|v| {
+            let a = v.payload().accounts.iter().find(|a| a.id == r.id)?;
+            Some((a.user_id, a.last_private.clone()))
+        })
+        .unwrap_or_default();
+    // It played on a private server of that game: back to that one.
+    let private = private.filter(|l| {
+        use crate::launch::dest::{parse_destination, Destination};
+        let Some(Destination::Private { place_id, .. }) = parse_destination(l) else {
+            return false;
+        };
+        req.job_id.is_none() && req.place_id.is_none_or(|p| p == place_id)
+    });
+    let (bar, given) = private.map_or_else(|| bar_of(&req), crate::launch::private::bar);
     // A paired computer reports it running (a plain Play there, no hand-over here): starting it
     // here would kick that session. Read before the engine lock.
     let elsewhere = {
-        let uid = guard(&h.st().vault).as_ref().and_then(|v| {
-            let p = v.payload();
-            p.accounts
-                .iter()
-                .find(|a| a.id == r.id)
-                .and_then(|a| a.user_id)
-        });
         uid.is_some_and(|u| {
             h.st()
                 .remote

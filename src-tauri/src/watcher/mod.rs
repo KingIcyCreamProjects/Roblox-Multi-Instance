@@ -577,6 +577,15 @@ fn saved_target(st: &crate::AppState, id: &str) -> Option<Option<bool>> {
     .flatten()
 }
 
+/// The private server account `id` was launched to: every way back leads there again.
+fn last_private(st: &crate::AppState, id: &str) -> Option<String> {
+    kept::accounts(st, |p| {
+        let a = p.accounts.iter().find(|a| a.id == id)?;
+        a.last_private.clone()
+    })
+    .flatten()
+}
+
 /// A friend disconnected account `id` (vault locked = false).
 fn friend_paused(st: &crate::AppState, id: &str) -> bool {
     lock(&st.vault)
@@ -646,9 +655,21 @@ fn should_handback(elsewhere: bool, outcome: RejoinOutcome) -> bool {
 /// `kept`).
 static REJOINS: Mutex<Vec<UnderWay>> = Mutex::new(Vec::new());
 
+/// What holds a reconnect up. Its account's row says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Wait {
+    Internet,
+    /// Its launch failed, as it does while Roblox has trouble: another try follows.
+    Roblox,
+    /// A fullscreen game is in front (`watcher.waitForGame`).
+    Game,
+}
+
 struct UnderWay {
     no: u64,
     account: String,
+    wait: Option<Wait>,
     /// Its launch, once that is on its way.
     batch: Option<String>,
 }
@@ -661,9 +682,21 @@ impl Rejoining {
         lock(&REJOINS).push(UnderWay {
             no,
             account: id.to_owned(),
+            wait: None,
             batch: None,
         });
         Self(no)
+    }
+    /// What account `id` waits for.
+    pub(crate) fn waits(id: &str) -> Option<Wait> {
+        lock(&REJOINS).iter().find(|r| r.account == id)?.wait
+    }
+    /// It waits for `on` now, `None` = it goes on. True: that is new.
+    fn hold(&self, on: Option<Wait>) -> bool {
+        lock(&REJOINS)
+            .iter_mut()
+            .find(|r| r.no == self.0)
+            .is_some_and(|r| std::mem::replace(&mut r.wait, on) != on)
     }
     pub(crate) fn any() -> bool {
         !lock(&REJOINS).is_empty()
@@ -705,8 +738,13 @@ impl Drop for Rejoining {
 async fn rejoin(app: tauri::AppHandle, mut r: RejoinReq, under_way: Rejoining) {
     use tauri::Manager;
     let (mut again, mut later) = ([2, 2].into_iter(), LATER.into_iter());
+    let hold = |on| {
+        if under_way.hold(on) {
+            crate::accounts::cmds::emit_changed(&app);
+        }
+    };
     let outcome = loop {
-        let outcome = rejoin_go(&app, &r, &under_way).await;
+        let outcome = rejoin_go(&app, &r, &under_way, &hold).await;
         let wait = match outcome {
             _ if !under_way.wanted() => break RejoinOutcome::KeepQuiet,
             RejoinOutcome::Again => again.next(),
@@ -716,8 +754,12 @@ async fn rejoin(app: tauri::AppHandle, mut r: RejoinReq, under_way: Rejoining) {
         let Some(s) = wait else {
             break RejoinOutcome::Handback;
         };
+        if outcome == RejoinOutcome::Later {
+            hold(Some(Wait::Roblox));
+        }
         r.delay_s = s;
     };
+    hold(None);
     if should_handback(r.elsewhere, outcome) {
         app.state::<crate::AppState>()
             .automation
@@ -729,7 +771,12 @@ async fn rejoin(app: tauri::AppHandle, mut r: RejoinReq, under_way: Rejoining) {
 }
 
 /// `rejoin` body.
-async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq, under_way: &Rejoining) -> RejoinOutcome {
+async fn rejoin_go(
+    app: &tauri::AppHandle,
+    r: &RejoinReq,
+    under_way: &Rejoining,
+    hold: &(impl Fn(Option<Wait>) + Sync),
+) -> RejoinOutcome {
     use std::time::Duration;
     use tauri::{Emitter, Manager};
     let still_live = || r.epoch.load(Ordering::SeqCst) == r.my_epoch && under_way.wanted();
@@ -772,6 +819,7 @@ async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq, under_way: &Rejoining)
                 "watcher: a fullscreen app is in front; holding reconnect of {}",
                 r.id
             );
+            hold(Some(Wait::Game));
             while wait().await {
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
@@ -782,6 +830,7 @@ async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq, under_way: &Rejoining)
         if crate::automation::relaunch::online().await {
             break;
         }
+        hold(Some(Wait::Internet));
         if t0.elapsed() >= OFFLINE_MAX || !r.cause.wanted(&lock(&st.settings)) {
             log::warn!("watcher: still offline; not reconnecting {}", r.id);
             return RejoinOutcome::Handback;
@@ -789,6 +838,7 @@ async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq, under_way: &Rejoining)
         let long = t0.elapsed() > Duration::from_secs(600);
         tokio::time::sleep(Duration::from_secs(if long { 10 } else { 2 })).await;
     }
+    hold(None);
     if !still_live() {
         return RejoinOutcome::Handback;
     }
@@ -804,21 +854,25 @@ async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq, under_way: &Rejoining)
         log::info!("watcher: vault locked; not reconnecting {}", r.id);
         return RejoinOutcome::Handback;
     };
+    let private = last_private(&st, &r.id);
     // The saved target may have been cleared during the delay.
-    if !has_destination(r.last_join.clone(), r.plain, r.start_place, target) {
+    if private.is_none() && !has_destination(r.last_join.clone(), r.plain, r.start_place, target) {
         log::info!(
             "watcher: not reconnecting {}: no destination known",
             log_who(&st, &r.id, &r.name)
         );
         return RejoinOutcome::Handback;
     }
-    let (bar, all) = reconnect_bar(
-        r.last_join.clone(),
-        r.plain,
-        r.start_place,
-        target,
-        r.same_server,
-    );
+    let (bar, all) = match private {
+        Some(link) => crate::launch::private::bar(link),
+        None => reconnect_bar(
+            r.last_join.clone(),
+            r.plain,
+            r.start_place,
+            target,
+            r.same_server,
+        ),
+    };
     let (a, tracker) = (app.clone(), r.tracker.clone());
     // Foreground before the launch (guarded only when it is not Roblox or RMI), and its pids;
     // both block, so off the async workers.
@@ -1006,6 +1060,21 @@ mod tests {
         let next = Rejoining::start("off-a");
         drop(a);
         assert!(next.wanted() && Rejoining::has("off-a"));
+    }
+
+    #[test]
+    fn a_held_up_reconnect_says_what_it_waits_for() {
+        let r = Rejoining::start("wait-a");
+        assert_eq!(Rejoining::waits("wait-a"), None);
+        assert!(r.hold(Some(Wait::Internet)));
+        assert!(!r.hold(Some(Wait::Internet)), "nothing new to show");
+        assert_eq!(Rejoining::waits("wait-a"), Some(Wait::Internet));
+        assert!(r.hold(None));
+        assert!(!r.hold(None));
+        assert!(r.hold(Some(Wait::Roblox)));
+        Rejoining::call_off("wait-a");
+        assert_eq!(Rejoining::waits("wait-a"), None);
+        assert!(!r.hold(Some(Wait::Roblox)), "called off");
     }
 
     #[test]

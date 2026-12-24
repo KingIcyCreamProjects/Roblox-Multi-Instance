@@ -88,7 +88,7 @@ pub fn status<H: Host>(h: &H) -> ApiResult<Value> {
 /// about to open, so a launch Roblox refuses leaves it as it was.
 pub async fn restart<H: Host>(h: &H, name: &str) -> ApiResult<()> {
     let st = h.st();
-    let (id, target) = {
+    let (id, target, private) = {
         let g = guard(&st.vault);
         let p = g.as_ref().ok_or_else(super::backend::locked)?.payload();
         let a = p
@@ -97,7 +97,7 @@ pub async fn restart<H: Host>(h: &H, name: &str) -> ApiResult<()> {
             .find(|a| a.username.eq_ignore_ascii_case(name.trim()))
             .ok_or_else(|| super::no_account(name))?;
         let t = accounts::target_for(p, a).map(|t| t.private_link.is_some());
-        (a.id.clone(), t)
+        (a.id.clone(), t, a.last_private.clone())
     };
     if st.automation.own_running(&id) {
         return Err(ApiError::new(409, "busy", "This account is starting"));
@@ -108,7 +108,11 @@ pub async fn restart<H: Host>(h: &H, name: &str) -> ApiResult<()> {
         let p = g.get(&id).filter(|p| p.state == PresenceState::InGame);
         p.and_then(|p| Some((p.place_id?, p.job_id.clone())))
     };
-    let Some((bar, all)) = st.watcher.restart_bar(&id, target, presence) else {
+    let back = match private {
+        Some(link) => Some(crate::launch::private::bar(link)),
+        None => st.watcher.restart_bar(&id, target, presence),
+    };
+    let Some((bar, all)) = back else {
         return Err(ApiError::new(
             409,
             "no_game",

@@ -61,10 +61,49 @@ test("a vault from another computer says so and shows the ways on", async () => 
   await user.type(await screen.findByLabelText(t("vault.password")), "anything");
   await user.click(screen.getByRole("button", { name: t("vault.unlock") }));
   expect(await screen.findByText(t("vault.err.otherPc"))).toBeInTheDocument();
-  expect(screen.getByText(t("vault.otherPc.new"))).toBeInTheDocument();
   expect(
     await screen.findByRole("button", { name: t("vault.damaged.restore") }),
   ).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: t("vault.new.open") })).toBeInTheDocument();
+});
+
+test("a forgotten password: a new vault only after a yes, and the way there stays", async () => {
+  const user = userEvent.setup();
+  await mockCall("vault_create", { mode: "password", password: "correct horse" });
+  await mockCall("vault_lock");
+  setup();
+  const field = await screen.findByLabelText(t("vault.password"));
+  expect(screen.queryByRole("button", { name: t("vault.new.forgot") })).toBeNull();
+  await user.type(field, "wrong horse{Enter}");
+  const forgot = await screen.findByRole("button", { name: t("vault.new.forgot") });
+  await user.type(field, "x"); // the error goes, the button stays
+  expect(forgot).toBeInTheDocument();
+  await user.click(forgot);
+  expect(screen.getByRole("button", { name: t("vault.new.cancel") })).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: t("vault.new.cancel") }));
+  expect(mockVault.lastArgs).not.toHaveProperty("vault_start_new");
+  await user.click(screen.getByRole("button", { name: t("vault.new.forgot") }));
+  await user.click(screen.getByRole("button", { name: t("vault.new.go") }));
+  await vi.waitFor(() => expect(mockVault.lastArgs).toHaveProperty("vault_start_new"));
+  expect(await mockCall("vault_status")).toMatchObject({ exists: false });
+});
+
+test("a refused new vault says why and stays open", async () => {
+  const user = userEvent.setup();
+  const orig = ipc.call;
+  vi.spyOn(ipc, "call").mockImplementation((cmd, args) =>
+    cmd === "vault_start_new"
+      ? Promise.reject(new Error("vault_start_new: The vault opens fine."))
+      : cmd === "vault_unlock"
+        ? Promise.reject(new Error("vault_unlock: VAULT_DAMAGED"))
+        : orig(cmd, args as never),
+  );
+  setup();
+  await user.type(await screen.findByLabelText(t("vault.password")), "anything{Enter}");
+  await user.click(await screen.findByRole("button", { name: t("vault.new.open") }));
+  await user.click(screen.getByRole("button", { name: t("vault.new.go") }));
+  expect(await screen.findByText("The vault opens fine.")).toHaveAttribute("role", "alert");
+  expect(screen.getByRole("button", { name: t("vault.new.go") })).toBeEnabled();
 });
 
 test("on a Mac the unlock that waits says what the password window wants", async () => {

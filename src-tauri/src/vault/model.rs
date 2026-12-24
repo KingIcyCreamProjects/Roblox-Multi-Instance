@@ -26,6 +26,9 @@ pub struct VaultPayload {
     /// Account sync: when the group order or the group targets last changed (unix ms).
     #[serde(rename = "syncGroupsAt", deserialize_with = "de_or_default")]
     pub sync_groups_at: Option<i64>,
+    /// Private servers accounts were launched to, newest first (`launch::private`).
+    #[serde(rename = "privateServers", deserialize_with = "de_or_default")]
+    pub private_servers: Vec<crate::launch::private::PrivateServer>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -103,6 +106,11 @@ impl VaultPayload {
         self.accounts
             .iter_mut()
             .for_each(|a| a.other.values_mut().for_each(w));
+        self.accounts
+            .iter_mut()
+            .filter_map(|a| a.last_private.as_mut())
+            .chain(self.private_servers.iter_mut().map(|s| &mut s.link))
+            .for_each(|s| s.zeroize());
         self.extra.values_mut().for_each(w);
     }
 }

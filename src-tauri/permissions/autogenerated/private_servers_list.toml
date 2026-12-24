@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-private-servers-list"
+description = "Enables the private_servers_list command without any pre-configured scope."
+commands.allow = ["private_servers_list"]
+
+[[permission]]
+identifier = "deny-private-servers-list"
+description = "Denies the private_servers_list command without any pre-configured scope."
+commands.deny = ["private_servers_list"]

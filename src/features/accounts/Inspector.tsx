@@ -17,6 +17,7 @@ import { useSettings } from "@/app/useSettings";
 import { useUi } from "@/app/store";
 import { Button } from "@/components/ui/Button";
 import { Glider } from "@/components/ui/Glider";
+import { PrivatePicks } from "@/features/playbar/PrivatePicks";
 import { ServerPick } from "@/features/playbar/ServerPick";
 import { Chip } from "@/features/playbar/DestChip";
 import { targetFromBar, usePlayBar } from "@/features/playbar/store";
@@ -262,6 +263,7 @@ function DestEditor({
             <Chip id={`${id}-pv`} input={text} />
           </div>
         )}
+        {!text.trim() && <PrivatePicks value="" onPick={setText} />}
       </div>
       {showMode && (
         <div className="flex flex-col gap-2">

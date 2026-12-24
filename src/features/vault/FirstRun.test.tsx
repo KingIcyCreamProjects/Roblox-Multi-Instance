@@ -1,6 +1,6 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockCall, mockVault, resetVaultMock } from "@/lib/mock";
 import { t } from "@/lib/i18n";
@@ -67,4 +67,22 @@ test("two passwords of valid length that differ are refused inline", async () =>
   await user.click(screen.getByRole("button", { name: t("vault.create") }));
   expect(await screen.findByText(t("vault.err.mismatch"))).toBeInTheDocument();
   expect(mockVault.lastArgs.vault_create).toBeUndefined();
+});
+
+test("the backups of an earlier vault are offered, and one brings it back", async () => {
+  const user = userEvent.setup();
+  setup();
+  await screen.findByLabelText(t("vault.password"));
+  expect(screen.queryByText(t("vault.new.earlier"))).toBeNull(); // nothing to bring back
+  cleanup();
+  await mockCall("vault_create", { mode: "password", password: "correct horse" });
+  await mockCall("vault_lock");
+  await mockCall("vault_start_new");
+  setup();
+  await user.click(await screen.findByRole("button", { name: t("vault.new.earlier") }));
+  await user.type(await screen.findByLabelText(t("vault.damaged.pw")), "correct horse");
+  await user.click(screen.getByRole("button", { name: /^Restore vault-/ }));
+  await vi.waitFor(async () =>
+    expect(await mockCall("vault_status")).toMatchObject({ exists: true, unlocked: false }),
+  );
 });

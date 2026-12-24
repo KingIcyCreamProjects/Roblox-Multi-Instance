@@ -1,6 +1,6 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useUi } from "@/app/store";
 import * as ipc from "@/lib/ipc";
@@ -69,6 +69,33 @@ test("a restore refused for another reason shows the message as an alert, not on
   await user.click(await screen.findByRole("button", { name: PICK }));
   expect(await screen.findByRole("alert")).toHaveTextContent("The vault opens fine");
   expect(screen.getByLabelText(t("vault.damaged.pw"))).toHaveAttribute("aria-invalid", "false");
+});
+
+test("it says how many backups there are, and offers no restore without one", async () => {
+  await damagedVault();
+  const orig = ipc.call;
+  const list = [
+    { name: "vault-20260102-120000.rmiv", createdAt: "2026-01-02T12:00:00Z", size: 1 },
+    { name: "vault-20260101-120000.rmiv", createdAt: "2026-01-01T12:00:00Z", size: 1 },
+  ];
+  const spy = vi
+    .spyOn(ipc, "call")
+    .mockImplementation((cmd, args) =>
+      cmd === "vault_backups" ? Promise.resolve(list as never) : orig(cmd, args as never),
+    );
+  try {
+    setup();
+    expect(
+      await screen.findByText(/^2 backups found\. The newest is from Jan 2, 2026/),
+    ).toBeVisible();
+    cleanup();
+    list.length = 0;
+    setup();
+    expect(await screen.findByText(t("vault.backups.0"))).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: t("vault.damaged.restore") })).toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 // the locked screen mounts no error banner: reportError would only show it after unlock

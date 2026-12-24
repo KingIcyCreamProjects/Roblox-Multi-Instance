@@ -56,6 +56,9 @@ export const settingsMessages = {
   "set.client.closeFully": "Close Roblox completely",
   "set.client.closeFully.d":
     "After a game Roblox stays by the clock and starts with Windows. This ends both, and never touches a game that runs or starts.",
+  "set.client.keepAwake": "Keep the Mac awake",
+  "set.client.keepAwake.d":
+    "The Mac does not fall asleep while a game runs, so no account drops out. The screen still turns off. With the lid shut this only works on the charger.",
   "set.client.customSettingsPath": "Client settings file",
   "set.client.customSettingsPath.d": "Your own Roblox settings file. Empty uses the default.",
   "set.antiAfk.rejoin": "AFK without clicks",

@@ -17,6 +17,7 @@ const mainCls =
 
 const LockNote = lazyReady(() => import("@/features/presets/LockNote").then((m) => m.LockNote));
 const Recovery = lazyReady(() => import("./Recovery").then((m) => m.Recovery));
+const StartNew = lazyReady(() => import("./StartNew").then((m) => m.StartNew));
 
 /**
  * `auto`: app-startup only. One passwordless attempt (OS-wrapped or remembered vault);
@@ -37,7 +38,8 @@ export function Unlock({
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [damaged, setDamaged] = useState(false);
-  const [otherPc, setOtherPc] = useState(false);
+  // stays through the next tries: the way out must not come and go
+  const [wrongPw, setWrongPw] = useState(false);
   // auto-unlock starts busy: no frame of an enabled form before the effect runs (never on damaged)
   const [pending, setPending] = useState(auto && !status.damaged);
   // After an update macOS asks for the Mac password once, in a window of its own: say what it wants.
@@ -103,9 +105,8 @@ export function Unlock({
       if (!silent && !hasCode(e, "VAULT_WAS_LOCKED")) {
         setError(vaultError(e));
         // made elsewhere, or its key part is damaged: Windows can't tell, so a backup is offered too
-        const other = hasCode(e, "VAULT_OTHER_PC");
-        setOtherPc(other);
-        setDamaged(other || hasCode(e, "VAULT_DAMAGED"));
+        setDamaged(hasCode(e, "VAULT_OTHER_PC") || hasCode(e, "VAULT_DAMAGED"));
+        if (hasCode(e, "WRONG_PASSWORD")) setWrongPw(true);
       }
     } finally {
       setPending(false);
@@ -143,6 +144,7 @@ export function Unlock({
             </p>
           </GateHead>
           <Recovery />
+          <StartNew />
         </div>
       </main>
     );
@@ -201,9 +203,6 @@ export function Unlock({
           )}
         </form>
         {!pending && <LockNote />}
-        {damaged && otherPc && (
-          <p className="text-center text-13 text-balance text-text-2">{t("vault.otherPc.new")}</p>
-        )}
         {damaged && (
           <Recovery
             onRestored={() => {
@@ -212,6 +211,7 @@ export function Unlock({
             }}
           />
         )}
+        {(damaged || wrongPw) && <StartNew forgot={!damaged} />}
       </div>
     </main>
   );

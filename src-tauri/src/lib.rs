@@ -4,6 +4,8 @@
 pub mod accounts;
 mod antiafk;
 pub mod automation;
+#[cfg(target_os = "macos")]
+mod awake;
 mod commands;
 pub mod discover;
 pub mod friend;
@@ -352,6 +354,8 @@ pub fn run() {
             launch::launcher::destination_resolve,
             launch::launcher::recents_list,
             launch::launcher::recents_clear,
+            launch::private::private_servers_list,
+            launch::private::private_server_forget,
             discover::servers_stream,
             discover::servers_stop,
             discover::servers_find_player,
@@ -375,6 +379,7 @@ pub fn run() {
             commands::vault_change_password,
             commands::vault_backups,
             commands::vault_restore,
+            commands::vault_start_new,
             commands::vault_export_encrypted,
             commands::vault_export_plain,
             commands::vault_import_file,
@@ -554,6 +559,8 @@ pub fn run() {
                     quiet::rescue();
                     quiet::sync(&h);
                 }
+                #[cfg(target_os = "macos")]
+                awake::spawn(h.clone());
                 watcher::spawn_log_cleanup();
                 automation::relaunch::spawn(h.clone());
                 shell::signal_guards_ready();

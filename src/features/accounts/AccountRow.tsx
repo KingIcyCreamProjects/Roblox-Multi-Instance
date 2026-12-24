@@ -105,7 +105,9 @@ function RowCells({
         </span>
       </span>
       <span role="gridcell" className="flex min-w-0 text-12">
-        {(problem || device) && <span className="sr-only">{t(presenceKey[state])}, </span>}
+        {(problem || a.waiting || device) && (
+          <span className="sr-only">{t(presenceKey[state])}, </span>
+        )}
         {problem ? (
           <span
             title={problem}
@@ -115,6 +117,13 @@ function RowCells({
             )}
           >
             {problem}
+          </span>
+        ) : a.waiting ? (
+          <span
+            title={t(`waiting.${a.waiting}.d`)}
+            className="max-w-[8.5rem] truncate font-medium text-text-1"
+          >
+            {t(`waiting.${a.waiting}`)}
           </span>
         ) : (
           <span

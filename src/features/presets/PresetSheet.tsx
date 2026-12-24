@@ -14,6 +14,7 @@ import { Avatar } from "@/features/accounts/Avatar";
 import { label, matches } from "@/features/accounts/model";
 import { useAccounts } from "@/features/accounts/useAccounts";
 import { Chip } from "@/features/playbar/DestChip";
+import { PrivatePicks } from "@/features/playbar/PrivatePicks";
 import { ServerPick } from "@/features/playbar/ServerPick";
 import { lastLaunchSet, namesServer, usePlayBar } from "@/features/playbar/store";
 import { inputCls, Toggle } from "@/features/settings/controls";
@@ -258,6 +259,9 @@ function Editor({ start, isNew, close }: { start: Preset; isNew: boolean; close:
                 </p>
               )}
             </div>
+            {!p.destination.trim() && (
+              <PrivatePicks value="" onPick={(destination) => patch({ destination })} />
+            )}
             {pickServer && (
               <ServerPick
                 mode={p.mode}

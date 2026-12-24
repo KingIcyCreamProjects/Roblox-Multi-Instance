@@ -421,6 +421,8 @@ export type AccountView = {
   hasPassword: boolean;
   hasCookie: boolean;
   headshot: string | null;
+  /** RMI is putting it back in its game and can't go on yet, because of this. */
+  waiting?: "internet" | "roblox" | "game" | null;
 };
 export type AccountsList = {
   accounts: AccountView[];
@@ -486,6 +488,13 @@ export type Recent = {
   placeId: number;
   name: string;
   thumbnail: string | null;
+  lastPlayedAt: string;
+};
+/** A private server accounts were launched to; the link is all it takes to join. */
+export type PrivateServer = {
+  link: string;
+  placeId: number;
+  name: string | null;
   lastPlayedAt: string;
 };
 export type Outfit = { id: number; name: string; thumbnail: string | null };
@@ -648,6 +657,8 @@ type Commands = {
   favorites_reorder: [{ ids: string[] }, void];
   recents_list: [None, Recent[]];
   recents_clear: [None, void];
+  private_servers_list: [None, PrivateServer[]];
+  private_server_forget: [{ link: string }, void];
   outfits_list: [{ username: string }, { userId: number; outfits: Outfit[] }];
   outfit_wear: [{ outfitId: number; accountId: string }, { missing: MissingAsset[] }];
 
@@ -698,6 +709,7 @@ type Commands = {
   vault_change_password: [{ current: string | null; new: string | null }, void];
   vault_backups: [Record<string, never>, Backup[]];
   vault_restore: [{ name: string; password: string | null }, void];
+  vault_start_new: [Record<string, never>, void];
   vault_export_encrypted: [{ path: string; password: string; current: string | null }, void];
   vault_export_plain: [{ path: string; confirm: string; password: string | null }, void];
   vault_import_file: [{ path: string; password: string | null }, void];

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-private-server-forget"
+description = "Enables the private_server_forget command without any pre-configured scope."
+commands.allow = ["private_server_forget"]
+
+[[permission]]
+identifier = "deny-private-server-forget"
+description = "Denies the private_server_forget command without any pre-configured scope."
+commands.deny = ["private_server_forget"]

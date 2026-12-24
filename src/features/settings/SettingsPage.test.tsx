@@ -545,6 +545,19 @@ test.each(["macos", "linux"] as const)("the graphics card picker is hidden on %s
   expect(screen.queryByRole("combobox", { name: t("set.client.gpu") })).toBeNull();
 });
 
+test.each([
+  ["macos", 1],
+  ["windows", 0],
+  ["linux", 0],
+] as const)("keep awake is a Mac setting: %s", async (os, n) => {
+  const user = userEvent.setup();
+  Object.assign(mockCaps, { os });
+  setup();
+  await tab(user, "roblox");
+  await screen.findByRole("switch", { name: t("set.fps.unlock") });
+  expect(screen.queryAllByRole("switch", { name: t("set.client.keepAwake") })).toHaveLength(n);
+});
+
 test("on Linux a Windows-only control is disabled and says why", async () => {
   const user = userEvent.setup();
   Object.assign(mockCaps, { os: "linux", multiInstance: false, cookieLock: false });
