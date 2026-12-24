@@ -91,27 +91,31 @@ export function TitleBar({
     <header
       data-tauri-drag-region
       data-modal-pass
-      className="titlebar group/bar @container/bar grid h-[var(--titlebar-h)] shrink-0 grid-cols-[1fr_minmax(0,41rem)_1fr] has-[[data-wide]]:grid-cols-[1fr_minmax(0,49rem)_1fr] items-center gap-3 px-7"
+      className="titlebar group/bar @container/bar grid h-[var(--titlebar-h)] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 px-7"
       // macOS: clears the traffic lights (trafficLightPosition x 20, three 14 px buttons 20 px apart) + 12 px
       style={mac ? { paddingLeft: 86 } : undefined}
     >
       <div data-tauri-drag-region className="flex items-center gap-2 text-text-2">
-        <Mark size={20} className="shrink-0 text-text-1" />
-        {/* narrow window or big UI scale: keep the mark only, the tabs need the room for their
-            labels (all of them fit beside the name from here on, with Automation a bit later) */}
+        {/* narrow window or big UI scale, in this order (rem of the bar without its padding): the
+            name goes, the tabs drop their labels, then their padding (Tabs), and at last the mark and
+            the buttons go that the palette or Settings have as well. */}
+        <Mark
+          size={20}
+          className={clsx("shrink-0 text-text-1", !minimal && "@max-[29rem]/bar:hidden")}
+        />
         <span
           data-tauri-drag-region
           className={clsx(
             "text-13 whitespace-nowrap",
             !minimal &&
-              "@max-[76rem]/bar:hidden group-has-[[data-wide]]/bar:@max-[79rem]/bar:hidden",
+              "@max-[69.5rem]/bar:hidden group-has-[[data-wide]]/bar:@max-[77rem]/bar:hidden",
           )}
         >
           {t("app.name")}
         </span>
       </div>
 
-      <div data-tauri-drag-region className="@container flex min-w-0 justify-center">
+      <div data-tauri-drag-region className="flex justify-center @max-[36.4rem]/bar:-mx-2">
         {children}
       </div>
 
@@ -121,6 +125,7 @@ export function TitleBar({
             {melt < 1 && showUsernames !== undefined && (
               <IconButton
                 label={t(snow ? "title.snowOff" : "title.snowOn")}
+                className="@max-[36.4rem]/bar:hidden"
                 onClick={() => set.mutate({ ui: { snow: !snow } })}
               >
                 {/* dimmed when off: a slash through all those arms is a blot */}
@@ -138,6 +143,7 @@ export function TitleBar({
             </IconButton>
             <IconButton
               label={t("updates.open")}
+              className="@max-[36.4rem]/bar:hidden"
               aria-haspopup="dialog"
               disabled={remoteOpen}
               onClick={() => openUpdateLog()}
@@ -146,6 +152,7 @@ export function TitleBar({
             </IconButton>
             <IconButton
               label={hidden ? t("title.privacyOn") : t("title.privacyOff")}
+              className="@max-[36.4rem]/bar:hidden"
               onClick={() => set.mutate({ ui: { showUsernames: hidden } })}
             >
               {hidden ? (
@@ -154,7 +161,7 @@ export function TitleBar({
                 <Eye size={16} strokeWidth={1.75} />
               )}
             </IconButton>
-            <IconButton label={t("title.lock")} onClick={lock}>
+            <IconButton label={t("title.lock")} className="@max-[29rem]/bar:hidden" onClick={lock}>
               <Lock size={16} strokeWidth={1.75} />
             </IconButton>
           </>

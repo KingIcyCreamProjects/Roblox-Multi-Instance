@@ -326,7 +326,7 @@ export function Shell() {
       <SelectionPruner />
       <WhatsNewEffect />
       <TitleBar os={caps?.os}>
-        <Tabs automation={!!s?.automation.enabled} />
+        <Tabs automation={!!s?.automation.enabled} mac={caps?.os === "macos"} />
       </TitleBar>
       {/* unlocking fades the content in rather than swapping it in on one frame. Not the window
           itself: its tint and rim would cut to the bare backdrop first */}

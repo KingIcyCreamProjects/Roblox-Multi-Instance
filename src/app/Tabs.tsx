@@ -56,8 +56,16 @@ const noTipWithLabel = (e: SyntheticEvent<HTMLElement>) => {
   if (e.currentTarget.querySelector("span")!.offsetWidth > 1) e.preventDefault();
 };
 
+/** From this width of the title bar on all labels fit beside its buttons (macOS has fewer). */
+const labelCls = {
+  win: "@max-[60.5rem]/bar:sr-only",
+  winAll: "@max-[68rem]/bar:sr-only",
+  mac: "@max-[53.5rem]/bar:sr-only",
+  macAll: "@max-[61rem]/bar:sr-only",
+};
+
 /** Top tab capsule in the saved order, Automation only while enabled. */
-export function Tabs({ automation }: { automation: boolean }) {
+export function Tabs({ automation, mac }: { automation: boolean; mac?: boolean }) {
   const route = useUi((u) => u.route);
   const go = useUi((u) => u.go);
   const remoteOpen = useUi((u) => u.remoteOpen);
@@ -66,10 +74,10 @@ export function Tabs({ automation }: { automation: boolean }) {
     <nav
       aria-label={t("nav.main")}
       inert={remoteOpen}
-      // eight tabs: the title bar makes more room
+      // eight tabs: the title bar drops the name earlier
       data-wide={automation || undefined}
       className={clsx(
-        "glass-panel flex gap-0.5 rounded-full p-1 transition-opacity duration-[var(--dur-base)]",
+        "glass-panel flex gap-0.5 rounded-full p-1 transition-opacity @max-[41.3rem]/bar:gap-0 duration-[var(--dur-base)]",
         // blocked during a remote session: dimmed like the buttons beside it
         remoteOpen && "opacity-40",
       )}
@@ -92,16 +100,14 @@ export function Tabs({ automation }: { automation: boolean }) {
                   onFocus={noTipWithLabel}
                   aria-current={active ? "page" : undefined}
                   className={clsx(
-                    "relative flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-13 font-semibold transition-colors duration-[var(--dur-quick)]",
+                    "relative flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-13 font-semibold transition-colors duration-[var(--dur-quick)] @max-[41.3rem]/bar:px-2",
                     active ? "text-accent-ink" : "text-text-2 hover:text-text-1",
                     "focus-visible:shadow-[var(--focus-ring)]",
                   )}
                 >
                   <Icon size={16} strokeWidth={1.75} />
-                  {/* icon-only when the title bar's centre gets too narrow (window width, UI scale) */}
-                  <span
-                    className={automation ? "@max-[48.5rem]:sr-only" : "@max-[40.5rem]:sr-only"}
-                  >
+                  {/* icon-only when the title bar gets too narrow (window width, UI scale) */}
+                  <span className={labelCls[`${mac ? "mac" : "win"}${automation ? "All" : ""}`]}>
                     {t(label)}
                   </span>
                 </button>

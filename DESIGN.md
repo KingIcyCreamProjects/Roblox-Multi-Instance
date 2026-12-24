@@ -54,7 +54,7 @@ Segoe UI Variable for everything, Geist where it is missing, Geist Mono only for
 
 ## Layout
 
-- Title bar 64px: mark and name, the tab capsule centred in the window, app buttons, window buttons. Narrow windows drop the name first, then the tab labels.
+- Title bar 64px: mark and name, the tab capsule centred in the window, app buttons, window buttons. Narrow windows and big UI scales drop, in this order: the name, the tab labels, the snow, update log and names buttons (Settings and the palette have them too), and last the mark and the lock button. The capsule never lies over a button.
 - Page content starts and ends 28px from the window edge, in line with the mark and the close button. Spacing steps are 4 and 8px.
 - Accounts and Discover put a list on the left and a glass panel on the right. The Play bar floats at the bottom of Home and Accounts.
 - Windows from 960x620 up, UI scale 100 to 200%. Sizes are rem, so `--ui-scale` grows everything together.
@@ -78,7 +78,7 @@ Segoe UI Variable for everything, Geist where it is missing, Geist Mono only for
 - **Summary card** (`app/FarmCard.tsx`): "While you were away", a float at the top right of the page, as wide as the Accounts panel. Trouble first. It stays until it is closed. The weekly recap (`app/RecapCard.tsx`) uses the same place and shape and waits until this one is closed.
 - **Account history** (`features/accounts/History.tsx`): in the panel of one account. Seven thin bars, today in the accent, the rest grey; the numbers are in the tooltips. Drops below as plain lines, newest first, three before "Show all".
 - **Banner**: one `.glass-panel` line under the title bar, with one action.
-- **Fields**: `--field` well with a hairline. Focus is the global ring (`--focus-ring`).
+- **Fields**: `--field` well with a hairline. Focus is the global ring (`--focus-ring`). Ticks and radio buttons are the same well, filled with the accent once chosen (`index.css`, so a plain `<input>` has the look).
 - **Account row**: tag tick, avatar with presence dot, name, state, game. Actions show on hover and focus. Selected is the sliding highlight, the keyboard cursor is an accent ring.
 - **Play bar and capsule**: Play turns into a progress capsule with "n of N" and Cancel, then settles back.
 - **Empty, loading, error**: empty states are the mark, a title, one sentence and at most two actions. Loading is a skeleton in the shape of the real layout. Errors are one line plus Retry, where the data would be.
