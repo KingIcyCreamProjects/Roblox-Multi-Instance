@@ -180,36 +180,47 @@ fn class(name: &CStr) -> Option<&'static AnyClass> {
     AnyClass::get(name)
 }
 
-/// ScreenCaptureKit's name for window `id`.
+/// ScreenCaptureKit's name for window `id`. macOS takes its time for the list, so one list serves
+/// every window on it: ids are never used twice.
 fn shareable(id: u32) -> Option<Retained<AnyObject>> {
+    static KNOWN: Mutex<Vec<(u32, Sent)>> = Mutex::new(vec![]);
+    let mut known = lock(&KNOWN);
+    if !known.iter().any(|w| w.0 == id) {
+        *known = every_window()?;
+    }
+    let w = known.iter().find(|w| w.0 == id);
+    w.map(|w| w.1 .0.clone())
+}
+
+fn every_window() -> Option<Vec<(u32, Sent)>> {
     let (tx, rx) = mpsc::channel();
     let done = RcBlock::new(move |content: *mut AnyObject, _err: *mut AnyObject| {
         // SAFETY: SCShareableContent or nil; its windows are an NSArray of SCWindow.
-        let w = unsafe {
-            content.as_ref().and_then(|c| {
+        let all = unsafe {
+            content.as_ref().map(|c| {
                 let all: Retained<AnyObject> = msg_send![c, windows];
                 let n: usize = msg_send![&*all, count];
                 (0..n)
-                    .map(|i| -> Retained<AnyObject> { msg_send![&*all, objectAtIndex: i] })
-                    .find(|w| {
-                        let n: u32 = msg_send![&**w, windowID];
-                        n == id
+                    .map(|i| {
+                        let w: Retained<AnyObject> = msg_send![&*all, objectAtIndex: i];
+                        (msg_send![&*w, windowID], Sent(w))
                     })
+                    .collect::<Vec<(u32, Sent)>>()
             })
         };
-        let _ = tx.send(w.map(Sent));
+        let _ = tx.send(all);
     });
     let c = class(c"SCShareableContent")?;
     // SAFETY: the signature Apple documents; the block is copied.
     unsafe {
         let _: () = msg_send![
             c,
-            getShareableContentExcludingDesktopWindows: false,
+            getShareableContentExcludingDesktopWindows: true,
             onScreenWindowsOnly: false,
             completionHandler: &*done,
         ];
     }
-    rx.recv_timeout(Duration::from_secs(3)).ok()?.map(|s| s.0)
+    rx.recv_timeout(Duration::from_secs(3)).ok()?
 }
 
 fn start(at: &Window, width: u32) -> Option<Stream> {
