@@ -90,7 +90,7 @@ Switch off "Let a friend control accounts" in Settings, Friend remote. RMI stops
 
 To stop sharing for good, press "Turn off friend link" in Settings, Friend remote (shown when the address is one RMI made with Tailscale). RMI removes its Funnel entry, clears the address and turns the friend remote off, and you are back at the setup steps. This button needs Tailscale running: if RMI cannot read or change the Funnel settings, it shows the error and changes nothing (the address stays, so you can see the link may still be live).
 
-RMI only removes an entry whose single handler (`/`) points at the friend server's own port. Entries you made yourself are never touched. If Tailscale is not running when you switch the friend remote off, RMI notes it in its log and the entry stays; run `tailscale funnel status` to check and `tailscale funnel --https=<port> off` to remove it.
+RMI only removes an entry whose single handler (`/`) points at the friend server's own port. Entries you made yourself are never touched. If Tailscale is not running when you switch the friend remote off, RMI notes it in its log and tries again the next time it starts. Until then the entry stays; run `tailscale funnel status` to check and `tailscale funnel --https=<port> off` to remove it.
 ## Troubleshooting
 
 **The link does not open.** Check that RMI is running and the friend link is on. The PC must be awake and online. Tailscale must be running on your PC. A new Funnel address can take a minute to start working.

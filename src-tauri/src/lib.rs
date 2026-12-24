@@ -589,6 +589,23 @@ pub fn run() {
                             log::error!("friend server start failed: {e}");
                         }
                     });
+                } else {
+                    // Switched off while Tailscale did not answer: RMI's Funnel entry is still
+                    // public, for whatever program takes that port next. Try again now.
+                    let s = friend.status().await;
+                    if let Some(port) = friend::tailscale::orphan_port(&s) {
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if friend.enabled() {
+                                return; // switched on meanwhile
+                            }
+                            if let Err(e) = friend::tailscale::disable_target(port) {
+                                log::warn!(
+                                    "removing the friend Funnel entry failed: {}",
+                                    e.message
+                                );
+                            }
+                        });
+                    }
                 }
             });
             Ok(())
