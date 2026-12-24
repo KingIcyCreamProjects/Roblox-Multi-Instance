@@ -121,6 +121,23 @@ fn plain_mapping() {
 }
 
 #[test]
+fn a_zero_means_none() {
+    let raw = serde_json::json!([
+        { "Username": "One", "UserID": 0,
+          "Fields": { "SavedPlaceId": "0", "Window_X": "5", "Window_Y": "5", "Window_Width": "0", "Window_Height": "0" } },
+        { "Username": "Two", "UserID": "0", "Fields": { "SavedPlaceId": " 606849621 " } }
+    ]);
+    let (got, _) = decrypt(raw.to_string().as_bytes(), None).unwrap();
+    // not the same account twice, and no saved game "0" that beats the Play bar
+    assert_eq!((got[0].user_id, got[1].user_id), (None, None));
+    assert_eq!(got[0].launch_target, None);
+    assert_eq!(got[0].window_rect, None);
+    let saved = got[1].launch_target.as_ref().and_then(|t| t.place_id);
+    assert_eq!(saved, Some(606849621));
+    assert!(parse_games_json(r#"[{"PlaceId": 0, "Name": "x"}]"#).is_empty());
+}
+
+#[test]
 fn names_cleaned_cookies_checked_caps_held() {
     let raw = serde_json::json!([
         { "Username": "\u{202e}evil\u{200b}", "SecurityToken": format!(".ROBLOSECURITY={COOKIE};"),
