@@ -95,8 +95,7 @@ pub fn router(ctx: Ctx) -> Router {
         .method_not_allowed_fallback(|| async {
             ApiError::new(405, "method_not_allowed", "Wrong method for this endpoint")
         })
-        // ponytail: per-request timeout + in-flight cap; idle/slow-header sockets are not
-        // capped (axum::serve has no header-read timeout). Loopback-only by default.
+        // Per request. Silent and too many sockets: `scope::Door`.
         .layer(
             tower::ServiceBuilder::new()
                 .layer(axum::error_handling::HandleErrorLayer::new(|_| async {
@@ -127,6 +126,10 @@ async fn auth(State(ctx): State<Ctx>, req: Request, next: Next) -> Response {
         .is_some_and(|(_, t)| ctx.token_ok(t.trim()));
     if !ok {
         return ApiError::new(401, "unauthorized", "Missing or wrong bearer token").into_response();
+    }
+    // A stop only asks open connections to finish: one still sending its request may end it later.
+    if !ctx.accepting.load(std::sync::atomic::Ordering::SeqCst) {
+        return ApiError::new(503, "stopped", "The local API is stopped").into_response();
     }
     next.run(req).await
 }
@@ -486,6 +489,32 @@ mod tests {
             let res = router(a.ctx.clone()).oneshot(req).await.unwrap();
             assert_eq!(res.status().as_u16(), want, "{ip}");
         }
+    }
+
+    /// axum only asks open connections to finish: a request half sent when the servers stop is
+    /// still read to its end, long after. It must not be carried out.
+    #[tokio::test]
+    async fn a_request_that_ends_after_the_stop_does_nothing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let a = std::sync::Arc::new(with(&["Read"]));
+        let port = a.start().await.unwrap().api_port;
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let head = format!(
+            "GET /v1/accounts HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n",
+            a.token()
+        );
+        s.write_all(head.as_bytes()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let a2 = a.clone();
+        let stop = tokio::spawn(async move { a2.stop().await });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let _ = s.write_all(b"\r\n").await;
+        let mut got = String::new();
+        let _ = s.read_to_string(&mut got).await;
+        assert!(!got.contains("Alice"), "{got}");
+        stop.await.unwrap();
     }
 
     #[tokio::test]

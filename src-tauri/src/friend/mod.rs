@@ -865,6 +865,12 @@ async fn host_guard(State(c): State<Ctx>, req: Request, next: Next) -> Response 
         .get(HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
+    // Read live: the server outlives the switch while Tailscale is told (up to 20 s), and an open
+    // connection may outlive the server.
+    if !c.remote_on() {
+        let m = "The owner turned the friend page off.";
+        return ApiError::new(503, "off", m).into_response();
+    }
     let public = c
         .settings
         .lock()
@@ -1447,6 +1453,25 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         router(f.ctx.clone()).oneshot(req).await.unwrap()
+    }
+
+    /// Switched off, but the server is still up (Tailscale is told first, up to 20 s) or a
+    /// connection outlives it: nothing is answered any more, the login token or not.
+    #[tokio::test]
+    async fn switched_off_means_off_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, f) = setup(d.path(), Box::new(NoPlat));
+        f.ctx.settings.lock().unwrap()["friend"]["enabled"] = json!(false);
+        let t = bearer(&f);
+        for (m, p) in [
+            ("GET", "/v1/accounts"),
+            ("POST", "/v1/accounts/A/disconnect"),
+            ("GET", "/"),
+        ] {
+            let (s, b) = call(&f, m, p, Some(&t)).await;
+            assert_eq!((s, &b["error"]["code"]), (503, &json!("off")), "{m} {p}");
+        }
+        assert!(!paused(&h).0);
     }
 
     #[tokio::test]

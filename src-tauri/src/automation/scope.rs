@@ -2,13 +2,20 @@
 //! owner's own Tailscale devices too, or the whole network.
 
 use super::{http, ws, Ctx, STOP_GRACE};
+use axum::serve::{Listener, ListenerExt, TapIo};
 use serde::Serialize;
 use serde_json::Value;
+use std::future::Future;
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::net::TcpListener;
-use tokio::sync::{oneshot, Notify};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{oneshot, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::time::{Instant, Sleep};
 use tokio_util::sync::CancellationToken;
 
 /// Tailscale may start after RMI, or the port may free up.
@@ -74,6 +81,116 @@ fn is_tailnet_host(raw: &str) -> bool {
         }
 }
 
+/// Most connections from other devices per server at once: anyone in the network can open one,
+/// token or not. This PC's own never count, so a flood cannot shut the owner's scripts out.
+const SOCKETS_MAX: usize = 256;
+/// A connection with nothing said on it for this long is dropped. Longer than HTTP clients keep
+/// a spare one (90 s); the control server's pings (30 s) keep its clients.
+const SILENT_MAX: Duration = Duration::from_secs(120);
+
+/// `l` for `axum::serve`, which itself keeps any number of connections open forever, also ones
+/// that never send a whole request. (`tap_io` only because axum tells the peer address of its
+/// own listener types alone.)
+pub(super) fn door(l: TcpListener) -> TapIo<Door, fn(&mut Talk)> {
+    let slots = Arc::new(Semaphore::new(SOCKETS_MAX));
+    Door { l, slots }.tap_io(|_| {})
+}
+
+pub(super) struct Door {
+    l: TcpListener,
+    slots: Arc<Semaphore>,
+}
+
+/// None: full. `Some(None)`: this PC.
+fn slot(slots: &Arc<Semaphore>, peer: IpAddr) -> Option<Option<OwnedSemaphorePermit>> {
+    if peer.to_canonical().is_loopback() {
+        return Some(None);
+    }
+    slots.clone().try_acquire_owned().ok().map(Some)
+}
+
+impl Listener for Door {
+    type Io = Talk;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Talk, SocketAddr) {
+        loop {
+            let (io, peer) = Listener::accept(&mut self.l).await;
+            if let Some(slot) = slot(&self.slots, peer.ip()) {
+                return (Talk::new(io, slot), peer);
+            }
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.l.local_addr()
+    }
+}
+
+/// A connection that ends itself after `SILENT_MAX` without a byte in or out.
+pub(super) struct Talk {
+    io: TcpStream,
+    last: Instant,
+    silent: Pin<Box<Sleep>>,
+    _slot: Option<OwnedSemaphorePermit>,
+}
+
+impl Talk {
+    fn new(io: TcpStream, slot: Option<OwnedSemaphorePermit>) -> Self {
+        Talk {
+            io,
+            last: Instant::now(),
+            silent: Box::pin(tokio::time::sleep(SILENT_MAX)),
+            _slot: slot,
+        }
+    }
+}
+
+impl AsyncRead for Talk {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let r = Pin::new(&mut self.io).poll_read(cx, buf);
+        if r.is_ready() {
+            self.last = Instant::now();
+            return r;
+        }
+        // The timer is only moved when it fires: no timer work per read or write.
+        while self.silent.as_mut().poll(cx).is_ready() {
+            let end = self.last + SILENT_MAX;
+            if end <= Instant::now() {
+                return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+            }
+            self.silent.as_mut().reset(end);
+        }
+        Poll::Pending
+    }
+}
+
+impl AsyncWrite for Talk {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let r = Pin::new(&mut self.io).poll_write(cx, buf);
+        if r.is_ready() {
+            self.last = Instant::now();
+        }
+        r
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
 /// The Tailscale address both servers also listen on right now.
 pub type Bound = Arc<Mutex<Option<Ipv4Addr>>>;
 
@@ -135,7 +252,7 @@ async fn serve(
     let run = |l: TcpListener, r: axum::Router| {
         let svc = r.into_make_service_with_connect_info::<SocketAddr>();
         let end = end.clone().cancelled_owned();
-        tokio::spawn(async move { axum::serve(l, svc).with_graceful_shutdown(end).await })
+        tokio::spawn(async move { axum::serve(door(l), svc).with_graceful_shutdown(end).await })
     };
     let tasks = [
         run(w, ws::router(ctx.clone())),
@@ -200,6 +317,36 @@ mod tests {
             assert_eq!(Tailscale.peer_ok(ip), ts, "tailscale {peer}");
             assert!(Lan.peer_ok(ip));
         }
+    }
+
+    #[test]
+    fn other_devices_share_the_slots_and_this_pc_needs_none() {
+        let slots = Arc::new(Semaphore::new(2));
+        let lan: IpAddr = "192.168.1.9".parse().unwrap();
+        let held = [slot(&slots, lan).unwrap(), slot(&slots, lan).unwrap()];
+        assert!(slot(&slots, lan).is_none(), "full");
+        assert!(slot(&slots, "127.0.0.1".parse().unwrap())
+            .unwrap()
+            .is_none());
+        drop(held);
+        assert!(slot(&slots, lan).is_some(), "a closed one frees its slot");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_connection_is_dropped_and_a_talking_one_kept() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _other = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let mut io = Talk::new(l.accept().await.unwrap().0, None);
+        let t0 = Instant::now();
+        let mut b = [0u8; 8];
+        let wait = Duration::from_secs(100);
+        assert!(tokio::time::timeout(wait, io.read(&mut b)).await.is_err());
+        io.write_all(b"ping").await.unwrap();
+        let e = io.read(&mut b).await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        let took = t0.elapsed();
+        assert!(took >= wait + SILENT_MAX, "counted from the ping: {took:?}");
     }
 
     /// Both servers answer on the second address and are gone after a stop.
