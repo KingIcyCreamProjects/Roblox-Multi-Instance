@@ -645,9 +645,9 @@ pub mod ax {
         arr.iter()
             .map(|w| Win(w.clone()))
             .filter(|w| {
-                get(&w.0, "AXSubrole")
-                    .and_then(|r| r.downcast::<CFString>())
-                    .is_some_and(|r| r == "AXStandardWindow")
+                let role = get(&w.0, "AXSubrole").and_then(|r| r.downcast::<CFString>());
+                // macOS calls a minimized window a dialog
+                role.is_some_and(|r| r == "AXStandardWindow") || minimized(w)
             })
             .collect()
     }

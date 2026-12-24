@@ -12,7 +12,7 @@ export const wallMessages = {
   "wall.front": "In front",
   "wall.quiet": "Quiet",
   "wall.quiet.d": "Quiet AFK: no sound. It runs at full while you see it here.",
-  "wall.away": "Its window is not on screen",
+  "wall.away": "Minimized. Click to bring it back.",
   "wall.private": "Privacy mode is on, so the pictures are hidden.",
   "wall.old.windows": "This Windows is too old for live pictures. A click still works.",
   "wall.old.macos": "Live pictures need macOS 12.3 or newer. A click still works.",

@@ -94,7 +94,10 @@ export const UPDATES: Update[] = [
         to: "antiAfk.rejoin",
       },
       "The first setup asks how you use RMI and sets the switches that fit, or you do it yourself.",
-      "A bar names the account that waits at Roblox's bot check and brings up its window.",
+      {
+        text: "A bar names the account that waits at Roblox's bot check. RMI brings that window up while you are in RMI, and never pulls you out of a game.",
+        to: "watcher.botCheck",
+      },
       {
         text: "Phone alert: one short Discord message when an account stays down, waits at a bot check, or is back. Off until you paste a link.",
         to: "watcher.enabled",
@@ -138,6 +141,7 @@ export const UPDATES: Update[] = [
         "Sync",
         "An account you removed no longer comes back after you restore an old backup.",
       ),
+      ...about("Mac", "Grid Arrange no longer skips minimized windows."),
       ...about("Linux", "Finds a Sober that was installed for one user only."),
     ],
   },
