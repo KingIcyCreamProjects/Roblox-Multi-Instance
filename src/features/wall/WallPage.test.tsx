@@ -47,7 +47,8 @@ test("a click brings that client to the front, and the edge moves with it", asyn
   });
 });
 
-test("a client that Roblox kicked says so instead of Running", async () => {
+test.each([1200, 200])("a client that Roblox kicked says so, %i wide", async (value) => {
+  Object.defineProperty(Element.prototype, "clientWidth", { configurable: true, value });
   const of = (pid: number, atCheck: boolean) => ({
     ...{ pid, accountId: null, username: null, memoryMb: 900, title: null, startedAt: 0 },
     ...{ gameClient: true, lastServerEvent: null, atCheck, lost: !atCheck },
@@ -75,6 +76,21 @@ test("pictures behind the page: the tint gets a hole each, and everything ends w
   unmount();
   expect(win.dataset.wall).toBeUndefined();
   await waitFor(() => expect(mockWall.calls.at(-1)).toBe("wall_stop"));
+});
+
+test("a monitor with another scaling: the pictures move to the new pixels", async () => {
+  const same = new EventTarget();
+  const mm = vi.spyOn(window, "matchMedia").mockReturnValue(same as never);
+  open();
+  const shows = () => mockWall.calls.filter((c) => c === "wall_show");
+  await waitFor(() => expect(shows()).toHaveLength(1));
+  // the page keeps its size: nothing else tells it
+  const k = window.devicePixelRatio;
+  window.devicePixelRatio = 1.5;
+  act(() => void same.dispatchEvent(new Event("change")));
+  await waitFor(() => expect(shows()).toHaveLength(2));
+  window.devicePixelRatio = k;
+  mm.mockRestore();
 });
 
 test("privacy mode shows no picture and asks for none", async () => {
