@@ -129,7 +129,6 @@ pub struct ClientInfo {
     /// Roblox's bot check is on screen: RMI leaves the client alone until it is answered.
     pub at_check: bool,
     /// Cut off from its server since its last join.
-    #[serde(skip)]
     pub lost: bool,
 }
 

@@ -11,7 +11,7 @@ import { Avatar } from "@/features/accounts/Avatar";
 import { label } from "@/features/accounts/model";
 import { useAccounts } from "@/features/accounts/useAccounts";
 import { t } from "@/lib/i18n";
-import { call, errMessage, type AccountView, type WallClient } from "@/lib/ipc";
+import { call, errMessage, type AccountView, type WallClient, type WatcherClient } from "@/lib/ipc";
 import { reportError } from "@/lib/report";
 import { holes, layout, shape, type Rect } from "./layout";
 import { Picture } from "./Picture";
@@ -142,10 +142,10 @@ function Tiles({
   );
   const { data: list } = useAccounts();
   const byId = useMemo(() => new Map(list?.accounts.map((a) => [a.id, a])), [list]);
-  const { data: checking } = useQuery({
+  const { data: watched } = useQuery({
     queryKey: ["watcherStatus"],
     queryFn: () => call("watcher_status"),
-    select: (s) => s.clients.filter((c) => c.atCheck).map((c) => c.pid),
+    select: (s) => s.clients.filter((c) => c.atCheck || c.lost),
     meta: { silent: true },
   });
   return (
@@ -162,7 +162,7 @@ function Tiles({
               at={at}
               rate={rate}
               covered={covered}
-              check={!!checking?.includes(c.pid)}
+              stuck={watched?.find((w) => w.pid === c.pid)}
             />
           )
         );
@@ -177,21 +177,22 @@ function Tile({
   at,
   rate,
   covered,
-  check,
+  stuck,
 }: {
   c: WallClient;
   a?: AccountView;
   at: Rect;
   rate: number | null;
   covered: boolean;
-  check: boolean;
+  /** at the bot check, or cut off from its game */
+  stuck?: WatcherClient;
 }) {
   const [painted, setPainted] = useState(false);
   const live = !covered && (rate === null ? c.picture : painted);
   // a tile of a big wall: the name alone
   const small = at.w < 230;
-  const state = check
-    ? t("wall.check")
+  const state = stuck
+    ? t(stuck.atCheck ? "wall.check" : "wall.lost")
     : a?.presence?.state === "in_game"
       ? (a.presence.gameName ?? t("presence.inGame"))
       : t("wall.running");
@@ -238,7 +239,7 @@ function Tile({
             <span
               className={clsx(
                 "block truncate text-12",
-                check ? "font-semibold text-[var(--p-amber)]" : "text-on-image-2",
+                stuck ? "font-semibold text-[var(--p-amber)]" : "text-on-image-2",
               )}
             >
               {state}

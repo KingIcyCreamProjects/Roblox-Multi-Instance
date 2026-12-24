@@ -9,7 +9,7 @@ import { STATE_CHANGED, useStateSync } from "./useStateSync";
 
 const client = (pid: number, username: string | null, atCheck: boolean): ipc.WatcherClient => ({
   ...{ pid, accountId: null, username, memoryMb: 1, title: null, startedAt: 0 },
-  ...{ gameClient: true, lastServerEvent: null, atCheck },
+  ...{ gameClient: true, lastServerEvent: null, atCheck, lost: false },
 });
 
 afterEach(() => {

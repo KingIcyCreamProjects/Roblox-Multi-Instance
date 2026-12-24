@@ -9,6 +9,7 @@ export const wallMessages = {
   "wall.unknown": "Not one of your accounts",
   "wall.running": "Running",
   "wall.check": "Waits at the bot check",
+  "wall.lost": "Disconnected",
   "wall.front": "In front",
   "wall.quiet": "Quiet",
   "wall.quiet.d": "Quiet AFK: no sound. It runs at full while you see it here.",

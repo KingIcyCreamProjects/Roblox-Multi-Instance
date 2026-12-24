@@ -1466,12 +1466,17 @@ impl Scanner {
                 }
             }
         }
+        let cut = |v: &[ClientInfo]| -> HashSet<u32> {
+            v.iter().filter(|c| c.lost).map(|c| c.pid).collect()
+        };
+        let cut_moved;
         {
             let mut sh = super::lock(&w.shared);
             // Under the lock: `stop()` bumps the epoch, then clears clients under it.
             if !self.live() {
                 return false;
             }
+            cut_moved = cut(&sh.clients) != cut(&infos);
             sh.clients = infos;
             sh.last_fired.extend(fired.iter().copied());
         }
@@ -1481,7 +1486,7 @@ impl Scanner {
             .filter(|(_, t)| t.at_check)
             .map(|(k, _)| k.0)
             .collect();
-        if !fired.is_empty() || checks != self.checks {
+        if !fired.is_empty() || cut_moved || checks != self.checks {
             crate::commands::state_changed(app, &["watcherStatus"]);
         }
         // New checks only: raise each once, and only while RMI is in front. The person

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { t } from "@/lib/i18n";
 import { call } from "@/lib/ipc";
-import { resetAccountsMock } from "@/lib/mock";
+import { mockWatcher, resetAccountsMock } from "@/lib/mock";
 import { mockWall, wallClient } from "@/lib/mockWall";
 import { WallPage } from "./WallPage";
 
@@ -45,6 +45,18 @@ test("a click brings that client to the front, and the edge moves with it", asyn
   await waitFor(() => expect(screen.getByText(t("wall.front")).closest("button")).toBe(tile), {
     timeout: 3000,
   });
+});
+
+test("a client that Roblox kicked says so instead of Running", async () => {
+  const of = (pid: number, atCheck: boolean) => ({
+    ...{ pid, accountId: null, username: null, memoryMb: 900, title: null, startedAt: 0 },
+    ...{ gameClient: true, lastServerEvent: null, atCheck, lost: !atCheck },
+  });
+  mockWatcher.clients = [of(mockWall.clients[0]!.pid, false), of(mockWall.clients[1]!.pid, true)];
+  open();
+  expect(await screen.findByText(t("wall.lost"))).toBeInTheDocument();
+  expect(screen.getByText(t("wall.check"))).toBeInTheDocument();
+  mockWatcher.clients = [];
 });
 
 test("pictures behind the page: the tint gets a hole each, and everything ends with the page", async () => {

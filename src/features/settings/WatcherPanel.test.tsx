@@ -44,6 +44,7 @@ test("non-game client is labelled, a game client with no name is Unknown, rules 
         gameClient: true,
         lastServerEvent: null,
         atCheck: false,
+        lost: false,
       },
       {
         pid: 102,
@@ -55,6 +56,7 @@ test("non-game client is labelled, a game client with no name is Unknown, rules 
         gameClient: false,
         lastServerEvent: null,
         atCheck: false,
+        lost: false,
       },
     ],
     rules: [

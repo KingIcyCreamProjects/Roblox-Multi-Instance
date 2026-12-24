@@ -589,7 +589,7 @@ if (import.meta.env.MODE !== "test") {
   // ?check=1 shows a client that waits at the bot check
   mockWatcher.clients = accounts.slice(0, Number(params.get("check"))).map((a, i) => ({
     ...{ pid: 4000 + i, accountId: a.id, username: a.username, memoryMb: 900, title: a.username },
-    ...{ startedAt: 0, gameClient: true, lastServerEvent: null, atCheck: true },
+    ...{ startedAt: 0, gameClient: true, lastServerEvent: null, atCheck: true, lost: false },
   }));
   mockWatcher.running = mockWatcher.clients.length > 0;
   // ?presets=1 shows some saved ones, ?crash=1 and ?back=1 the lines after a bad start

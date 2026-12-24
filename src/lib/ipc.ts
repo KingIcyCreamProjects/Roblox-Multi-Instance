@@ -164,6 +164,8 @@ export type WatcherClient = {
   lastServerEvent: number | null;
   /** Roblox's bot check waits for the person in its window. */
   atCheck: boolean;
+  /** Kicked or cut off: its window is open, but it is in no game. */
+  lost: boolean;
 };
 /** Phone alert: the end of the saved Discord webhook link, null while there is none. */
 export type AlertStatus = { hint: string | null };
