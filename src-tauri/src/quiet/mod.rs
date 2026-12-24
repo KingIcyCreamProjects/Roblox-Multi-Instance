@@ -2,8 +2,8 @@
 //! sound (`client` does the switching), and is back at full the moment it is opened again. One
 //! that is open runs at full, also behind other windows.
 //!
-//! One thread, only while the setting is on. It sleeps until a window comes to the front, and
-//! looks at the clients every 2 s. While the wall shows a client it runs at full too, without
+//! One thread, only while the setting is on. It sleeps until a window comes to the front or is
+//! opened again, and looks at the clients every 2 s. While the wall shows a client it runs at full too, without
 //! sound: held back, its picture would stutter.
 
 mod client;
@@ -24,7 +24,8 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, GetWindowThreadProcessId, PostThreadMessageW, SetTimer,
-    EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT, WM_APP, WM_TIMER,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, MSG, WINEVENT_OUTOFCONTEXT, WM_APP,
+    WM_TIMER,
 };
 
 const LOOK_MS: u32 = 2000;
@@ -136,6 +137,22 @@ unsafe extern "system" fn on_front(
     });
 }
 
+/// A window was opened again, maybe without coming to the front: the next look is due now.
+unsafe extern "system" fn on_open(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hw: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if CLIENTS.with_borrow(|all| all.contains_key(&pid_of(hw))) {
+        // SAFETY: a plain post to this thread.
+        unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0, 0) };
+    }
+}
+
 fn run(app: &AppHandle) {
     let st = app.state::<AppState>();
     // SAFETY: hook, timer and COM belong to this thread and are undone on it; the messages are
@@ -143,20 +160,21 @@ fn run(app: &AppHandle) {
     unsafe {
         let com = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as _);
         ID.store(GetCurrentThreadId(), Ordering::Release);
-        let hook = SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
-            std::ptr::null_mut(),
-            Some(on_front),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT,
-        );
+        let hook = |event, f| {
+            let null = std::ptr::null_mut();
+            SetWinEventHook(event, event, null, Some(f), 0, 0, WINEVENT_OUTOFCONTEXT)
+        };
+        let hooks = [
+            hook(EVENT_SYSTEM_FOREGROUND, on_front as _),
+            hook(EVENT_SYSTEM_MINIMIZEEND, on_open as _),
+        ];
         SetTimer(std::ptr::null_mut(), 0, LOOK_MS, None);
         while look(app, &st) && !STOP.load(Ordering::Acquire) {
             rest();
         }
-        UnhookWinEvent(hook);
+        for h in hooks {
+            UnhookWinEvent(h);
+        }
         CLIENTS.with_borrow_mut(|all| {
             all.values_mut().for_each(Client::wake);
             sound(all, &owed(&st));
