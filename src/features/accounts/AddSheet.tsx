@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/Button";
 import { Sheet } from "@/components/ui/Sheet";
 import { call, type AddResult } from "@/lib/ipc";
 import { t, type MsgKey } from "@/lib/i18n";
+import { reportError } from "@/lib/report";
 import { errText, KEY, useAccountActions } from "./useAccounts";
 
 const TABS: [AddTab, MsgKey][] = [
@@ -251,12 +252,16 @@ function Bulk({
       if (mounted.current) setResults(a.results);
       const n = r.filter((x) => x.status === "added").length;
       if (n) toast(n === 1 ? t("add.toast1") : t("add.toast", { n }));
+      // closed meanwhile: the list of results is gone, so say what did not make it
+      const bad = r.filter((x) => x.status === "invalid").length;
+      if (bad && !mounted.current)
+        toast(bad === 1 ? t("add.toastBad1") : t("add.toastBad", { n: bad }));
       void qc.invalidateQueries({ queryKey: KEY });
     } catch (e) {
       if (mounted.current) {
         setErr(errText(e));
         setResults(null);
-      }
+      } else reportError(e);
     } finally {
       // Only touch local state and consume prefill if this sheet instance is still mounted;
       // an unmounted close mid-paste must never wipe newer prefill dropped on a reopened sheet.
