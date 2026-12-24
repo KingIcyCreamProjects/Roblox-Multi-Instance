@@ -39,6 +39,16 @@ export function Unlock({
   const [damaged, setDamaged] = useState(false);
   // auto-unlock starts busy: no frame of an enabled form before the effect runs (never on damaged)
   const [pending, setPending] = useState(auto && !status.damaged);
+  // After an update macOS asks for the Mac password once, in a window of its own: say what it wants.
+  const [asks, setAsks] = useState(false);
+  useEffect(() => {
+    if (!os || !pending || !navigator.userAgent.includes("Mac")) return;
+    const id = setTimeout(() => setAsks(true), 1500);
+    return () => {
+      clearTimeout(id);
+      setAsks(false);
+    };
+  }, [os, pending]);
   const input = useRef<HTMLInputElement>(null);
 
   // Password lives only in local state (not the mutation cache) and is cleared on success.
@@ -139,7 +149,7 @@ export function Unlock({
         <form onSubmit={submit} className="flex flex-col gap-3.5" noValidate>
           <GateHead title={os ? t("vault.unlock.osTitle") : t("vault.unlock.title")}>
             <p className="-mt-1.5 mb-1.5 text-13 text-balance text-text-2">
-              {os ? t("vault.unlock.osBody") : t("vault.unlock.body")}
+              {t(asks ? "vault.unlock.macAsks" : os ? "vault.unlock.osBody" : "vault.unlock.body")}
             </p>
           </GateHead>
 

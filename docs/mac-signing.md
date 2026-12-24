@@ -40,3 +40,5 @@ Actions, Release, Run workflow. That builds everything and publishes nothing. Th
 ## The first update with it
 
 macOS sees a new app one last time. In System Settings, Privacy & Security, remove RMI from Accessibility and from Screen Recording with the minus button, open RMI and allow both again. The old entries look switched on but no longer match. After that they stay.
+
+The vault key in the Keychain is the exception. macOS ties that one to the exact build of any app without an Apple certificate, so the first start after every update shows one password window. Type the Mac password, click Always Allow, and that version never asks again.

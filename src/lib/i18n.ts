@@ -80,6 +80,8 @@ export const coreMessages = {
   "vault.unlock": "Unlock",
   "vault.unlock.osTitle": "Vault locked",
   "vault.unlock.osBody": "Only your account on this computer can open this vault.",
+  "vault.unlock.macAsks":
+    "macOS asks if this version of RMI may open your vault. Type your Mac password and click Always Allow.",
   "vault.kept":
     "{n} accounts keep playing and still rejoin by themselves. Everything else is locked.",
   "vault.kept1": "1 account keeps playing and still rejoins by itself. Everything else is locked.",

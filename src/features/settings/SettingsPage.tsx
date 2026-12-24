@@ -78,9 +78,16 @@ const scrollBehavior = (): ScrollBehavior => {
   return reduce ? "auto" : "smooth";
 };
 
-/** Search entries for the extras blocks (buttons, not catalog keys): `#sub` jumps to the block,
- *  and a vault entry (`#vault/key`) to its fold, which opens. */
-const EXTRA_HITS: { g: (typeof GROUPS)[number]["id"]; sub: SectionId; key: MsgKey }[] = [
+/** Search entries for the extras blocks (buttons, not catalog keys): `#sub` jumps to the block, a
+ *  vault entry (`#vault/key`) to its fold, which opens, and a watcher entry to its own part. */
+const EXTRA_HITS: {
+  g: (typeof GROUPS)[number]["id"];
+  sub: SectionId;
+  key: MsgKey;
+  desc?: MsgKey;
+}[] = [
+  { g: "roblox", sub: "watcher", key: "alert.title", desc: "alert.d" },
+  { g: "roblox", sub: "watcher", key: "watcher.panel" },
   { g: "security", sub: "vault", key: "vs.change" },
   { g: "security", sub: "vault", key: "vs.backups" },
   { g: "security", sub: "vault", key: "vs.exportEnc" },
@@ -365,9 +372,9 @@ export function SettingsPage() {
           ...EXTRA_HITS.filter(
             (x) => x.g === g.id && shown(x.sub) && !(x.sub === "remote" && noHost),
           ).map((x) => ({
-            path: x.sub === "vault" ? `#vault/${x.key}` : `#${x.sub}`,
+            path: ["vault", "watcher"].includes(x.sub) ? `#${x.sub}/${x.key}` : `#${x.sub}`,
             label: t(x.key),
-            desc: t(`sec.${x.sub}` as MsgKey),
+            desc: t(x.desc ?? (`sec.${x.sub}` as MsgKey)),
           })),
         ].filter((it) => `${it.label} ${it.desc}`.toLowerCase().includes(q)),
       })).filter((r) => r.items.length)

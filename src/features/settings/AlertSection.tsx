@@ -14,7 +14,7 @@ const KEY = ["alert"];
 export function AlertSection() {
   const { data: watching } = useSettings((s) => !!s.watcher.enabled);
   return (
-    <section aria-labelledby="alert-h" className="pt-3.5">
+    <section data-path="#watcher/alert.title" aria-labelledby="alert-h" className="pt-3.5">
       <SubHeading>
         <span id="alert-h">{t("alert.title")}</span>
       </SubHeading>

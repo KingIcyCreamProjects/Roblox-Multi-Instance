@@ -19,10 +19,11 @@ export function WatcherPanel() {
   const { data } = useQuery({
     queryKey: ["watcherStatus"],
     queryFn: () => call("watcher_status"),
+    staleTime: 0, // opened again later: not the clients of last time
     refetchInterval: en === "1" ? Math.max(2, scan) * 1000 : false,
   });
   return (
-    <div>
+    <div data-path="#watcher/watcher.panel">
       <SubHeading>{t("watcher.panel")}</SubHeading>
       {data && !data.running && <p className="py-2 text-13 text-text-3">{t("watcher.off")}</p>}
       {data?.running && data.clients.length === 0 && (

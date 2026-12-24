@@ -160,6 +160,16 @@ test("search groups hits by group name; a click jumps to the setting", async () 
   expect(screen.getByText(t("settings.noMatch"))).toBeInTheDocument();
 });
 
+test("search finds the phone alert by what it uses", async () => {
+  const user = userEvent.setup();
+  setup();
+  await screen.findByRole("switch", { name: t("set.tray.enabled") });
+  await user.type(screen.getByRole("searchbox"), "discord");
+  await user.click(screen.getByRole("button", { name: /^Phone alert/ }));
+  expect(await screen.findByRole("region", { name: t("alert.title") })).toBeInTheDocument();
+  expect(scrollIntoView).toHaveBeenCalled();
+});
+
 test("Enter in search jumps to the first hit", async () => {
   const user = userEvent.setup();
   setup();

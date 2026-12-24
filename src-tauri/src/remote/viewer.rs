@@ -102,7 +102,8 @@ pub(crate) fn parse_status(json: &str) -> ParsedStatus {
             let dns_label = p["DNSName"].as_str().and_then(|d| d.split('.').next());
             let name = p["HostName"]
                 .as_str()
-                .filter(|h| !h.is_empty())
+                // every iPhone calls itself "localhost"
+                .filter(|h| !h.is_empty() && *h != "localhost")
                 .or(dns_label)
                 .map(clean_name)
                 .unwrap_or_else(|| ip.to_string());
@@ -1039,6 +1040,7 @@ mod tests {
                 "a": {"HostName": "zeta", "OS": "windows", "TailscaleIPs": ["100.64.0.9", "fd7a::9"], "Online": true},
                 "b": {"HostName": "", "DNSName": "alpha.tail.ts.net.", "OS": "macOS", "TailscaleIPs": ["100.127.3.4"], "Online": false},
                 "c": {"HostName": "gamma", "OS": "linux", "TailscaleIPs": ["192.168.1.5"]},
+                "e": {"HostName": "localhost", "DNSName": "iphone.tail.ts.net.", "OS": "iOS", "TailscaleIPs": ["100.80.0.2"]},
                 "d": {"HostName": "Phone\u{7}", "OS": "iOS", "TailscaleIPs": ["100.80.0.1"], "Online": true}
             }
         })
@@ -1046,11 +1048,11 @@ mod tests {
         let (running, p) = parse_peers(&j);
         assert!(running);
         let names: Vec<_> = p.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["alpha", "Phone", "zeta"]);
+        assert_eq!(names, ["alpha", "iphone", "Phone", "zeta"]);
         assert_eq!(p[0].os, "macos");
         assert!(!p[0].online);
-        assert_eq!(p[2].ip, "100.64.0.9");
-        assert_eq!(p[1].os, "ios");
+        assert_eq!(p[3].ip, "100.64.0.9");
+        assert_eq!(p[2].os, "ios");
         let parsed = parse_status(&j);
         assert_eq!(parsed.running, running);
         assert_eq!(parsed.peers, p);

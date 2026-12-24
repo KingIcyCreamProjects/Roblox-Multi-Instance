@@ -54,6 +54,20 @@ test("a Lock that cancels the unlock is not shown as an error", async () => {
   expect(screen.queryByText(t("vault.err.wrong"))).toBeNull();
 });
 
+test("on a Mac the unlock that waits says what the password window wants", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  vi.spyOn(ipc, "call").mockReturnValue(new Promise<never>(() => {}));
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Unlock status={{ ...status, mode: "os" }} auto onAutoDone={() => {}} />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText(t("vault.unlock.osBody"))).toBeInTheDocument();
+  expect(
+    await screen.findByText(t("vault.unlock.macAsks"), undefined, { timeout: 3000 }),
+  ).toBeInTheDocument();
+});
+
 const PW = "correct horse";
 const lockedPasswordVault = async () => {
   await mockCall("vault_create", { mode: "password", password: PW });
