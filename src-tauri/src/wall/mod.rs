@@ -24,8 +24,10 @@ use crate::AppState;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
+#[cfg(target_os = "macos")]
+pub use sys::front;
 #[cfg(windows)]
-pub use sys::{aside, quit, rescue, showing};
+pub use sys::{aside, quit, rescue, seen};
 
 /// Where a client's picture goes, in pixels of RMI's window.
 #[derive(Debug, Clone, PartialEq, Deserialize)]

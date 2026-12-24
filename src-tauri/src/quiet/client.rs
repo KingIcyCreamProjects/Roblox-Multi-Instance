@@ -49,6 +49,8 @@ pub struct Client {
     /// The job that holds the processor cap. Null: no cap here.
     job: Handle,
     pub quiet: bool,
+    /// Held back: quiet, and nobody looks at it.
+    slow: bool,
     /// RMI silenced it (and not the person in Windows' mixer).
     pub muted: bool,
     /// Its sound was looked at once.
@@ -133,6 +135,7 @@ impl Client {
             process,
             job,
             quiet: false,
+            slow: false,
             muted: false,
             heard: false,
             spent,
@@ -151,15 +154,21 @@ impl Client {
             return;
         };
         let secs = (at - self.spent.1).as_secs_f64();
-        if !self.quiet && secs > 0.5 {
+        if !self.slow && secs > 0.5 {
             self.cores = Some((now - self.spent.0) / secs);
         }
         self.spent = (now, at);
     }
 
-    /// Quiet, once it is known how much it needs.
-    pub fn hush(&mut self) {
-        let Some(cores) = self.cores.filter(|_| !self.quiet) else {
+    /// Quiet, once it is known how much it needs. `seen`: somebody looks at its picture, so it
+    /// only loses its sound.
+    pub fn hush(&mut self, seen: bool) {
+        if seen {
+            self.full();
+            self.quiet = true;
+            return;
+        }
+        let Some(cores) = self.cores.filter(|_| !self.slow) else {
             return;
         };
         eco(self.process.0, true);
@@ -169,27 +178,23 @@ impl Client {
                 std::io::Error::last_os_error()
             );
         }
-        self.quiet = true;
-    }
-
-    /// The plain cap stops a client for up to 0.4 s at a time, which looks broken on the wall.
-    /// There it runs in short beats instead. `None`: the plain cap.
-    pub fn beat(&self, run: Option<bool>) {
-        if self.quiet && !self.job.0.is_null() {
-            let plain = self.cores.map_or(1.0, share);
-            let cores = run.map_or(Some(plain), |run| (!run).then_some(0.001));
-            cap(self.job.0, cores);
-        }
+        (self.quiet, self.slow) = (true, true);
     }
 
     /// Back at full.
     pub fn wake(&mut self) {
-        if self.quiet {
+        self.full();
+        self.quiet = false;
+    }
+
+    /// Nothing holds it back.
+    fn full(&mut self) {
+        if self.slow {
             if !self.job.0.is_null() {
                 cap(self.job.0, None);
             }
             eco(self.process.0, false);
-            self.quiet = false;
+            self.slow = false;
             // measured again from here
             self.look();
             self.cores = None;

@@ -11,7 +11,7 @@ export const wallMessages = {
   "wall.check": "Waits at the bot check",
   "wall.front": "In front",
   "wall.quiet": "Quiet",
-  "wall.quiet.d": "Quiet AFK: little processor, no sound",
+  "wall.quiet.d": "Quiet AFK: no sound. It runs at full while you see it here.",
   "wall.away": "Its window is not on screen",
   "wall.private": "Privacy mode is on, so the pictures are hidden.",
   "wall.old.windows": "This Windows is too old for live pictures. A click still works.",
@@ -20,7 +20,7 @@ export const wallMessages = {
     "A window that runs on Wayland itself shows to no other program, so its picture stays empty.",
   "wall.allow": "macOS asks you before RMI may see other windows. RMI only looks at Roblox.",
   "wall.allow.go": "Allow pictures",
-  "wall.allowed": "Switch on RMI in the list under Screen Recording, then restart RMI.",
+  "wall.allowed": "Switch on RMI in the Screen Recording list, then restart RMI.",
   "wall.allowed.go": "Open the list",
 } as const;
 

@@ -1,6 +1,6 @@
 [package]
 name = "roblox-multi-instance"
-version = "1.4.0"
+version = "1.4.1"
 description = "Roblox Multi Instance: personal multi-account manager for Roblox"
 authors = ["KingIcyCreamProjects"]
 license = "MIT"
@@ -80,7 +80,7 @@ keyring = { version = "3", features = ["apple-native", "sync-secret-service", "c
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 core-foundation = "0.10"
-objc2 = "0.6"
+objc2 = { version = "0.6", features = ["exception"] }
 block2 = "0.6"
 enigo = { version = "0.6", default-features = false }
 

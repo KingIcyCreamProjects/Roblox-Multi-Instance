@@ -1,5 +1,5 @@
 //! macOS: ScreenCaptureKit (12.3 and newer), one stream per client. The page asks for the
-//! pictures; a stream nobody asks for ends by itself. Compile-checked only.
+//! pictures; a stream nobody asks for ends by itself.
 //!
 //! The framework is opened while RMI runs, not linked: on an older macOS RMI would not start.
 
@@ -17,6 +17,7 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, extern_protocol, msg_send, AnyThread, DefinedClass, Encode, Encoding};
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
+use std::panic::AssertUnwindSafe;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
@@ -249,7 +250,7 @@ fn start(at: &Window, width: u32) -> Option<Stream> {
         let ok: bool = msg_send![
             &*s,
             addStreamOutput: &*output,
-            r#type: 0isize, // the screen, no sound
+            type: 0isize, // the screen, no sound
             sampleHandlerQueue: null::<AnyObject>(),
             error: null_mut::<*mut AnyObject>(),
         ];
@@ -281,7 +282,13 @@ pub fn frame(pid: u32, width: u32) -> Option<Vec<u8>> {
         if !had.is_some_and(fits) {
             all.remove(&pid);
             let at = m::is_player(pid).then(|| windows().into_iter().find(|w| w.pid == pid));
-            all.insert(pid, start(&at??, width)?);
+            let at = at??;
+            // an error macOS throws would end RMI
+            let new = objc2::exception::catch(AssertUnwindSafe(|| start(&at, width)));
+            if let Err(e) = &new {
+                log::debug!("wall: no picture: {e:?}");
+            }
+            all.insert(pid, new.ok()??);
         }
         all.get(&pid)?.picture.clone()
     };

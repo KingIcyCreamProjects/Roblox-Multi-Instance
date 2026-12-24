@@ -35,7 +35,7 @@ const about = (area: string, ...texts: string[]): Line[] => texts.map((text) => 
 
 export const UPDATES: Update[] = [
   {
-    version: "1.4.0",
+    version: "1.4.1",
     date: "2026-12-23",
     title: "All in one",
     summary:
@@ -120,7 +120,7 @@ export const UPDATES: Update[] = [
     fixed: [
       ...about(
         "Right account",
-        "After a bot check a window could go on as another account. Every account has its own web folder now.",
+        "A bot check could open for another account, and the window then went on as that one. Every account has its own web folder now.",
         "RMI reads who really joined, and puts the right account back in if it is the wrong one.",
       ),
       ...about(

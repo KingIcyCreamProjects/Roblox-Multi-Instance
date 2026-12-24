@@ -322,15 +322,8 @@ fn flag(s: &Value, p: &str) -> bool {
 fn user_err(e: RobloxError) -> String {
     match e {
         RobloxError::Unauthorized => EXPIRED.into(),
-        RobloxError::Status { code, body_snippet } => {
-            log::debug!("Roblox HTTP {code}: {body_snippet}");
-            RobloxError::Status {
-                code,
-                body_snippet: String::new(),
-            }
-            .to_string()
-        }
-        e => e.to_string(),
+        // in Roblox's own words if it gave a reason (an account it locked, for example)
+        e => crate::tools::message(&e),
     }
 }
 

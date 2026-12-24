@@ -498,6 +498,8 @@ struct Track {
     told: bool,
     /// Its bot check is on screen: hands off.
     at_check: bool,
+    /// When Roblox answered its last join with a bot check (secs), from the log.
+    asked: Option<i64>,
     srv: Srv,
     /// When the client last became idle (start, or last left/disconnect).
     idle_since: i64,
@@ -566,6 +568,7 @@ impl Track {
         self.srv = Srv::Unknown;
         self.idle_since = started;
         self.last_event = None;
+        self.asked = None;
         self.last_join = None;
         self.start_place = None;
         self.marked = false;
@@ -604,6 +607,12 @@ impl Track {
         }
         self.reason = r.or(self.reason);
         self.fresh = r;
+        if let Some(at) = text.rfind("challengedByGcs") {
+            // a join after it: passed
+            let mut after = text[at..].lines();
+            let passed = after.any(|l| rules.classify(l) == Some(Srv::Joined));
+            self.asked = (!passed).then_some(now);
+        }
         let new = rules.state_of(text, self.srv);
         if new != self.srv {
             self.srv = new;
@@ -1101,7 +1110,9 @@ impl Scanner {
             if let (true, Some((id, _))) = (t.wrong, &t.account) {
                 super::lock(&w.shared).kicked.insert(id.clone(), t_now);
             }
-            t.at_check = t.checking(info.home, web.get(pid).copied());
+            // Only Windows runs the page as a process of the client; the log says it elsewhere.
+            let page = web.get(pid).copied().max(t.asked);
+            t.at_check = t.checking(info.home, page);
         }
         let (epoch, my) = (self.epoch.clone(), self.my);
         let is_live = || epoch.load(Ordering::SeqCst) == my;
@@ -1989,6 +2000,24 @@ mod tests {
             t.checking(false, Some(905)),
             "it rejoins by itself: a new one"
         );
+    }
+
+    #[test]
+    fn the_log_says_that_a_join_met_a_bot_check() {
+        const ASKED: &str = "2026-12-24T01:57:08.330Z,1.3,6dd73000,12 [DFLog::HttpTraceError] HttpResponse(#18 0x1) status:403 url:{ \"https://gamejoin.roblox.com/v1/join-game\" } challengedByGcs\n";
+        let rules = crate::watcher::logparse::LogRules::embedded();
+        let mut t = super::Track {
+            log_settled: true,
+            ..Default::default()
+        };
+        t.read(ASKED, &rules, 5);
+        assert!(t.checking(false, t.asked));
+        t.read(JOIN, &rules, 9);
+        assert!(!t.checking(false, t.asked), "answered");
+        // one read of the whole log: it passed the check before it joined
+        t.asked = None;
+        t.read(&format!("{ASKED}{JOIN}"), &rules, 20);
+        assert_eq!(t.asked, None);
     }
 
     #[test]

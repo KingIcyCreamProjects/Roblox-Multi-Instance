@@ -6,7 +6,7 @@
 
 use super::{Capabilities, Guard, Held, Platform, RobloxInstall};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -27,6 +27,48 @@ fn app_path() -> Option<PathBuf> {
 /// Arguments for one client: the player reads the URI from `-protocolString`.
 fn launch_args(uri: &str) -> [&str; 2] {
     ["-protocolString", uri]
+}
+
+/// Starts one client. `home`: the folder it takes for the user's own (CoreFoundation's variable).
+fn start(uri: &str, home: Option<&Path>) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let bin = app_path()
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "Roblox is not installed.")
+        })?
+        .join("Contents/MacOS")
+        .join(PLAYER);
+    let mut c = std::process::Command::new(bin);
+    if let Some(h) = home {
+        c.env("CFFIXED_USER_HOME", h);
+    }
+    c.args(launch_args(uri))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0) // outlives RMI, untouched by its signals
+        .spawn()
+        .map(|mut c| {
+            // Reap on exit: a zombie still shows in sysinfo, so alive() would stay true.
+            std::thread::spawn(move || {
+                let _ = c.wait();
+            });
+        })
+}
+
+/// Makes `home` a home folder of its own for one client: its cookies and web pages stay in it,
+/// the rest leads to the `real` one (logs, which the watcher reads, settings, pictures).
+fn own_home(home: &Path, real: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(home.join("Library"))?;
+    for part in ["Library/Logs", "Library/Roblox", "Pictures", "Movies"] {
+        let at = home.join(part);
+        if std::fs::read_link(&at).is_ok_and(|to| to == real.join(part)) {
+            continue;
+        }
+        std::fs::create_dir_all(real.join(part))?;
+        std::os::unix::fs::symlink(real.join(part), at)?;
+    }
+    Ok(())
 }
 
 /// Roblox players with their command line (arguments joined by spaces) and start time (s).
@@ -193,26 +235,24 @@ impl Platform for MacOs {
     }
 
     fn open_uri(&self, uri: &str) -> std::io::Result<()> {
-        use std::os::unix::process::CommandExt;
-        let bin = app_path()
-            .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::NotFound, "Roblox is not installed.")
-            })?
-            .join("Contents/MacOS")
-            .join(PLAYER);
-        std::process::Command::new(bin)
-            .args(launch_args(uri))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .process_group(0) // outlives RMI, untouched by its signals
-            .spawn()
-            .map(|mut c| {
-                // Reap on exit: a zombie still shows in sysinfo, so alive() would stay true.
-                std::thread::spawn(move || {
-                    let _ = c.wait();
-                });
-            })
+        start(uri, None)
+    }
+
+    /// Clients with one home share its cookies: the bot check came up signed in as the account
+    /// that started last, whichever client it was in.
+    fn open_client(&self, uri: &str, web: &Path) -> std::io::Result<()> {
+        let real = dirs::home_dir().ok_or(std::io::ErrorKind::NotFound)?;
+        match own_home(web, &real) {
+            Ok(()) => start(uri, Some(web)),
+            Err(e) => {
+                log::warn!("this client shares the sign-in of the others: {e}");
+                start(uri, None)
+            }
+        }
+    }
+
+    fn show_client(&self, pid: u32, tracker_id: &str) -> bool {
+        tracked(tracker_id).contains(&pid) && crate::wall::front(pid).is_ok()
     }
 
     fn roblox_running(&self) -> Option<bool> {
@@ -694,6 +734,20 @@ pub mod ax {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_home_leads_to_the_real_logs() {
+        let t = std::env::temp_dir().join(format!("rmi-home-{}", std::process::id()));
+        let (home, real) = (t.join("web/a"), t.join("real"));
+        own_home(&home, &real).unwrap();
+        own_home(&home, &real).unwrap(); // the next launch
+        std::fs::write(home.join("Library/Logs/x"), "log").unwrap();
+        assert!(real.join("Library/Logs/x").exists());
+        // the account is gone: its folder goes, the real one stays
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(real.join("Library/Logs/x").exists());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
 
     #[test]
     fn player_gets_uri_via_protocol_string() {

@@ -23,8 +23,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 /// The page never asks, the pictures lie behind it.
 pub const RATE: Option<u32> = None;
-/// Time between two pictures.
-const FRAME: Duration = Duration::from_millis(31);
+/// Time between two pictures: as smooth as the game for a few clients, half of that for many.
+fn frame_time(clients: usize) -> Duration {
+    Duration::from_millis(if clients > 4 { 31 } else { 15 })
+}
 /// Time between two looks at which windows there are.
 const LOOK: Duration = Duration::from_millis(500);
 
@@ -38,6 +40,8 @@ struct State {
     running: bool,
     /// Clients with a picture on screen.
     shown: Vec<u32>,
+    /// Clients somebody looks at, also while their picture is not there yet.
+    seen: Vec<u32>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -114,9 +118,9 @@ pub fn clients() -> Vec<Seen> {
         .collect()
 }
 
-/// Somebody can see the pictures.
-pub fn showing() -> bool {
-    lock(&STATE).as_ref().is_some_and(|s| !s.shown.is_empty())
+/// The clients on the wall while it is open.
+pub fn seen() -> Vec<u32> {
+    lock(&STATE).as_ref().map_or(vec![], |s| s.seen.clone())
 }
 
 /// `old`: this Windows cannot hand out pictures of windows.
@@ -145,6 +149,7 @@ pub fn show(app: &AppHandle, tiles: Vec<Tile>, gen: Gen) {
         thread: None,
         running: false,
         shown: vec![],
+        seen: vec![],
     });
     s.tiles = Some(tiles);
     s.rev += 1;
@@ -252,6 +257,16 @@ impl Lot {
     }
 }
 
+/// Somebody looks at these clients now: a quiet one of them goes at full until that ends.
+fn look_at(app: &AppHandle, pids: Vec<u32>) {
+    let new = lock(&STATE)
+        .as_mut()
+        .is_some_and(|s| std::mem::replace(&mut s.seen, pids.clone()) != pids);
+    if new {
+        crate::quiet::sync(app);
+    }
+}
+
 fn run(app: &AppHandle) {
     let st = app.state::<AppState>();
     // SAFETY: undone at the end of this thread, after everything WinRT is gone.
@@ -275,6 +290,7 @@ fn run(app: &AppHandle) {
         let Some(((tiles, rev), page)) = want.zip(page(app)) else {
             (scene, looked) = (None, None);
             lot.keep(|_| Some(false));
+            look_at(app, vec![]);
             if let Some(s) = lock(&STATE).as_mut() {
                 s.shown.clear();
                 // a client that hangs is waited for
@@ -286,6 +302,8 @@ fn run(app: &AppHandle) {
             sleep(Duration::from_millis(100));
             continue;
         };
+        let frame = frame_time(tiles.len());
+        look_at(app, tiles.iter().map(|t| t.pid).collect());
         let aside = ASIDE.load(Ordering::Acquire);
         // SAFETY: plain query.
         let up = unsafe { GetForegroundWindow() };
@@ -336,7 +354,7 @@ fn run(app: &AppHandle) {
         if changed || was != front {
             state_changed(app, &["wall"]);
         }
-        sleep(FRAME.saturating_sub(t0.elapsed()));
+        sleep(frame.saturating_sub(t0.elapsed()));
     }
     if com {
         // SAFETY: pairs with the call above; scene and captures are gone.

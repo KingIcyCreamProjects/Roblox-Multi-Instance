@@ -137,14 +137,14 @@ export const tourMessages = {
   "tour.mac.why":
     "RMI is free and open source, but it isn't signed by Apple, which costs a yearly fee. If macOS stopped RMI from opening, you're already past that part.",
   "tour.mac.axWhy":
-    "Grid Arrange moves and resizes your Roblox windows. macOS only lets apps do that once you turn them on under Privacy & Security > Accessibility.",
+    "Grid Arrange moves and resizes your Roblox windows. macOS only lets apps do that once you turn them on under Privacy & Security > Accessibility. Since macOS 27 that list is called System & App Protection Override.",
   "tour.mac.ax": "Allow window control",
   "tour.mac.check": "Check again",
   "tour.mac.axOk": "Allowed. Grid Arrange can move your windows.",
   "tour.mac.axTodo":
-    "Turn on Roblox Multi Instance in System Settings > Privacy & Security > Accessibility, then press Check again.",
+    "Turn on Roblox Multi Instance in that list (add it with the plus button if it is missing), then press Check again.",
   "tour.mac.update":
-    "After each update macOS forgets this, even though RMI still shows as on. If Grid Arrange stops working, remove RMI from the list with the minus button and add it again.",
+    "It stays after an update. If Grid Arrange ever stops working while RMI shows as on, remove RMI from the list with the minus button and add it again.",
   "tour.def.title": "A heads-up about Windows Security",
   "tour.def.sub": "Defender may flag RMI. Here is why, and a quick fix.",
   "tour.def.why":

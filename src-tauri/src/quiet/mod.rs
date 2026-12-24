@@ -3,7 +3,8 @@
 //! front. Its window stays where it is, so it still has a picture on the wall.
 //!
 //! One thread, only while the setting is on. It sleeps until a window comes to the front, and
-//! looks at the clients every 2 s. While the wall shows them it also sets their beat.
+//! looks at the clients every 2 s. While the wall shows a client it runs at full too, without
+//! sound: held back, its picture would stutter.
 
 mod client;
 
@@ -17,23 +18,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use tauri::{AppHandle, Manager};
-use windows_sys::Win32::Foundation::{HWND, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
-use windows_sys::Win32::System::Threading::{
-    CreateWaitableTimerExW, GetCurrentThreadId, SetWaitableTimer,
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
-};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetForegroundWindow, GetWindowThreadProcessId, MsgWaitForMultipleObjectsEx,
-    PeekMessageW, PostThreadMessageW, SetTimer, EVENT_SYSTEM_FOREGROUND, MSG, MWMO_INPUTAVAILABLE,
-    PM_REMOVE, QS_ALLINPUT, WINEVENT_OUTOFCONTEXT, WM_APP, WM_TIMER,
+    DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    PostThreadMessageW, SetTimer, EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT, WM_APP,
+    WM_TIMER,
 };
 
 const LOOK_MS: u32 = 2000;
-/// On the wall a quiet client may run this long, then stands still this long, in steps too short
-/// to see. Windows looks at the cap only at its own ticks, so it really runs 10 to 20 ms.
-const BEAT_MS: (i64, i64) = (5, 60);
 /// A client that just started loads its game first: joining at a crawl can fail.
 const YOUNG_MS: i64 = 90_000;
 
@@ -68,7 +63,7 @@ fn owed(st: &AppState) -> PathBuf {
     st.paths.root.join("quiet-sound")
 }
 
-/// The setting may have changed, or RMI starts.
+/// The setting may have changed, the wall shows other clients, or RMI starts.
 pub fn sync(app: &AppHandle) {
     let st = app.state::<AppState>();
     let mut t = lock(&THREAD);
@@ -150,14 +145,8 @@ fn run(app: &AppHandle) {
             WINEVENT_OUTOFCONTEXT,
         );
         SetTimer(std::ptr::null_mut(), 0, LOOK_MS, None);
-        let timer = client::Handle(CreateWaitableTimerExW(
-            std::ptr::null(),
-            std::ptr::null(),
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_ALL_ACCESS,
-        ));
         while look(app, &st) && !STOP.load(Ordering::Acquire) {
-            rest(&timer);
+            rest();
         }
         UnhookWinEvent(hook);
         CLIENTS.with_borrow_mut(|all| {
@@ -173,36 +162,16 @@ fn run(app: &AppHandle) {
     }
 }
 
-/// Sleeps until the next look is due, and sets the beat of the quiet clients meanwhile.
-fn rest(timer: &client::Handle) {
-    let beat = |run| CLIENTS.with_borrow(|all| all.values().for_each(|c| c.beat(run)));
-    // they run, or stand still, right now; `None`: no beat
-    let (mut run, mut due) = (None, true);
-    loop {
-        let on = !timer.0.is_null() && crate::wall::showing() && !lock(&QUIET).is_empty();
-        if on && due || !on && run.is_some() {
-            run = on.then_some(run != Some(true));
-            beat(run);
-            let ms = [BEAT_MS.1, BEAT_MS.0][usize::from(run == Some(true))];
-            // SAFETY: a live timer; negative: from now, in 100 ns.
-            unsafe { SetWaitableTimer(timer.0, &(-ms * 10_000), 0, None, std::ptr::null(), 0) };
-        }
-        // SAFETY: the timer lives; the messages are the thread's own.
-        unsafe {
-            let (n, any) = (u32::from(run.is_some()), MWMO_INPUTAVAILABLE);
-            let woke = MsgWaitForMultipleObjectsEx(n, &timer.0, INFINITE, QS_ALLINPUT, any);
-            due = run.is_none() || woke == WAIT_OBJECT_0;
-            let mut m: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if matches!(m.message, WM_TIMER | WM_APP) {
-                    // a slow look must not leave them standing still
-                    if run.is_some() {
-                        beat(None);
-                    }
-                    return;
-                }
-                DispatchMessageW(&m);
+/// Sleeps until the next look is due.
+fn rest() {
+    // SAFETY: the messages are the thread's own.
+    unsafe {
+        let mut m: MSG = std::mem::zeroed();
+        while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
+            if matches!(m.message, WM_TIMER | WM_APP) {
+                return;
             }
+            DispatchMessageW(&m);
         }
     }
 }
@@ -214,6 +183,7 @@ fn look(app: &AppHandle, st: &AppState) -> bool {
     let front = pid_of(unsafe { GetForegroundWindow() });
     let now = chrono::Utc::now().timestamp_millis();
     let checking = st.watcher.checking_pids();
+    let seen = crate::wall::seen();
     CLIENTS.with_borrow_mut(|all| {
         all.retain(|_, c| !c.ended());
         for (pid, _) in w::all_game_windows() {
@@ -231,7 +201,7 @@ fn look(app: &AppHandle, st: &AppState) -> bool {
             if !on || *pid == front || young || checking.contains(pid) {
                 c.wake();
             } else {
-                c.hush();
+                c.hush(seen.contains(pid));
             }
         }
         if !NUDGING.load(Ordering::Relaxed) {
