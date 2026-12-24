@@ -133,10 +133,10 @@ function Who({
                 <span
                   aria-hidden
                   className={clsx(
-                    "grid size-4.5 shrink-0 place-items-center rounded-[5px] transition-colors duration-[var(--dur-quick)]",
+                    "grid size-4.5 shrink-0 place-items-center rounded-[0.3rem] transition-colors duration-[var(--dur-quick)]",
                     is
                       ? "bg-accent text-accent-ink"
-                      : "bg-field shadow-[inset_0_0_0_1px_var(--hairline-strong)]",
+                      : "bg-field shadow-[inset_0_0_0_1px_color-mix(in_oklch,var(--text-3)_65%,transparent)]",
                   )}
                 >
                   {is && <Check size={12} strokeWidth={3} />}
