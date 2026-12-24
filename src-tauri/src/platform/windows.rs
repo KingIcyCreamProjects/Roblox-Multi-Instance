@@ -1215,6 +1215,8 @@ pub fn run_holder(main_exe: &str) -> i32 {
                         crate::quiet::release(*p);
                     }
                 }
+                // nor bring back the ones that stood past the edge of the screen for the wall
+                crate::wall::bring_back();
             }
             idle = holder_idle(idle, seen_self, count(PLAYER_EXE), count(main_exe));
             if idle >= 2 {

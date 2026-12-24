@@ -8,8 +8,9 @@
 
 use super::Tile;
 use std::mem::ManuallyDrop;
+use std::time::Duration;
 use windows::core::{factory, Interface, Result};
-use windows::Foundation::TimeSpan;
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -29,7 +30,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -71,6 +72,7 @@ impl Drop for Capture {
 pub struct Scene {
     page: HWND,
     size: (u32, u32),
+    d3d: ID3D11Device,
     device: IDirect3DDevice,
     draw: ID2D1DeviceContext,
     swap: IDXGISwapChain1,
@@ -141,18 +143,24 @@ pub fn fit(t: &Tile, w: f32, h: f32) -> [f32; 4] {
 }
 
 impl Capture {
-    fn new(device: &IDirect3DDevice, pid: u32, window: HWND) -> Result<Self> {
+    /// Wakes this thread for every picture, at most one per `every`.
+    fn new(device: &IDirect3DDevice, pid: u32, window: HWND, every: Duration) -> Result<Self> {
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         // SAFETY: a live top-level window (a stale one is an error).
         let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(window)? };
         let size = item.Size()?;
         let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(device, format, 2, size)?;
+        let me = std::thread::current();
+        pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+            me.unpark();
+            Ok(())
+        }))?;
         let session = pool.CreateCaptureSession(&item)?;
         // Not on every Windows 10: there it keeps the pointer and a yellow edge.
         let _ = session.SetIsCursorCaptureEnabled(false);
         let _ = session.SetIsBorderRequired(false);
-        let _ = session.SetMinUpdateInterval(TimeSpan { Duration: 160_000 });
+        let _ = session.SetMinUpdateInterval(every.into());
         session.StartCapture()?;
         Ok(Self {
             pid,
@@ -231,7 +239,8 @@ impl Scene {
                 None,
                 None,
             )?;
-            let dxgi: IDXGIDevice = d3d.ok_or_else(windows::core::Error::empty)?.cast()?;
+            let d3d = d3d.ok_or_else(windows::core::Error::empty)?;
+            let dxgi: IDXGIDevice = d3d.cast()?;
             let device = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?;
             let draw = D2D1CreateDevice(&dxgi, None)?
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
@@ -264,6 +273,7 @@ impl Scene {
             Ok(Self {
                 page,
                 size,
+                d3d,
                 device,
                 draw,
                 swap,
@@ -277,16 +287,24 @@ impl Scene {
         }
     }
 
-    /// Which clients to show, and where.
-    pub fn set(&mut self, tiles: Vec<Tile>, window_of: impl Fn(u32) -> Option<HWND>) -> Result<()> {
+    /// Which clients to show, and where. `every`: time between two pictures of one.
+    pub fn set(
+        &mut self,
+        tiles: Vec<Tile>,
+        every: Duration,
+        window_of: impl Fn(u32) -> Option<HWND>,
+    ) -> Result<()> {
         self.captures
             .retain(|c| tiles.iter().any(|t| t.pid == c.pid) && window_of(c.pid) == Some(c.window));
+        for c in &self.captures {
+            let _ = c.session.SetMinUpdateInterval(every.into());
+        }
         for t in &tiles {
             if self.captures.iter().any(|c| c.pid == t.pid) {
                 continue;
             }
             let Some(w) = window_of(t.pid) else { continue };
-            match Capture::new(&self.device, t.pid, w) {
+            match Capture::new(&self.device, t.pid, w, every) {
                 Ok(c) => self.captures.push(c),
                 Err(e) => log::warn!("wall: no picture of client {}: {e}", t.pid),
             }
@@ -314,8 +332,11 @@ impl Scene {
         there.map(|c| c.pid).collect()
     }
 
-    /// Puts what is new on screen.
-    pub fn paint(&mut self) -> Result<()> {
+    /// Puts what is new on screen. False: nothing is.
+    pub fn paint(&mut self) -> Result<bool> {
+        // a graphics card that went away just sends no more pictures: nothing else fails
+        // SAFETY: plain query.
+        unsafe { self.d3d.GetDeviceRemovedReason() }?;
         let mut new = std::mem::take(&mut self.dirty);
         let size = client_size(self.page);
         if size != self.size {
@@ -332,7 +353,7 @@ impl Scene {
             new |= c.take(&self.device, &self.draw)?;
         }
         if !new {
-            return Ok(());
+            return Ok(false);
         }
         // SAFETY: target and bitmaps belong to this device and live until EndDraw.
         unsafe {
@@ -369,7 +390,8 @@ impl Scene {
             let drawn = self.draw.EndDraw(None, None);
             self.draw.SetTarget(None);
             drawn?;
-            self.swap.Present(0, DXGI_PRESENT(0)).ok()
+            self.swap.Present(0, DXGI_PRESENT(0)).ok()?;
         }
+        Ok(true)
     }
 }

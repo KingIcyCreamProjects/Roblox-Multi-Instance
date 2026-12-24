@@ -34,6 +34,7 @@ const YOUNG_MS: i64 = 90_000;
 static THREAD: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 /// The thread's id, to wake it. 0: none runs.
 static ID: AtomicU32 = AtomicU32::new(0);
+/// RMI quits. Nothing starts it again: the wall gives its clients back after that.
 static STOP: AtomicBool = AtomicBool::new(false);
 /// Anti-AFK brings clients to the front one by one: they work, but stay silent.
 static NUDGING: AtomicBool = AtomicBool::new(false);
@@ -78,9 +79,8 @@ pub fn sync(app: &AppHandle) {
     if t.as_ref().is_some_and(|t| !t.is_finished()) {
         // SAFETY: plain post; a thread that just ended only fails it.
         unsafe { PostThreadMessageW(ID.load(Ordering::Acquire), WM_APP, 0, 0) };
-    } else if enabled(&st) || owed(&st).exists() {
+    } else if !STOP.load(Ordering::Acquire) && (enabled(&st) || owed(&st).exists()) {
         let h = app.clone();
-        STOP.store(false, Ordering::Release);
         *t = Some(std::thread::spawn(move || run(&h)));
     }
 }
