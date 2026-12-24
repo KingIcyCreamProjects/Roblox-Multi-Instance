@@ -133,6 +133,8 @@ export const UPDATES: Update[] = [
       ...about(
         "App",
         "The window no longer freezes for a moment while the vault is being saved.",
+        "Home shows a sharp picture of the games you played, not a blown-up icon.",
+        "With names hidden, the names of your computers are blurred too.",
         "Without a tray icon, closing the window always quits.",
         "At 125 and 150 % size, icons no longer sit on top of their text, and Unlock fits a small window.",
         "A double click on Undo no longer undoes twice.",
@@ -141,7 +143,11 @@ export const UPDATES: Update[] = [
         "Sync",
         "An account you removed no longer comes back after you restore an old backup.",
       ),
-      ...about("Mac", "Grid Arrange no longer skips minimized windows."),
+      ...about(
+        "Mac",
+        "RMI notices when Roblox kicks an account for being idle, and can put it back.",
+        "Grid Arrange no longer skips minimized windows.",
+      ),
       ...about("Linux", "Finds a Sober that was installed for one user only."),
     ],
   },
