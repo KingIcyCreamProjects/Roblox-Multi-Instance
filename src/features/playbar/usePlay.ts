@@ -229,14 +229,23 @@ const cancel = () => {
   else useLaunch.setState({ batch: { ...b, cancel: true } });
 };
 
+/** A preset start on its way: its batch shows only once Rust made it, so a second click in between
+ * would launch every account twice. */
+let presetStarting = false;
+
 /** Start a saved preset (its page, the palette, the tray). Rust makes the batch, which then shows on
  * the Play button like any other. */
 export function startPreset(id: string) {
-  const why = launchBlocked(queryClient) ?? (launchBusy() ? t("launch.busy") : null);
+  const why =
+    launchBlocked(queryClient) ?? (presetStarting || launchBusy() ? t("launch.busy") : null);
   if (why) return void toast(why);
+  presetStarting = true;
   call("preset_start", { id })
     .catch((e) => toast(errMessage(e)))
-    .finally(() => queryClient.invalidateQueries({ queryKey: ["presets"] }));
+    .finally(() => {
+      presetStarting = false;
+      void queryClient.invalidateQueries({ queryKey: ["presets"] });
+    });
 }
 
 export function usePlay(): { play: Play; cancel: () => void } {
