@@ -292,7 +292,7 @@ pub fn frame(pid: u32, width: u32) -> Option<Vec<u8>> {
         let fits = |s: &Stream| s.width == width && lock(&s.picture).heard.elapsed() < DEAD;
         if !had.is_some_and(fits) {
             all.remove(&pid);
-            let at = m::is_player(pid).then(|| windows().into_iter().find(|w| w.pid == pid));
+            let at = m::is_player(pid).then(|| windows(EVERY).into_iter().find(|w| w.pid == pid));
             let at = at??;
             // an error macOS throws would end RMI
             let new = objc2::exception::catch(AssertUnwindSafe(|| start(&at, width)));
@@ -325,11 +325,14 @@ struct Window {
     on_screen: bool,
 }
 
-/// The biggest window of every app, front to back. Needs no permission.
-fn windows() -> Vec<Window> {
-    const NO_DESKTOP: u32 = 1 << 4;
+const EVERY: u32 = 1 << 4; // but the desktop
+/// Only this list is front to back.
+const ON_SCREEN: u32 = EVERY | 1;
+
+/// The biggest window of every app. Needs no permission.
+fn windows(which: u32) -> Vec<Window> {
     // SAFETY: an owned CFArray of dictionaries, or null.
-    let list = unsafe { CGWindowListCopyWindowInfo(NO_DESKTOP, 0) };
+    let list = unsafe { CGWindowListCopyWindowInfo(which, 0) };
     if list.is_null() {
         return vec![];
     }
@@ -384,9 +387,9 @@ pub fn clients() -> Vec<Seen> {
     if let Some(s) = lock(&STREAMS).as_mut() {
         s.retain(|pid, _| all.iter().any(|p| p.0 == *pid));
     }
-    let wins = windows();
-    let is = |w: &&Window| all.iter().any(|p| p.0 == w.pid);
-    let front = wins.iter().filter(is).find(|w| w.on_screen).map(|w| w.pid);
+    let wins = windows(EVERY);
+    let is = |w: &Window| all.iter().any(|p| p.0 == w.pid);
+    let front = windows(ON_SCREEN).into_iter().find(is).map(|w| w.pid);
     all.iter()
         .map(|(pid, tracker)| {
             let w = wins.iter().find(|w| w.pid == *pid);
