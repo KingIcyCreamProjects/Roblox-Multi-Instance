@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import { useUi } from "@/app/store";
 import { useSettings } from "@/app/useSettings";
 import { Button } from "@/components/ui/Button";
+import { Empty } from "@/components/ui/Empty";
 import { Glider } from "@/components/ui/Glider";
 import { IconButton } from "@/components/ui/IconButton";
 import { Avatar } from "@/features/accounts/Avatar";
@@ -185,25 +186,19 @@ function Row({
   );
 }
 
-function Empty({ onNew, none }: { onNew: () => void; none: boolean }) {
+function NoPresets({ onNew, none }: { onNew: () => void; none: boolean }) {
   return (
-    <div className="flex flex-col items-center py-16 text-center">
-      <span className="grid size-16 place-items-center rounded-panel bg-surface-3 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong),inset_0_1px_0_var(--sheen),var(--shadow-float)]">
-        <CalendarClock size={30} strokeWidth={1.5} aria-hidden />
-      </span>
-      <h3 className="mt-5 text-20 font-semibold text-text-1">{t("pre.empty")}</h3>
-      <p className="mt-1.5 max-w-[44ch] text-14 text-balance text-text-2">
-        {t(none ? "pre.noAccounts" : "pre.empty.d")}
-      </p>
-      <Button
-        variant="primary"
-        className="mt-5"
-        onClick={none ? () => useUi.getState().openAdd() : onNew}
-      >
+    <Empty
+      under
+      icon={<CalendarClock size={30} strokeWidth={1.5} aria-hidden />}
+      title={t("pre.empty")}
+      body={t(none ? "pre.noAccounts" : "pre.empty.d")}
+    >
+      <Button variant="primary" onClick={none ? () => useUi.getState().openAdd() : onNew}>
         <Plus size={15} strokeWidth={2} aria-hidden />
         {t(none ? "accounts.add" : "pre.new")}
       </Button>
-    </div>
+    </Empty>
   );
 }
 
@@ -242,7 +237,7 @@ export function PresetsPage() {
           ))}
         </div>
       ) : !presets.length ? (
-        <Empty onNew={add} none={!list.accounts.length} />
+        <NoPresets onNew={add} none={!list.accounts.length} />
       ) : (
         <ul className="-mx-3 flex flex-col gap-1" aria-label={t("pre.title")}>
           <Glider hoverOnly />

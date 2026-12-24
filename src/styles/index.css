@@ -68,6 +68,10 @@
     height: 100%;
     background: transparent;
   }
+  /* a hint too long for its field ends in dots, not in half a letter */
+  input:placeholder-shown {
+    text-overflow: ellipsis;
+  }
   /* browser dev build: no acrylic, so fake the desktop behind the window */
   :root:not([data-native]):not([data-indicator]) body {
     background:

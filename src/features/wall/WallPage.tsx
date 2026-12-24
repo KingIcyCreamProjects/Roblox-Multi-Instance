@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import { useUi } from "@/app/store";
 import { useSettings } from "@/app/useSettings";
 import { Button } from "@/components/ui/Button";
+import { Empty } from "@/components/ui/Empty";
 import { Avatar } from "@/features/accounts/Avatar";
 import { label } from "@/features/accounts/model";
 import { useAccounts } from "@/features/accounts/useAccounts";
@@ -40,12 +41,23 @@ export function WallPage() {
       </div>
     );
   if (!data) return null;
-  if (!data.clients.length) return <Empty />;
+  if (!data.clients.length)
+    return (
+      <Empty
+        icon={<MonitorPlay size={32} strokeWidth={1.5} aria-hidden />}
+        title={t("wall.empty")}
+        body={t("wall.empty.d")}
+      >
+        <Button pill className="text-14" onClick={() => useUi.getState().go("accounts")}>
+          {t("wall.empty.go")}
+        </Button>
+      </Empty>
+    );
   const hidden = showNames === false;
   const wayland = data.clients.some((c) => c.blind === "wayland");
   return (
     <div className="flex h-full flex-col px-7 pt-5 pb-7">
-      <div className="flex items-baseline gap-3 px-1 pb-3">
+      <div className="flex items-baseline gap-3 pb-3">
         <h1 className="text-20 font-semibold text-text-1">{t("wall.title")}</h1>
         <p className="min-w-0 truncate text-13 text-text-2">{t("wall.desc")}</p>
       </div>
@@ -63,7 +75,7 @@ const oldKey = () =>
 
 function Line({ children }: { children: string }) {
   return (
-    <p role="note" className="px-1 pb-3 text-13 text-text-2">
+    <p role="note" className="pb-3 text-13 text-text-2">
       {children}
     </p>
   );
@@ -88,25 +100,6 @@ function Allow() {
       >
         {t(asked ? "wall.allowed.go" : "wall.allow.go")}
       </Button>
-    </div>
-  );
-}
-
-function Empty() {
-  return (
-    <div className="grid h-full place-items-center px-8">
-      <div className="flex max-w-130 flex-col items-center text-center">
-        <span className="grid size-18 place-items-center rounded-panel bg-surface-3 text-text-1 shadow-[inset_0_0_0_1px_var(--hairline-strong),inset_0_1px_0_var(--sheen),var(--shadow-float)]">
-          <MonitorPlay size={32} strokeWidth={1.5} aria-hidden />
-        </span>
-        <h1 className="mt-6 text-28 leading-tight font-semibold tracking-[-0.02em] text-balance text-text-1">
-          {t("wall.empty")}
-        </h1>
-        <p className="mt-2.5 max-w-[42ch] text-14 text-text-2">{t("wall.empty.d")}</p>
-        <Button pill className="mt-6 text-14" onClick={() => useUi.getState().go("accounts")}>
-          {t("wall.empty.go")}
-        </Button>
-      </div>
     </div>
   );
 }

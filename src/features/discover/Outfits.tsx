@@ -1,7 +1,7 @@
 import "@/lib/i18n/discover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { ExternalLink, Search, X } from "lucide-react";
+import { ExternalLink, Search, Shirt, X } from "lucide-react";
 import { useState } from "react";
 import { useUi } from "@/app/store";
 import { toast } from "@/components/Toasts";
@@ -103,7 +103,7 @@ export function Outfits({
   );
 
   let body;
-  if (!user) body = <Quiet>{t("outfits.prompt")}</Quiet>;
+  if (!user) body = <Quiet icon={Shirt}>{t("outfits.prompt")}</Quiet>;
   else if (q.isPending)
     body = (
       <Grid>

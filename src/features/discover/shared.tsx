@@ -1,11 +1,12 @@
 import "@/lib/i18n/discover";
 import clsx from "clsx";
 import { useQueryClient } from "@tanstack/react-query";
-import { Gamepad2, RefreshCw } from "lucide-react";
+import { Gamepad2, RefreshCw, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { create } from "zustand";
 import { toast } from "@/components/Toasts";
 import { Button } from "@/components/ui/Button";
+import { emptyTile } from "@/components/ui/Empty";
 import { placeIdOf, usePlayBar } from "@/features/playbar/store";
 import { onEvent, type RateLimited } from "@/lib/ipc";
 import { LOCALE, t } from "@/lib/i18n";
@@ -189,14 +190,18 @@ export function Split({
         aria-label={t("discover.details")}
         className="glass-panel w-[clamp(300px,34%,25rem)] shrink-0 rounded-panel"
       >
-        <div className="flex h-full flex-col gap-4 overflow-y-auto p-[1.375rem]">{panel}</div>
+        <div className="fade-b flex h-full flex-col gap-4 overflow-y-auto p-[1.375rem]">
+          {panel}
+        </div>
       </aside>
     </div>
   );
 }
 
 export const PanelEmpty = ({ children }: { children: ReactNode }) => (
-  <p className="text-13 text-text-3">{children}</p>
+  <p className="m-auto max-w-[28ch] pb-8 text-center text-13 text-balance text-text-3">
+    {children}
+  </p>
 );
 
 export function PanelTitle({ title, sub }: { title: ReactNode; sub?: ReactNode }) {
@@ -257,8 +262,17 @@ export function ErrorLine({
   );
 }
 
-export function Quiet({ children }: { children: ReactNode }) {
-  return <p className="py-10 text-14 text-text-2">{children}</p>;
+/** Nothing to list. With an `icon` it stands in the middle of the empty list. */
+export function Quiet({ icon: Icon, children }: { icon?: LucideIcon; children: ReactNode }) {
+  if (!Icon) return <p className="py-10 text-14 text-text-2">{children}</p>;
+  return (
+    <div className="flex min-h-[min(100%,24rem)] flex-col items-center justify-center gap-4 py-8 text-center">
+      <span className={clsx(emptyTile, "size-14")}>
+        <Icon size={24} strokeWidth={1.5} aria-hidden />
+      </span>
+      <p className="max-w-[44ch] text-14 text-balance text-text-2">{children}</p>
+    </div>
+  );
 }
 
 /** Roving tabindex for a horizontal strip: one Tab stop, ←/→ (↑/↓, Home/End) move between items. */

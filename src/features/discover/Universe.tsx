@@ -58,7 +58,7 @@ export function Universe() {
     places?.find((p) => p.placeId === pick) ?? places?.find((p) => p.isRoot) ?? places?.[0];
 
   let body;
-  if (placeId === null) body = <Quiet>{t("universe.prompt")}</Quiet>;
+  if (placeId === null) body = <Quiet icon={Box}>{t("universe.prompt")}</Quiet>;
   else if (q.isPending)
     body = (
       <div aria-hidden className="flex flex-col">

@@ -81,7 +81,7 @@ Segoe UI Variable for everything, Geist where it is missing, Geist Mono only for
 - **Fields**: `--field` well with a hairline. Focus is the global ring (`--focus-ring`). Ticks and radio buttons are the same well, filled with the accent once chosen (`index.css`, so a plain `<input>` has the look).
 - **Account row**: tag tick, avatar with presence dot, name, state, game. Actions show on hover and focus. Selected is the sliding highlight, the keyboard cursor is an accent ring.
 - **Play bar and capsule**: Play turns into a progress capsule with "n of N" and Cancel, then settles back.
-- **Empty, loading, error**: empty states are the mark, a title, one sentence and at most two actions. Loading is a skeleton in the shape of the real layout. Errors are one line plus Retry, where the data would be.
+- **Empty, loading, error**: empty states are `Empty` in `src/components/ui/Empty.tsx`: a sign on a small tile of glass, a title, one sentence and at most two actions. Loading is a skeleton in the shape of the real layout. Errors are one line plus Retry, where the data would be.
 
 ## Mark and icon
 

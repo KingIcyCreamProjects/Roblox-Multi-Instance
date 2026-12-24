@@ -12,6 +12,7 @@ import {
   MapPin,
   Play,
   RefreshCw,
+  Server,
   Square,
   User,
   X,
@@ -66,6 +67,7 @@ import {
   Kv,
   PanelEmpty,
   PanelTitle,
+  Quiet,
   Split,
   useDiscover,
   useKept,
@@ -853,9 +855,11 @@ function Empty({
       </div>
     );
   return (
-    <p className="px-3 py-8 text-14 text-text-2">
-      {t(hasRows ? "servers.noMatch" : searched ? "servers.none" : "servers.empty")}
-    </p>
+    <div className="pt-14">
+      <Quiet icon={Server}>
+        {t(hasRows ? "servers.noMatch" : searched ? "servers.none" : "servers.empty")}
+      </Quiet>
+    </div>
   );
 }
 
