@@ -3438,6 +3438,8 @@ fn open_indicator(app: &tauri::AppHandle) {
     .resizable(false)
     .decorations(false)
     .always_on_top(true)
+    // macOS: also when the person is on another Space
+    .visible_on_all_workspaces(true)
     .skip_taskbar(true)
     .focused(false);
     if let Ok(Some(m)) = app.primary_monitor() {
