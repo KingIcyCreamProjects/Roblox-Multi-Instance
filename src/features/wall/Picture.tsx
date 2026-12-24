@@ -37,11 +37,14 @@ export function Picture({
       return true;
     };
     const run = async () => {
+      let without = 0;
       while (on) {
         const t0 = performance.now();
-        // no picture right now (it just started, or the window is minimized): not so often
         const fresh = !document.hidden && (await paint().catch(() => false));
-        const every = fresh ? 1000 / rate : 400;
+        without = fresh ? 0 : without + 1;
+        // no picture for a while (the window is minimized): not so often. A single miss is only
+        // two clocks that do not beat together: waiting long there stopped the picture for a moment
+        const every = without < rate / 2 ? 1000 / rate : 400;
         await wait(Math.max(0, every - (performance.now() - t0)));
       }
     };

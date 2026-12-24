@@ -58,8 +58,7 @@ export function WallPage() {
   );
 }
 
-const oldKey = () =>
-  document.documentElement.dataset.os === "macos" ? "wall.old.macos" : "wall.old.windows";
+const oldKey = () => (navigator.userAgent.includes("Mac") ? "wall.old.macos" : "wall.old.windows");
 
 function Line({ children }: { children: string }) {
   return (
@@ -148,6 +147,11 @@ function Tiles({
     select: (s) => s.clients.filter((c) => c.atCheck || c.lost),
     meta: { silent: true },
   });
+  // macOS shows its recording sign until the pictures end
+  const asks = rate !== null && !covered;
+  useEffect(() => {
+    if (asks) return () => void tell(() => call("wall_stop"));
+  }, [asks]);
   return (
     <div ref={box} className="relative min-h-0 flex-1">
       {rate === null && !covered && <Behind box={box} clients={clients} rects={rects} />}

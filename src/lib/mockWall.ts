@@ -1,7 +1,7 @@
 import type { AccountView, Wall, WallClient } from "@/lib/ipc";
 
 /** Browser dev and tests: clients of the wall (`?wall=6`, `&note=permission`, `&blind=wayland`). */
-export const mockWall: Wall & { calls: string[] } = {
+export const mockWall: Wall & { calls: string[]; frame?: () => ArrayBuffer } = {
   clients: [],
   rate: 15,
   note: null,
@@ -27,7 +27,7 @@ export function mockWallCall(cmd: string, args: unknown): unknown {
     return structuredClone({ clients, rate, note });
   }
   if (cmd === "wall_front") for (const c of mockWall.clients) c.front = c.pid === pid;
-  if (cmd === "wall_frame") return draw(pid, width);
+  if (cmd === "wall_frame") return mockWall.frame?.() ?? draw(pid, width);
 }
 
 /** Real games, filmed on a Mac: the wall in the browser looks like the wall in RMI. */
