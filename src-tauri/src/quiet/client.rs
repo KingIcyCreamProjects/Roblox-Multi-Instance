@@ -160,13 +160,12 @@ impl Client {
         self.spent = (now, at);
     }
 
-    /// Quiet, once it is known how much it needs. `seen`: somebody looks at its picture, so it
-    /// only loses its sound.
+    /// Quiet: no sound, and held back once it is known how much it needs. `seen`: somebody looks
+    /// at its picture, so it only loses its sound.
     pub fn hush(&mut self, seen: bool) {
+        self.quiet = true;
         if seen {
-            self.full();
-            self.quiet = true;
-            return;
+            return self.full();
         }
         let Some(cores) = self.cores.filter(|_| !self.slow) else {
             return;
@@ -178,7 +177,7 @@ impl Client {
                 std::io::Error::last_os_error()
             );
         }
-        (self.quiet, self.slow) = (true, true);
+        self.slow = true;
     }
 
     /// Back at full.

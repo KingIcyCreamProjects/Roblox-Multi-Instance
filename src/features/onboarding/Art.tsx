@@ -81,7 +81,7 @@ export function UseArt({ use }: { use: Use }) {
   );
 }
 
-/** Two Roblox windows that take turns in front: what the one behind uses follows the switch. */
+/** Two Roblox windows that take turns: what the minimized one uses follows the switch. */
 export function QuietArt({ on }: { on: boolean }) {
   const [front, setFront] = useState(0);
   useEffect(() => {
@@ -105,7 +105,7 @@ export function QuietArt({ on }: { on: boolean }) {
             )}
             style={{
               ...solid,
-              transform: `translate(${i ? "-5%" : "-95%"}, ${first ? "0.5rem" : "-0.25rem"}) scale(${first ? 1 : 0.9})`,
+              transform: `translate(${i ? "-5%" : "-95%"}, ${first ? "0.5rem" : "2rem"}) scale(${first ? 1 : 0.6})`,
             }}
           >
             <span className="absolute top-3 left-3.5 flex gap-1.5">

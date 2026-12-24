@@ -72,7 +72,7 @@ export const settingsMessages = {
   "set.antiAfk.idleSec.d": "How long the keyboard and mouse must rest before it clicks.",
   "set.quiet.enabled": "Quiet AFK",
   "set.quiet.enabled.d":
-    "A client that is not in front uses little processor and graphics and makes no sound. It is back at full the moment it comes to the front or shows on the Wall.",
+    "A minimized client uses little processor and graphics and makes no sound. It is back at full the moment you open it. A client that is open behind other windows is left alone.",
   "set.presence.enabled": "Online status",
   "set.presence.enabled.d": "Show which accounts are online or in a game.",
   "set.presence.intervalSec": "Status refresh",

@@ -39,7 +39,7 @@ export const UPDATES: Update[] = [
     date: "2026-12-23",
     title: "All in one",
     summary:
-      "See every client on one page, let the ones you are not looking at rest, and start whole sets of accounts by the clock. A dropped account is back in seconds.",
+      "See every client on one page, let the minimized ones rest, and start whole sets of accounts by the clock. A dropped account is back in seconds.",
     highlights: [
       {
         title: "Live wall",
@@ -49,7 +49,7 @@ export const UPDATES: Update[] = [
       },
       {
         title: "Quiet AFK",
-        text: "Clients you are not looking at use little power and make no sound. Click one and it is back at full right away. Windows only, off until you want it.",
+        text: "Minimized clients use little power and make no sound. Open one and it is back at full right away. Windows only, off until you want it.",
         image: quiet,
         to: "quiet.enabled",
       },

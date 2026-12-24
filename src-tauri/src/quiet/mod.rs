@@ -1,6 +1,6 @@
-//! Quiet AFK (`quiet.enabled`, Windows): a Roblox client that is not in front works little and
-//! makes no sound (`client` does the switching), and is back at full the moment it comes to the
-//! front. Its window stays where it is, so it still has a picture on the wall.
+//! Quiet AFK (`quiet.enabled`, Windows): a minimized Roblox client works little and makes no
+//! sound (`client` does the switching), and is back at full the moment it is opened again. One
+//! that is open runs at full, also behind other windows.
 //!
 //! One thread, only while the setting is on. It sleeps until a window comes to the front, and
 //! looks at the clients every 2 s. While the wall shows a client it runs at full too, without
@@ -23,9 +23,8 @@ use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MUL
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-    PostThreadMessageW, SetTimer, EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT, WM_APP,
-    WM_TIMER,
+    DispatchMessageW, GetMessageW, GetWindowThreadProcessId, PostThreadMessageW, SetTimer,
+    EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT, WM_APP, WM_TIMER,
 };
 
 const LOOK_MS: u32 = 2000;
@@ -61,6 +60,15 @@ fn enabled(st: &AppState) -> bool {
 /// this file is there that mute may be RMI's, and RMI takes it off the next client it sees.
 fn owed(st: &AppState) -> PathBuf {
     st.paths.root.join("quiet-sound")
+}
+
+/// RMI starts: takes off what an RMI that was ended the hard way left on its quiet clients.
+pub fn rescue() {
+    for pid in w::process_ids(w::PLAYER_EXE).unwrap_or_default() {
+        if client::release(pid) {
+            log::info!("quiet AFK: client {pid} back at full");
+        }
+    }
 }
 
 /// The setting may have changed, the wall shows other clients, or RMI starts.
@@ -176,17 +184,22 @@ fn rest() {
     }
 }
 
+/// Every window of this client is minimized.
+fn minimized(pid: u32, windows: &[(u32, HWND)]) -> bool {
+    let mut own = windows.iter().filter(|w| w.0 == pid).peekable();
+    own.peek().is_some() && own.all(|w| crate::wall::away(w.1))
+}
+
 /// One look at the clients. False: nothing left to do, the thread can end.
 fn look(app: &AppHandle, st: &AppState) -> bool {
     let (on, owed) = (enabled(st), owed(st));
-    // SAFETY: plain query.
-    let front = pid_of(unsafe { GetForegroundWindow() });
+    let windows = w::all_game_windows();
     let now = chrono::Utc::now().timestamp_millis();
     let checking = st.watcher.checking_pids();
     let seen = crate::wall::seen();
     CLIENTS.with_borrow_mut(|all| {
         all.retain(|_, c| !c.ended());
-        for (pid, _) in w::all_game_windows() {
+        for &(pid, _) in &windows {
             if !all.contains_key(&pid) && w::is_player_pid(pid) {
                 let c = Client::open(pid, w::holder_pid());
                 // asked again while the process is held open: this pid is that client for good
@@ -198,7 +211,7 @@ fn look(app: &AppHandle, st: &AppState) -> bool {
         for (pid, c) in all.iter_mut() {
             c.look();
             let young = w::start_ms(*pid).is_none_or(|t| now - t < YOUNG_MS);
-            if !on || *pid == front || young || checking.contains(pid) {
+            if !on || !minimized(*pid, &windows) || young || checking.contains(pid) {
                 c.wake();
             } else {
                 c.hush(seen.contains(pid));
@@ -275,7 +288,51 @@ fn sound(all: &mut HashMap<u32, Client>, owed: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::verdict;
+    use super::{minimized, verdict};
+    use windows_sys::Win32::UI::WindowsAndMessaging as ws;
+
+    #[test]
+    fn only_a_minimized_client_goes_quiet() {
+        let null = std::ptr::null_mut;
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // layered without a picture and not in the taskbar: nothing of it shows
+        let style = ws::WS_EX_LAYERED | ws::WS_EX_TOOLWINDOW | ws::WS_EX_NOACTIVATE;
+        // SAFETY: windows of this thread, closed at the end.
+        unsafe {
+            let new = || {
+                let (c, n) = (class.as_ptr(), std::ptr::null());
+                ws::CreateWindowExW(
+                    style,
+                    c,
+                    n,
+                    ws::WS_POPUP,
+                    9,
+                    9,
+                    9,
+                    9,
+                    null(),
+                    null(),
+                    null(),
+                    n.cast(),
+                )
+            };
+            let (a, b) = (new(), new());
+            ws::ShowWindow(a, ws::SW_SHOWNOACTIVATE);
+            ws::ShowWindow(b, ws::SW_SHOWMINNOACTIVE);
+            assert!(!minimized(1, &[(1, a)]), "open, also behind others");
+            assert!(minimized(1, &[(1, b), (2, a)]));
+            assert!(
+                !minimized(1, &[(1, b), (1, a)]),
+                "one of its windows is open"
+            );
+            assert!(!minimized(3, &[(1, b)]), "no window");
+            let far = ws::SWP_NOSIZE | ws::SWP_NOACTIVATE;
+            ws::SetWindowPos(a, null(), 200_000, 0, 0, 0, far);
+            assert!(minimized(1, &[(1, a)]), "parked for the wall");
+            ws::DestroyWindow(a);
+            ws::DestroyWindow(b);
+        }
+    }
 
     #[test]
     fn only_rmis_own_mute_is_taken_off() {

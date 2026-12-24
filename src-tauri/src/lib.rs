@@ -547,6 +547,7 @@ pub fn run() {
                 {
                     watcher::spawn_retitle(h.clone());
                     watcher::tray::spawn(h.clone());
+                    quiet::rescue();
                     quiet::sync(&h);
                 }
                 watcher::spawn_log_cleanup();

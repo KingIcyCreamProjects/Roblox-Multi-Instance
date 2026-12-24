@@ -85,10 +85,14 @@ fn iconic(hw: HWND) -> bool {
     unsafe { IsIconic(hw) != 0 }
 }
 
+/// Minimized, also while the wall has it open past the edge of the screen.
+pub fn away(hw: HWND) -> bool {
+    iconic(hw) || park::past_the_edge(hw)
+}
+
 /// The client that is in front of the others.
 fn front_of(all: &[(u32, HWND)]) -> Option<u32> {
-    let up = |hw| !iconic(hw) && !park::past_the_edge(hw);
-    all.iter().find(|(_, hw)| up(*hw)).map(|(p, _)| *p)
+    all.iter().find(|(_, hw)| !away(*hw)).map(|(p, _)| *p)
 }
 
 pub fn clients() -> Vec<Seen> {

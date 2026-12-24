@@ -6,7 +6,7 @@ Run several of your own Roblox accounts at once on one computer. Free and open s
 
 - **One click, all accounts.** Pick them, press Play, and each one starts in its game or private server.
 - **Live wall.** A live picture of every running client on one page. Click one and it comes to the front.
-- **Quiet AFK.** Clients you are not looking at use little power and make no sound (Windows).
+- **Quiet AFK.** Minimized clients use little power and make no sound (Windows).
 - **Back in seconds.** A dropped account is put back into its game, also while RMI is locked. Off by default.
 - **Presets.** A saved set of accounts, game and graphics level, with one click or on the days and times you pick.
 - **Grid Arrange.** Tiles all the windows on any monitor, in the order you pick.
@@ -79,7 +79,7 @@ Download the `.deb` (Debian, Ubuntu, Mint), the `.rpm` (Fedora, openSUSE) or the
 - Adds accounts through a Roblox sign-in window, a pasted cookie, or an import from another account manager. Groups keep them sorted.
 - Launches several accounts at once into a game or private server. Groups and accounts each get a saved destination (the account's wins) and a server choice: Any, Smallest, Random or a specific one. Clients start one after another, cancellable.
 - Wall: a live picture of every running client with its name and state. Click one to bring it to the front. On Linux with Wayland not every window can be shown, macOS asks once for Screen Recording.
-- Quiet AFK (Windows), off by default: a client that is not in front works little and is muted, and is back at full the moment it comes to the front.
+- Quiet AFK (Windows), off by default: a minimized client works little and is muted, and is back at full the moment you open it. Clients open behind other windows run at full.
 - Presets: a saved set of accounts with a place and a graphics level. Start it with one click from its tab, the tray or Ctrl K, or let it start and stop by itself on the days and times you pick. For the clock RMI has to be open, the vault unlocked and the computer awake; the Presets tab says when one of those is in the way.
 - Holds Roblox's singleton mutex so more than one client can run. Since 0.2.0 a small helper process holds it, so open clients survive RMI closing or crashing.
 - Auto-reconnect, off by default. It watches the Roblox client log for disconnects (Wi-Fi drops, error 277, idle kicks) and relaunches that account into the game without touching your mouse or keyboard. Relaunches are rate limited. Accounts that are already playing keep rejoining while the vault is locked.

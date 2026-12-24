@@ -380,7 +380,7 @@ pub fn fullscreen(h: isize) -> bool {
 }
 
 pub const ROBLOX_MUTEX: &str = "ROBLOX_singletonMutex";
-const PLAYER_EXE: &str = "RobloxPlayerBeta.exe";
+pub(crate) const PLAYER_EXE: &str = "RobloxPlayerBeta.exe";
 /// The copy of RMI that runs as the mutex holder (see `ensure_holder`).
 const HOLDER_EXE: &str = "rmi-mutex-holder.exe";
 /// Window class of the Roblox game window (the title can be an account name).

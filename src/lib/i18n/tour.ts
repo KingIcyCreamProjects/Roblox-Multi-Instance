@@ -17,7 +17,7 @@ export const tourMessages = {
   "tour.use.one": "One account AFK",
   "tour.use.oneD": "It stays in the game while you do something else.",
   "tour.use.play": "Play one, others in the back",
-  "tour.use.playD": "You play your main. The others stay quiet behind it.",
+  "tour.use.playD": "You play your main. The others are quiet while minimized.",
   "tour.use.farm": "Big farm",
   "tour.use.farmD": "Many accounts, as light as they go, back by themselves when they drop.",
   "tour.use.switch": "Just switching accounts",
@@ -96,10 +96,10 @@ export const tourMessages = {
   "tour.perf.high": "Best looking",
   "tour.perf.note": "Set a different FPS or graphics level per account in its side panel.",
   "tour.quiet.title": "Quiet AFK",
-  "tour.quiet.sub": "The Roblox window in front gets everything. The ones behind it take it easy.",
+  "tour.quiet.sub": "Roblox windows you minimize take it easy. The open ones run at full.",
   "tour.quiet.on": "Quiet AFK",
   "tour.quiet.onD":
-    "Windows behind use little power and make no sound. Click one, and it is back at full right away.",
+    "Minimized windows use little power and make no sound. Open one, and it is back at full right away.",
   "tour.quiet.note": "The accounts stay in the game. Only Roblox is touched, no other program.",
   "tour.afk.title": "Stay in while you are away",
   "tour.afk.sub":
