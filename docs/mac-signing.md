@@ -41,4 +41,15 @@ Actions, Release, Run workflow. That builds everything and publishes nothing. Th
 
 macOS sees a new app one last time. In System Settings, Privacy & Security, remove RMI from Accessibility and from Screen Recording with the minus button, open RMI and allow both again. The old entries look switched on but no longer match. After that they stay.
 
-The vault key in the Keychain is the exception. macOS ties that one to the exact build of any app without an Apple certificate, so the first start after every update shows one password window. Type the Mac password, click Always Allow, and that version never asks again.
+## The vault key
+
+macOS ties a Keychain entry to the exact build of any app without an Apple certificate, so up to 1.4.0 the first start after every update showed a password window. Since 1.4.1 a small program that never changes holds the key: `src-tauri/mac/rmi-key`, built from `rmi-key.c` next to it. RMI carries it, unpacks it into its data folder and asks it. It answers only a program that is signed with the certificate above, and it never opens a window. Moving the key over takes the password one last time: type it and click Always Allow.
+
+Don't build it again without need: another build is another program for macOS, and everybody gets the window once more. The same goes for a new certificate, whose `H"..."` is written in `rmi-key.c`. If you have to, on a Mac:
+
+```bash
+clang -Os -Wall -Wextra -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 \
+  -framework Security -framework CoreFoundation rmi-key.c -o rmi-key
+strip rmi-key
+codesign -f -s - -i com.kingicycreamprojects.rmi-key -o runtime rmi-key
+```

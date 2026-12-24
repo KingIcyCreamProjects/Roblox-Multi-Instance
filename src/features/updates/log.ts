@@ -145,6 +145,7 @@ export const UPDATES: Update[] = [
       ),
       ...about(
         "Mac",
+        "The Mac asks for your password one last time, not after every update.",
         "RMI notices when Roblox kicks an account for being idle, and can put it back.",
         "Grid Arrange no longer skips minimized windows.",
       ),

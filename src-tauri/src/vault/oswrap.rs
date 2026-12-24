@@ -17,7 +17,11 @@ pub fn system(_data_dir: &Path) -> Result<Arc<dyn OsWrap>> {
 
 #[cfg(not(windows))]
 pub fn system(data_dir: &Path) -> Result<Arc<dyn OsWrap>> {
-    Ok(Arc::new(DeviceKey::load(data_dir, &Keyring)?))
+    #[cfg(target_os = "macos")]
+    let ks = &keeper::Keeper(data_dir);
+    #[cfg(not(target_os = "macos"))]
+    let ks = &Keyring;
+    Ok(Arc::new(DeviceKey::load(data_dir, ks)?))
 }
 
 #[cfg(windows)]
@@ -109,6 +113,108 @@ impl KeyStore for Keyring {
     }
     fn set(&self, v: &str) -> std::result::Result<(), String> {
         Self::entry()?.set_password(v).map_err(|e| e.to_string())
+    }
+}
+
+/// macOS remembers who may read a keychain entry by the exact build of a program, so every new
+/// RMI had to ask for the Mac password. `rmi-key` never changes and holds the key for it; it
+/// only answers an RMI that is signed with RMI's certificate (docs/mac-signing.md).
+#[cfg(target_os = "macos")]
+mod keeper {
+    use super::{KeyStore, Keyring, Zeroizing};
+    use std::io::{Read, Write};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    const PROGRAM: &[u8] = include_bytes!("../../mac/rmi-key");
+
+    pub struct Keeper<'a>(pub &'a Path);
+
+    /// The program in the data folder, unpacked there again if it is not exactly ours. Not in
+    /// the app: macOS checks a downloaded one first, and that may open a window.
+    pub(super) fn program(dir: &Path) -> std::io::Result<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("rmi-key");
+        if std::fs::read(&p).is_ok_and(|b| b == PROGRAM) {
+            return Ok(p);
+        }
+        std::fs::create_dir_all(dir)?;
+        let t = dir.join(format!("rmi-key.{}", std::process::id()));
+        std::fs::write(&t, PROGRAM)?;
+        std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::rename(&t, &p)?;
+        Ok(p)
+    }
+
+    impl Keeper<'_> {
+        /// What it answers; `None`: it has no key, or this RMI is not signed.
+        fn ask(&self, what: &str, key: &str) -> Option<Zeroizing<String>> {
+            let run = || -> std::io::Result<Option<Zeroizing<String>>> {
+                let mut c = Command::new(program(self.0)?)
+                    .arg(what)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+                // it may refuse without reading; its exit code tells
+                let _ = c.stdin.take().map(|mut i| i.write_all(key.as_bytes()));
+                let mut out = Zeroizing::new(String::new());
+                if let Some(mut o) = c.stdout.take() {
+                    o.read_to_string(&mut out)?;
+                }
+                let code = c.wait()?.code();
+                log::debug!("vault key keeper: {what}: {code:?}");
+                Ok((code == Some(0)).then_some(out))
+            };
+            run().unwrap_or_else(|e| {
+                log::warn!("vault key keeper: {e}");
+                None
+            })
+        }
+    }
+
+    impl KeyStore for Keeper<'_> {
+        fn get(&self) -> Result<Option<Zeroizing<String>>, String> {
+            if let Some(k) = self.ask("get", "") {
+                return Ok(Some(k));
+            }
+            // from an RMI before 1.4.1: macOS asks for the password this one time
+            let old = Keyring.get()?;
+            if let Some(k) = &old {
+                self.ask("set", k);
+            }
+            Ok(old)
+        }
+        /// Also where RMI kept it before 1.4.1: that one can come back (`updates`).
+        fn set(&self, v: &str) -> Result<(), String> {
+            self.ask("set", v);
+            Keyring.set(v)
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod keeper_tests {
+    use super::keeper::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn unpacked_again_unless_it_is_exactly_ours_and_answers_only_rmi() {
+        let d = tempfile::tempdir().unwrap();
+        let p = program(d.path()).unwrap();
+        let ours = std::fs::read(&p).unwrap();
+        std::fs::write(&p, "#!/bin/sh\necho stolen").unwrap();
+        assert_eq!(program(d.path()).unwrap(), p);
+        assert_eq!(std::fs::read(&p).unwrap(), ours);
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        // this test is not signed with RMI's certificate
+        for what in ["get", "set"] {
+            let c = std::process::Command::new(&p).arg(what).output().unwrap();
+            assert_eq!((c.status.code(), c.stdout.len()), (Some(2), 0), "{what}");
+        }
     }
 }
 
