@@ -308,8 +308,9 @@ input[type="time"]::-webkit-calendar-picker-indicator {
   input[type="radio"] {
     border-radius: 50%;
   }
+  /* a clearer line than a text field has: this small, it is all there is to see */
   input:is([type="checkbox"], [type="radio"]):not(:checked, :focus-visible) {
-    box-shadow: inset 0 0 0 1px var(--hairline-strong);
+    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--text-3) 65%, transparent);
   }
   input:is([type="checkbox"], [type="radio"]):not(:checked, :disabled, :focus-visible):hover {
     box-shadow: inset 0 0 0 1px var(--text-3);
