@@ -14,6 +14,10 @@ const LIGHTS_EVERY = 3;
 /** Seconds of snowfall so far. Outside the component, so the snow falls on across an unlock. */
 let clock = 40;
 
+/** A box that snow lies on, or something with one in it. */
+const lies = (n: Node) =>
+  n instanceof Element && (n.matches(".glass-panel") || !!n.querySelector(".glass-panel"));
+
 /** Lays the scene out for the canvas as it is now: its size, the screen, the UI scale and the theme. */
 const setUp = (canvas: HTMLCanvasElement, scene: Scene, melt: number): Paint | undefined => {
   const { clientWidth: w, clientHeight: h } = canvas;
@@ -51,7 +55,10 @@ export function Festive() {
     let paintLights: Paint | undefined;
     let ratio = 0;
     let step = 0;
-    const stop = () => window.clearInterval(timer);
+    const stop = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+    };
     const run = () => {
       stop();
       if (!document.hasFocus() || document.hidden || still()) return;
@@ -78,16 +85,28 @@ export function Festive() {
       paintLights?.(clock);
       run();
     };
-    /** Reduced motion has no frames: the still picture is drawn again when something changed it. */
-    const redraw = () => {
-      if (!still() || soon) return;
-      soon = window.setTimeout(() => {
-        soon = undefined;
-        paintSnow?.(clock);
-      }, STEP_MS);
+    /** Without frames (reduced motion, another window in front) the picture is drawn again when
+     * something changed it. `after`: snow on a new box fades in, so it takes a second look. */
+    const redraw = (after = false) => {
+      if (timer || soon || document.hidden) return;
+      soon = window.setTimeout(
+        () => {
+          soon = undefined;
+          paintSnow?.(clock);
+          if (!after && !still()) redraw(true);
+        },
+        after ? 250 : STEP_MS,
+      );
+    };
+    const shown = () => {
+      run();
+      redraw(); // what changed while it was hidden
     };
     const move = (e: PointerEvent) => shovel(e) && redraw();
-    const boxes = new MutationObserver(redraw); // another page has other boxes
+    // another page has other boxes, and a bar at the bottom comes and goes
+    const boxes = new MutationObserver((all) => {
+      if (still() || all.some((m) => [...m.addedNodes, ...m.removedNodes].some(lies))) redraw();
+    });
     if (snowing) {
       window.addEventListener("pointermove", move, { passive: true });
       boxes.observe(back.current!.parentElement!, { childList: true, subtree: true });
@@ -112,7 +131,7 @@ export function Festive() {
     os.addEventListener("change", fit);
     window.addEventListener("focus", run);
     window.addEventListener("blur", stop);
-    document.addEventListener("visibilitychange", run);
+    document.addEventListener("visibilitychange", shown);
     return () => {
       stop();
       clearTimeout(soon);
@@ -124,7 +143,7 @@ export function Festive() {
       os.removeEventListener("change", fit);
       window.removeEventListener("focus", run);
       window.removeEventListener("blur", stop);
-      document.removeEventListener("visibilitychange", run);
+      document.removeEventListener("visibilitychange", shown);
     };
   }, [on, snowing, left]);
   if (!on) return null;

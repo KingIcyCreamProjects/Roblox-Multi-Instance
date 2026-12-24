@@ -50,6 +50,14 @@ if (inTauri && !indicator) {
   });
 }
 
+// The web view's own right-click menu (Reload, Save as, Print) has no place in an app. It stays
+// where it helps: in a text field and on marked text.
+if (inTauri)
+  addEventListener("contextmenu", (e) => {
+    const field = e.target instanceof Element && e.target.closest("input, textarea");
+    if (!field && getSelection()?.isCollapsed !== false) e.preventDefault();
+  });
+
 // Last resolved theme and Christmas look, applied before first render so neither flashes in.
 try {
   const theme = localStorage.getItem("rmi.theme");

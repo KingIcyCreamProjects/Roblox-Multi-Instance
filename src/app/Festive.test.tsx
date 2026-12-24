@@ -95,6 +95,25 @@ test("a window that opens in the background stays still", () => {
   expect(frames()).toBe(0);
 });
 
+test("behind another window a bar that comes or goes gets its snow", async () => {
+  focus.mockReturnValue(false);
+  const page = setup("always");
+  expect(frames()).toBe(0);
+  const add = async (cls: string) => {
+    const el = page.appendChild(document.createElement("div"));
+    el.className = cls;
+    await Promise.resolve(); // the observer
+    return el;
+  };
+  await add("text");
+  expect(frames()).toBe(0);
+  const bar = await add("glass-panel");
+  expect(frames()).toBe(2); // there, and again once it has faded in
+  bar.remove();
+  await Promise.resolve();
+  expect(frames()).toBe(2);
+});
+
 test("reduced motion gets one still picture", () => {
   document.documentElement.dataset.reducedMotion = "on";
   setup("always");
