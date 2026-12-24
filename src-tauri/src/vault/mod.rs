@@ -17,6 +17,10 @@ pub enum VaultError {
     Io(#[from] std::io::Error),
     #[error("The system key store refused the request.")]
     OsWrap(String),
+    /// The system can't unwrap this file's key: another computer or user account made it (a
+    /// Windows reset counts), or that part of the file is damaged. Holds what the system said.
+    #[error("VAULT_OTHER_PC")]
+    Foreign(String),
     /// mac/linux device key problems, user-readable.
     #[error("{0}")]
     DeviceKey(&'static str),

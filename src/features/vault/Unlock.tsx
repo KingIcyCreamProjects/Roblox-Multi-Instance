@@ -37,6 +37,7 @@ export function Unlock({
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [damaged, setDamaged] = useState(false);
+  const [otherPc, setOtherPc] = useState(false);
   // auto-unlock starts busy: no frame of an enabled form before the effect runs (never on damaged)
   const [pending, setPending] = useState(auto && !status.damaged);
   // After an update macOS asks for the Mac password once, in a window of its own: say what it wants.
@@ -101,7 +102,10 @@ export function Unlock({
       // VAULT_WAS_LOCKED: a Lock (tray) cancelled this unlock. Lock wins; not an error.
       if (!silent && !hasCode(e, "VAULT_WAS_LOCKED")) {
         setError(vaultError(e));
-        setDamaged(hasCode(e, "VAULT_DAMAGED"));
+        // made elsewhere, or its key part is damaged: Windows can't tell, so a backup is offered too
+        const other = hasCode(e, "VAULT_OTHER_PC");
+        setOtherPc(other);
+        setDamaged(other || hasCode(e, "VAULT_DAMAGED"));
       }
     } finally {
       setPending(false);
@@ -155,7 +159,7 @@ export function Unlock({
 
           {os ? (
             error && (
-              <p role="alert" className="text-13 text-error">
+              <p role="alert" className="text-center text-13 text-balance text-error">
                 {error}
               </p>
             )
@@ -197,6 +201,9 @@ export function Unlock({
           )}
         </form>
         {!pending && <LockNote />}
+        {damaged && otherPc && (
+          <p className="text-center text-13 text-balance text-text-2">{t("vault.otherPc.new")}</p>
+        )}
         {damaged && (
           <Recovery
             onRestored={() => {

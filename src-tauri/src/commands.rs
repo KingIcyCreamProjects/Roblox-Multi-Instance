@@ -1448,6 +1448,7 @@ pub(crate) fn verr(e: VaultError) -> String {
         VaultError::WrongPassword => {}
         VaultError::Io(io) => log::warn!("vault io: {io}"),
         VaultError::OsWrap(d) => log::warn!("vault os wrap: {d}"),
+        VaultError::Foreign(d) => log::warn!("vault key not from this computer or user: {d}"),
         VaultError::Corrupt => log::warn!("vault file failed to parse or decrypt"),
         VaultError::DeviceKey(m) => log::error!("device key: {m}"),
         VaultError::Refused(m) => log::info!("vault refused: {m}"),
@@ -1919,7 +1920,9 @@ fn restore_impl(
         });
     match Vault::open(&c.vault, password, os.clone()) {
         Ok(_) => return Err("The vault opens fine: unlock it, then restore from Settings.".into()),
-        Err(VaultError::Corrupt) => {}
+        // `Foreign`: the backup has to pass the same key store below, so if it opens and the
+        // vault does not, the vault is the broken one.
+        Err(VaultError::Corrupt | VaultError::Foreign(_)) => {}
         Err(e) => return Err(verr(e)),
     }
     // Password/portable backups must decrypt with the entered password (Vault::open checks).
@@ -2762,6 +2765,54 @@ mod tests {
         std::fs::write(t.path(), b"").unwrap();
         restore_impl(&t.c(), &name, None, || Ok(os())).unwrap();
         assert!(Vault::open(&t.path(), None, os()).is_ok());
+    }
+
+    /// The vault of another computer (or before a Windows reset): the key store refuses its key.
+    /// It says so, instead of "refused the request", and a backup made here still gets it back.
+    #[test]
+    fn a_vault_from_another_computer_is_named_and_a_backup_replaces_it() {
+        /// Opens only what it wrapped itself, like DPAPI.
+        struct Pc(u8);
+        impl OsWrap for Pc {
+            fn wrap(&self, d: &[u8]) -> vault::Result<Vec<u8>> {
+                Ok([&[self.0], d].concat())
+            }
+            fn unwrap(&self, b: &[u8]) -> vault::Result<Zeroizing<Vec<u8>>> {
+                match b.split_first() {
+                    Some((id, d)) if *id == self.0 => Ok(Zeroizing::new(d.to_vec())),
+                    _ => Err(VaultError::OsWrap("The data is invalid.".into())),
+                }
+            }
+        }
+        let pc = |n| -> Arc<dyn OsWrap> { Arc::new(Pc(n)) };
+        for pw in [None, Some("hunter22")] {
+            let t = setup(None);
+            std::fs::remove_file(t.path()).unwrap();
+            let mode = || match pw {
+                Some(p) => CreateMode::Password(Zeroizing::new(p.into())),
+                None => CreateMode::Os,
+            };
+            // a backup made here, and the live file from elsewhere
+            Vault::create(&t.path(), mode(), pc(1)).unwrap();
+            let name = "vault-20260101-000001.rmiv";
+            std::fs::create_dir_all(t.root.join("backups")).unwrap();
+            std::fs::rename(t.path(), t.root.join("backups").join(name)).unwrap();
+            let other = tempfile::tempdir().unwrap();
+            let theirs = other.path().join("vault.rmiv");
+            Vault::create(&theirs, mode(), pc(2)).unwrap();
+            std::fs::copy(&theirs, t.path()).unwrap();
+
+            let c = t.c();
+            let e = unlock_impl(&c, c.gen_now(), pc(1), pw, false).unwrap_err();
+            assert_eq!(e, "VAULT_OTHER_PC");
+            // from here nothing opens it: a backup that does not either changes nothing
+            let before = std::fs::read(t.path()).unwrap();
+            let e = restore_impl(&c, name, pw, || Ok(pc(3))).unwrap_err();
+            assert_eq!(e, "VAULT_OTHER_PC");
+            assert_eq!(std::fs::read(t.path()).unwrap(), before);
+            restore_impl(&c, name, pw, || Ok(pc(1))).unwrap();
+            unlock_impl(&c, c.gen_now(), pc(1), pw, false).unwrap();
+        }
     }
 
     /// Rename onto the vault fails (file held without FILE_SHARE_DELETE) after a good backup.

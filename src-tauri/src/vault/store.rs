@@ -97,12 +97,20 @@ fn wrap_dk(dk: &[u8; 32], mode: Mode, pw: Option<&str>, os: &dyn OsWrap) -> Resu
 
 fn unwrap_dk(h: &Header, pw: Option<&str>, os: &dyn OsWrap) -> Result<Zeroizing<[u8; 32]>> {
     let blob = b64d(&h.wrap.os)?;
+    let unwrap = || {
+        os.unwrap(&blob).map_err(|e| {
+            VaultError::Foreign(match e {
+                VaultError::OsWrap(why) => why,
+                e => e.to_string(),
+            })
+        })
+    };
     let dk = match h.mode {
-        Mode::Os => os.unwrap(&blob)?,
+        Mode::Os => unwrap()?,
         Mode::Password | Mode::Portable => {
             let pw = pw.ok_or(VaultError::WrongPassword)?;
             let inner = if h.mode == Mode::Password {
-                os.unwrap(&blob)?
+                unwrap()?
             } else {
                 blob
             };
@@ -749,7 +757,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             Vault::open(&p, Some("hunter22"), Arc::new(NoOs)),
-            Err(VaultError::OsWrap(_))
+            Err(VaultError::Foreign(_))
         ));
     }
 
