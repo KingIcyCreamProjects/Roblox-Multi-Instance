@@ -114,11 +114,13 @@ mod tests {
             "0.7_2026_Player_B_last.log",
         ];
         assert_eq!(old(&[]), gone);
-        // these files appeared just now: a client that started just now may own them all
-        let secs = now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        assert!(old(&[secs]).is_empty());
+        // clients that started when these files appeared may own them all (a Mac moves that time
+        // back along with the last write)
+        let secs = |t: SystemTime| t.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let appeared = |f: &str| secs(d.path().join(f).metadata().unwrap().created().unwrap());
+        assert!(old(&gone.map(appeared)).is_empty());
         // one that runs for a week wrote its own back then
-        assert_eq!(old(&[secs - 7 * 86_400]), gone);
+        assert_eq!(old(&[secs(now) - 7 * 86_400]), gone);
         delete(old_logs(&dirs, now, &[]));
         assert!(old(&[]).is_empty());
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 3);
