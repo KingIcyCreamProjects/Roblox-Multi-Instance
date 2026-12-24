@@ -71,44 +71,75 @@ fn own_home(home: &Path, real: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Roblox players with their command line (arguments joined by spaces) and start time (s).
-/// Empty when the process list could not be read: callers that act on "none run" use
-/// `snapshot`.
-fn players() -> Vec<(u32, Zeroizing<String>, i64)> {
-    snapshot().unwrap_or_default()
+/// Start time (ms since 1970) of Roblox player `pid`; `None`: gone, or another program.
+pub fn start_ms(pid: u32) -> Option<i64> {
+    let i = info(pid as libc::pid_t)?;
+    let name = i.pbi_name.iter().map(|c| *c as u8);
+    name.take_while(|c| *c != 0)
+        .eq(PLAYER.bytes())
+        .then_some(i.pbi_start_tvsec as i64 * 1000 + i.pbi_start_tvusec as i64 / 1000)
 }
 
-/// `players`, `None` when the process list could not be read (it does not list RMI itself).
-fn snapshot() -> Option<Vec<(u32, Zeroizing<String>, i64)>> {
-    let mut s = System::new();
-    // Names first (cheap), arguments only for Roblox players: an argv read per process
-    // costs a sysctl each.
-    s.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    s.process(Pid::from_u32(std::process::id()))?;
-    let pids: Vec<Pid> = s
-        .processes()
-        .values()
-        .filter(|p| p.name() == PLAYER)
-        .map(|p| p.pid())
-        .collect();
-    if pids.is_empty() {
-        return Some(vec![]);
+/// What the kernel knows of a process, asked directly: to learn a name `sysinfo` reads the
+/// arguments and environment of every process first, ten times the work.
+fn info(pid: libc::pid_t) -> Option<libc::proc_bsdinfo> {
+    // SAFETY: a plain struct of numbers, filled up to the size passed.
+    unsafe {
+        let mut i: libc::proc_bsdinfo = std::mem::zeroed();
+        let size = std::mem::size_of_val(&i) as i32;
+        let to = (&raw mut i).cast();
+        (libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, to, size) == size).then_some(i)
     }
+}
+
+/// The Roblox players with their start time (ms), `None` when the process list could not be
+/// read (it does not list RMI itself).
+fn player_pids() -> Option<Vec<(u32, i64)>> {
+    // SAFETY: without a buffer it only counts; then a buffer with its size in bytes.
+    let all = unsafe {
+        let n = libc::proc_listallpids(std::ptr::null_mut(), 0);
+        let mut all = vec![0 as libc::pid_t; n.max(0) as usize + 64]; // some start meanwhile
+        let size = std::mem::size_of_val(&all[..]) as i32;
+        let n = libc::proc_listallpids(all.as_mut_ptr().cast(), size);
+        all.truncate(n.max(0) as usize);
+        all
+    };
+    if !all.contains(&(std::process::id() as libc::pid_t)) {
+        return None;
+    }
+    let all = all.into_iter().map(|p| p as u32);
+    Some(all.filter_map(|p| Some((p, start_ms(p)?))).collect())
+}
+
+/// Those players with their command line (arguments joined by spaces) and start time (s).
+fn with_cmd(found: &[(u32, i64)]) -> Vec<(u32, Zeroizing<String>, i64)> {
+    if found.is_empty() {
+        return vec![];
+    }
+    let pids: Vec<Pid> = found.iter().map(|p| Pid::from_u32(p.0)).collect();
+    let mut s = System::new();
     s.refresh_processes_specifics(
         ProcessesToUpdate::Some(&pids),
         true,
         ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
     );
-    let all = pids.iter().filter_map(|pid| s.process(*pid)).map(|p| {
-        let cmd = p
-            .cmd()
-            .iter()
-            .map(|a| a.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ");
-        (p.pid().as_u32(), Zeroizing::new(cmd), p.start_time() as i64)
-    });
-    Some(all.collect())
+    let one = |&(pid, ms): &(u32, i64)| {
+        let args = s.process(Pid::from_u32(pid))?.cmd().iter();
+        let cmd = args.map(|a| a.to_string_lossy()).collect::<Vec<_>>();
+        Some((pid, Zeroizing::new(cmd.join(" ")), ms / 1000))
+    };
+    found.iter().filter_map(one).collect()
+}
+
+/// `with_cmd` of every player. Empty when the process list could not be read: callers that
+/// act on "none run" use `snapshot`.
+fn players() -> Vec<(u32, Zeroizing<String>, i64)> {
+    snapshot().unwrap_or_default()
+}
+
+/// `players`, `None` when the process list could not be read.
+fn snapshot() -> Option<Vec<(u32, Zeroizing<String>, i64)>> {
+    player_pids().map(|p| with_cmd(&p))
 }
 
 /// The running clients, each with its tracker id.
@@ -120,39 +151,23 @@ pub fn trackers() -> Vec<(u32, Option<String>)> {
 }
 
 pub fn is_player(pid: u32) -> bool {
-    players().iter().any(|p| p.0 == pid)
+    start_ms(pid).is_some()
 }
 
 pub fn cmdline(pid: u32) -> Option<Zeroizing<String>> {
-    players().into_iter().find(|p| p.0 == pid).map(|p| p.1)
-}
-
-pub fn start_ms(pid: u32) -> Option<i64> {
-    players()
-        .into_iter()
-        .find(|p| p.0 == pid)
-        .map(|p| p.2 * 1000)
+    with_cmd(&[(pid, start_ms(pid)?)]).pop().map(|p| p.1)
 }
 
 pub fn has_tracker(cmd: &str, t: &str) -> bool {
     crate::watcher::tracker_from_cmdline(cmd).as_deref() == Some(t)
 }
 
-/// An unreadable process list counts as alive: never "closed" on a failed read.
+/// A kernel that tells nothing counts as alive: never "closed" on a failed read.
 fn alive(pid: u32, started: i64) -> bool {
-    let mut s = System::new();
-    let target = Pid::from_u32(pid);
-    let me = Pid::from_u32(std::process::id());
-    s.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[target, me]),
-        true,
-        ProcessRefreshKind::nothing(),
-    );
-    if s.process(me).is_none() {
-        return true;
-    }
-    s.process(target)
-        .is_some_and(|p| p.name() == PLAYER && p.start_time() as i64 == started)
+    start_ms(pid).map_or_else(
+        || info(std::process::id() as libc::pid_t).is_none(),
+        |ms| ms / 1000 == started,
+    )
 }
 
 /// Close `pid` if it is still the same Roblox player (`started` s, `tracker`): SIGTERM,
@@ -256,7 +271,7 @@ impl Platform for MacOs {
     }
 
     fn roblox_running(&self) -> Option<bool> {
-        snapshot().map(|p| !p.is_empty())
+        player_pids().map(|p| !p.is_empty())
     }
 
     /// macOS has no singleton lock to hold: each direct run is its own client.
@@ -748,6 +763,31 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
         assert!(real.join("Library/Logs/x").exists());
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn the_kernel_names_the_same_players_as_sysinfo() {
+        let mine = info(std::process::id() as libc::pid_t).unwrap();
+        assert!(mine.pbi_start_tvsec > 1_700_000_000);
+        assert!(!is_player(std::process::id()));
+        assert!(!alive(std::process::id(), mine.pbi_start_tvsec as i64));
+        let mut s = System::new();
+        s.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        let all = s.processes().values().filter(|p| p.name() == PLAYER);
+        let want: HashSet<_> = all
+            .map(|p| (p.pid().as_u32(), p.start_time() as i64))
+            .collect();
+        let got = player_pids().expect("the list holds this test");
+        assert_eq!(
+            got.iter()
+                .map(|p| (p.0, p.1 / 1000))
+                .collect::<HashSet<_>>(),
+            want
+        );
+        for (pid, ms) in got {
+            assert!(alive(pid, ms / 1000) && !alive(pid, ms / 1000 + 5));
+            assert!(cmdline(pid).is_some_and(|c| c.contains(PLAYER)));
+        }
     }
 
     #[test]
