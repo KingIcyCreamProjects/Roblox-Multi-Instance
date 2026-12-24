@@ -149,9 +149,15 @@ pub fn decide(s: &Snap, c: &Cfg) -> Option<Rule> {
 pub const COOLDOWN_MAX: usize = 3;
 pub const COOLDOWN_WINDOW_S: i64 = 600;
 
+/// Keeps what happened in the last `window` seconds. Something from the future goes too: the
+/// computer's clock was wrong then and is set back since.
+fn recent(hist: &mut Vec<i64>, now: i64, window: i64) {
+    hist.retain(|t| (-60..window).contains(&(now - t)));
+}
+
 /// Prune old fires; true when the account may be closed again.
 pub fn cooldown_open(hist: &mut Vec<i64>, now: i64) -> bool {
-    hist.retain(|t| now - t < COOLDOWN_WINDOW_S);
+    recent(hist, now, COOLDOWN_WINDOW_S);
     hist.len() < COOLDOWN_MAX
 }
 
@@ -199,7 +205,7 @@ pub fn rejoin(reason: u32, unlocked: bool, hist: &mut Vec<i64>, now: i64) -> Rej
     if !unlocked {
         return Rejoin::Skip("the vault is locked");
     }
-    hist.retain(|t| now - t < REJOIN_WINDOW_S);
+    recent(hist, now, REJOIN_WINDOW_S);
     if hist.len() >= REJOIN_MAX {
         return Rejoin::Skip("rejoined too often in the last hour");
     }
@@ -222,7 +228,7 @@ pub fn rejoin_idle(known: bool, hist: &mut Vec<i64>, now: i64) -> Rejoin {
     if !known {
         return Rejoin::Skip("the vault is locked");
     }
-    hist.retain(|t| now - t < REJOIN_WINDOW_S);
+    recent(hist, now, REJOIN_WINDOW_S);
     if hist.len() >= IDLE_MAX {
         return Rejoin::Skip("kicked for idling too often in the last hour");
     }
@@ -498,6 +504,15 @@ mod tests {
         let mut h = vec![0, 0, 0];
         assert!(!cooldown_open(&mut h, 599));
         assert!(cooldown_open(&mut h, 600), "exactly 10 min: aged out");
+        // a clock five hours ahead was put right: that must not block it for five hours
+        let mut h = vec![18_000, 18_001, 18_002];
+        assert!(
+            !cooldown_open(&mut h, 17_990),
+            "a clock that slips a little"
+        );
+        assert!(cooldown_open(&mut h, 5));
+        let mut h = vec![18_000, 18_001, 18_002];
+        assert!(matches!(rejoin(277, true, &mut h, 5), Rejoin::Go { .. }));
     }
 
     #[test]

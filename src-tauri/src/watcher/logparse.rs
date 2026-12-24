@@ -92,7 +92,7 @@ impl LogRules {
 /// For auto reconnect: the last join (`place`, `jobId`) in `text`, and the last disconnect
 /// reason code after it (`Sending disconnect with reason: <n>`, `replicator disconnect reason
 /// to <n>`; a later join clears it), and whether `text` shows a non-public join: private
-/// server, reserved server or teleport (Bloxstrap's markers). Hardcoded, not in rules.json: it
+/// server, reserved server or teleport. Hardcoded, not in rules.json: it
 /// needs capture groups.
 pub fn rejoin_events(text: &str) -> (Option<(u64, String)>, Option<u32>, bool) {
     use regex::Regex;
@@ -108,7 +108,9 @@ pub fn rejoin_events(text: &str) -> (Option<(u64, String)>, Option<u32>, bool) {
             // Client 0.747 logs no code for a dropped connection, only this text.
             r"|\[FLog::Network\] Lost connection with reason : (.*)",
             r"|GameJoinUtil::(?:joinGamePostPrivateServer|initiateTeleportToReservedServer)",
-            r"|\[FLog::SingleSurfaceApp\] initiateTeleport"
+            r"|\[FLog::SingleSurfaceApp\] initiateTeleport",
+            // The same two in client 0.751 (read from real logs).
+            r"|UgcExperienceController: doTeleport: |referral_page:RequestPrivateGame"
         ))
         .unwrap()
     });
@@ -227,6 +229,15 @@ mod tests {
             let t = [m, JOINING].join("\n");
             let want = (Some((1, job.into())), None, true);
             assert_eq!(rejoin_events(&t), want, "{m}");
+        }
+        // Real client 0.751 lines of a teleport, a private server and a plain join.
+        for (m, marked) in [
+            ("[FLog::UgcExperienceController] UgcExperienceController: doTeleport: url ", true),
+            ("[FLog::GameJoinLoadTime] Report game_join_loadtime: placeid:1, join_time:0, universeid:2, referral_page:RequestPrivateGame, sid:x, clienttime:3.5, userid:7, ", true),
+            ("[FLog::GameJoinLoadTime] Report game_join_loadtime: placeid:1, join_time:0, universeid:2, referral_page:, sid:x, clienttime:3.5, userid:7, ", false),
+        ] {
+            let t = format!("{JOINING}\n2026-12-20T09:26:10.012Z,1056.1,8440,6,Info {m}");
+            assert_eq!(rejoin_events(&t), (Some((1, job.into())), None, marked), "{m}");
         }
         // Overflowing numbers: ignored, not a private-server marker.
         let big = JOINING.replace("place 1 at", "place 99999999999999999999 at");

@@ -117,6 +117,10 @@ pub trait Platform: Send + Sync {
     fn minimize(&self, _clients: &[(u32, String)]) -> usize {
         0
     }
+    /// A fullscreen app that is not Roblox (a game, a video) is in front: `nudge` would refuse.
+    fn fullscreen_front(&self) -> bool {
+        false
+    }
     /// Milliseconds since the user last touched keyboard or mouse; `None` = unknown.
     fn idle_ms(&self) -> Option<u64> {
         None

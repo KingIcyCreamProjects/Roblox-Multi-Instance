@@ -610,61 +610,114 @@ enum RejoinOutcome {
     Done,
     /// A friend paused it: stay quiet.
     KeepQuiet,
-    /// Gave up, the launch failed, or the watcher went off: auto-relaunch (its own switch)
-    /// takes over, unless `elsewhere`.
+    /// Gave up, its launch kept failing, or the watcher went off: auto-relaunch (its own
+    /// switch) takes over, unless `elsewhere`.
     Handback,
     /// The vault was locked under the launch, which ends every launch: once more.
     Again,
+    /// The launch failed, as it does while Roblox has trouble: once more, a bit later.
+    Later,
+}
+
+/// Seconds before each new try of a reconnect whose launch failed.
+const LATER: [u64; 5] = [30, 60, 120, 300, 600];
+/// How long a reconnect waits for the internet.
+const OFFLINE_MAX: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
+
+/// How the finished launch of a reconnect went.
+fn after_launch(status: &serde_json::Value) -> RejoinOutcome {
+    if status["launched"].as_u64().unwrap_or(0) > 0 {
+        RejoinOutcome::Done
+    } else if status["failed"].as_u64().unwrap_or(0) > 0
+        && status["message"] != crate::launch::launcher::EXPIRED
+    {
+        RejoinOutcome::Later
+    } else {
+        RejoinOutcome::Handback // stopped by the user, or its login has to be renewed first
+    }
 }
 
 fn should_handback(elsewhere: bool, outcome: RejoinOutcome) -> bool {
     !elsewhere && outcome == RejoinOutcome::Handback
 }
 
-/// Reconnects under way, by account id. Their client is closed already and they still need its
-/// login, for as long as a fullscreen game or the network holds them up (see
-/// `vault::clients_running` and `kept`).
-static REJOINS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Reconnects under way. Their client is closed already and they still need its login, for as
+/// long as a fullscreen game or the network holds them up (see `vault::clients_running` and
+/// `kept`).
+static REJOINS: Mutex<Vec<UnderWay>> = Mutex::new(Vec::new());
 
-pub(crate) struct Rejoining(String);
+struct UnderWay {
+    no: u64,
+    account: String,
+    /// Its launch, once that is on its way.
+    batch: Option<String>,
+}
+
+pub(crate) struct Rejoining(u64);
 impl Rejoining {
     pub(crate) fn start(id: &str) -> Self {
-        lock(&REJOINS).push(id.to_owned());
-        Self(id.to_owned())
+        static NO: AtomicU64 = AtomicU64::new(0);
+        let no = NO.fetch_add(1, Ordering::Relaxed);
+        lock(&REJOINS).push(UnderWay {
+            no,
+            account: id.to_owned(),
+            batch: None,
+        });
+        Self(no)
     }
     pub(crate) fn any() -> bool {
         !lock(&REJOINS).is_empty()
     }
     pub(crate) fn has(id: &str) -> bool {
-        lock(&REJOINS).iter().any(|i| i == id)
+        lock(&REJOINS).iter().any(|r| r.account == id)
+    }
+    /// This account is not wanted back any more: its preset stops, or a person launches it.
+    pub(crate) fn call_off(id: &str) {
+        lock(&REJOINS).retain(|r| {
+            if r.account == id {
+                r.batch.as_deref().map(crate::launch::launcher::cancel);
+            }
+            r.account != id
+        });
+    }
+    /// Nobody called it off.
+    fn wanted(&self) -> bool {
+        lock(&REJOINS).iter().any(|r| r.no == self.0)
+    }
+    /// Its launch is on its way: one called off just now is cancelled.
+    fn launching(&self, batch: &str) {
+        match lock(&REJOINS).iter_mut().find(|r| r.no == self.0) {
+            Some(r) => r.batch = Some(batch.to_owned()),
+            None => crate::launch::launcher::cancel(batch),
+        }
     }
 }
 impl Drop for Rejoining {
     fn drop(&mut self) {
-        let mut g = lock(&REJOINS);
-        if let Some(i) = g.iter().position(|i| *i == self.0) {
-            g.swap_remove(i);
-        }
+        lock(&REJOINS).retain(|r| r.no != self.0);
     }
 }
 
-/// Wait out the delay (and for the network, up to 10 min), then relaunch through the
-/// launcher (TURN serializes it with every other batch); target per `reconnect_bar`.
-/// Stands down if the account already has a client or an RMI launch. Every give-up hands the
+/// Wait out the delay (and for the network), then relaunch through the launcher (TURN
+/// serializes it with every other batch); target per `reconnect_bar`. Stands down if the
+/// account already has a client or an RMI launch, or is called off. Every give-up hands the
 /// account back to auto-relaunch, unless a friend paused it or it joined elsewhere.
-async fn rejoin(app: tauri::AppHandle, mut r: RejoinReq, _under_way: Rejoining) {
+async fn rejoin(app: tauri::AppHandle, mut r: RejoinReq, under_way: Rejoining) {
     use tauri::Manager;
-    let mut outcome = RejoinOutcome::Again;
-    for _ in 0..3 {
-        outcome = rejoin_go(&app, &r).await;
-        if outcome != RejoinOutcome::Again {
-            break;
-        }
-        r.delay_s = 2;
-    }
-    if outcome == RejoinOutcome::Again {
-        outcome = RejoinOutcome::Handback;
-    }
+    let (mut again, mut later) = ([2, 2].into_iter(), LATER.into_iter());
+    let outcome = loop {
+        let outcome = rejoin_go(&app, &r, &under_way).await;
+        let wait = match outcome {
+            _ if !under_way.wanted() => break RejoinOutcome::KeepQuiet,
+            RejoinOutcome::Again => again.next(),
+            RejoinOutcome::Later => later.next(),
+            o => break o,
+        };
+        let Some(s) = wait else {
+            break RejoinOutcome::Handback;
+        };
+        r.delay_s = s;
+    };
     if should_handback(r.elsewhere, outcome) {
         app.state::<crate::AppState>()
             .automation
@@ -676,10 +729,10 @@ async fn rejoin(app: tauri::AppHandle, mut r: RejoinReq, _under_way: Rejoining) 
 }
 
 /// `rejoin` body.
-async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq) -> RejoinOutcome {
+async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq, under_way: &Rejoining) -> RejoinOutcome {
     use std::time::Duration;
     use tauri::{Emitter, Manager};
-    let still_live = || r.epoch.load(Ordering::SeqCst) == r.my_epoch;
+    let still_live = || r.epoch.load(Ordering::SeqCst) == r.my_epoch && under_way.wanted();
     tokio::time::sleep(Duration::from_secs(r.delay_s)).await;
     if !still_live() {
         return RejoinOutcome::Handback;
@@ -710,34 +763,35 @@ async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq) -> RejoinOutcome {
         .await
         .unwrap_or(false)
     };
+    let st = app.state::<crate::AppState>();
+    let t0 = tokio::time::Instant::now();
     // Until the vault check below, the vault may be locked: account id in logs, not the name.
-    if wait().await {
-        log::info!(
-            "watcher: a fullscreen app is in front; holding reconnect of {}",
-            r.id
-        );
-        while wait().await {
-            tokio::time::sleep(Duration::from_secs(3)).await;
+    loop {
+        if wait().await {
+            log::info!(
+                "watcher: a fullscreen app is in front; holding reconnect of {}",
+                r.id
+            );
+            while wait().await {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
         }
-    }
-    if !still_live() {
-        return RejoinOutcome::Handback;
-    }
-    let give_up = tokio::time::Instant::now() + Duration::from_secs(600);
-    while !crate::automation::relaunch::online().await {
         if !still_live() {
             return RejoinOutcome::Handback;
         }
-        if tokio::time::Instant::now() >= give_up {
+        if crate::automation::relaunch::online().await {
+            break;
+        }
+        if t0.elapsed() >= OFFLINE_MAX || !r.cause.wanted(&lock(&st.settings)) {
             log::warn!("watcher: still offline; not reconnecting {}", r.id);
             return RejoinOutcome::Handback;
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        let long = t0.elapsed() > Duration::from_secs(600);
+        tokio::time::sleep(Duration::from_secs(if long { 10 } else { 2 })).await;
     }
     if !still_live() {
         return RejoinOutcome::Handback;
     }
-    let st = app.state::<crate::AppState>();
     // Turned off during the wait (the watcher itself too: its stop does not end this task).
     if !r.cause.wanted(&lock(&st.settings)) {
         return RejoinOutcome::Handback;
@@ -779,12 +833,11 @@ async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq) -> RejoinOutcome {
     }
     let Some(pids) = pids else {
         // Unknown is not "none run": no launch over a client that may still be there.
-        // Handed back: auto-relaunch judges it once the process list reads again.
         log::warn!(
-            "watcher: process list unreadable; not reconnecting {}",
+            "watcher: process list unreadable; not reconnecting {} yet",
             log_who(&st, &r.id, &r.name)
         );
-        return RejoinOutcome::Handback;
+        return RejoinOutcome::Later;
     };
     if !pids.is_empty() {
         log::info!(
@@ -839,6 +892,7 @@ async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq) -> RejoinOutcome {
             return RejoinOutcome::Handback;
         }
     };
+    under_way.launching(&batch);
     // Every 20 minutes and as expected: no message for an idle kick.
     if r.cause != Cause::Idle && lock(&st.vault).is_some() {
         let _ = app.emit(
@@ -854,12 +908,10 @@ async fn rejoin_go(app: &tauri::AppHandle, r: &RejoinReq) -> RejoinOutcome {
     for _ in 0..600 {
         match crate::launch::launcher::batch_status(&batch) {
             Some(v) if v["done"] == true => {
-                return if v["launched"].as_u64().unwrap_or(0) > 0 {
-                    RejoinOutcome::Done
-                } else if !gen.current(&st.lock_gen) {
-                    RejoinOutcome::Again
-                } else {
-                    RejoinOutcome::Handback
+                return match after_launch(&v) {
+                    RejoinOutcome::Done => RejoinOutcome::Done,
+                    _ if !gen.current(&st.lock_gen) => RejoinOutcome::Again,
+                    o => o,
                 };
             }
             None => return RejoinOutcome::Done, // evicted: unknown, don't risk a second launch
@@ -942,6 +994,34 @@ fn keep_focus(prev: isize, tracker: &str, batch: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reconnect_can_be_called_off() {
+        let (a, b) = (Rejoining::start("off-a"), Rejoining::start("off-b"));
+        a.launching("off-batch");
+        Rejoining::call_off("off-a");
+        assert!(!a.wanted() && !Rejoining::has("off-a"));
+        assert!(b.wanted() && Rejoining::has("off-b"));
+        // The next one of that account is its own: the old one ending leaves it alone.
+        let next = Rejoining::start("off-a");
+        drop(a);
+        assert!(next.wanted() && Rejoining::has("off-a"));
+    }
+
+    #[test]
+    fn a_failed_reconnect_launch_is_tried_again() {
+        let after = |launched, failed, cancelled, message| {
+            after_launch(&serde_json::json!({
+                "launched": launched, "failed": failed, "cancelled": cancelled, "message": message
+            }))
+        };
+        use RejoinOutcome::*;
+        assert_eq!(after(1, 0, 0, None), Done);
+        assert_eq!(after(0, 1, 0, Some("Roblox had a problem.")), Later);
+        assert_eq!(after(0, 0, 1, None), Handback, "the user cancelled it");
+        let expired = Some(crate::launch::launcher::EXPIRED);
+        assert_eq!(after(0, 1, 0, expired), Handback, "sign in first");
+    }
 
     #[test]
     fn rejoin_skips_friend_paused() {

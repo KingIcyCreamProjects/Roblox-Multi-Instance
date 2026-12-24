@@ -153,7 +153,7 @@ pub fn start_caps(acc_fps: Option<u32>, acc_q: Option<u8>, s: &Value) -> (Option
 
 const PROGRESS: &str = "launch://progress";
 const DONE: &str = "launch://done";
-const EXPIRED: &str = "Session expired. Sign in again.";
+pub(crate) const EXPIRED: &str = "Session expired. Sign in again.";
 
 static BATCHES: LazyLock<Mutex<HashMap<String, CancellationToken>>> =
     LazyLock::new(Default::default);
@@ -1060,6 +1060,9 @@ pub fn start_batch_how<H: Host>(
     // Clear handed_over only once the pause save succeeded and the vault is still unlocked.
     if clear_pause && gen.current(&st.lock_gen) {
         st.automation.take_back(&account_ids);
+        // where a person sends it wins over a reconnect that still waits
+        let off = crate::watcher::Rejoining::call_off;
+        account_ids.iter().for_each(|i| off(i));
     }
     // Wake anti-AFK right away so a newly launched Roblox client is picked up without waiting.
     crate::antiafk::wake();
