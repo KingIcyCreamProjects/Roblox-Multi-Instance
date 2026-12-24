@@ -378,8 +378,8 @@ body[style*="pointer-events: none"] .titlebar button:not(.win-ctl button) {
 :root[data-privacy="on"] [data-pii] {
   filter: blur(6px);
 }
-/* an empty field only shows its hint */
-:root[data-privacy="on"] input[data-pii]:placeholder-shown {
+/* an empty field only shows its hint; "hint": that is a name too */
+:root[data-privacy="on"] [data-pii]:not([data-pii="hint"]):placeholder-shown {
   filter: none;
 }
 

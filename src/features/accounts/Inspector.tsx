@@ -451,7 +451,8 @@ function EditText({
   multiline?: boolean;
   focusOn?: "alias" | "note";
   owner?: string;
-  pii?: boolean;
+  /** "hint": the placeholder is a name too. */
+  pii?: boolean | "hint";
   onCommit: (v: string) => void;
 }) {
   const id = useId();
@@ -948,7 +949,7 @@ function Single({
             placeholder={a.displayName}
             focusOn="alias"
             owner={a.id}
-            pii
+            pii="hint"
             onCommit={(v) => save({ alias: v.trim() || null })}
           />
           <EditText

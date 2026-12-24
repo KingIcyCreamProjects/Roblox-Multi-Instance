@@ -41,8 +41,15 @@ function scan(names: string[]) {
   for (let n = walk.nextNode(); n; n = walk.nextNode())
     check(n.parentElement, n.textContent ?? "", "text");
   for (const el of document.body.querySelectorAll("*")) {
-    for (const a of ["aria-label", "placeholder"])
-      if (el.hasAttribute(a)) check(el, el.getAttribute(a)!, a);
+    if (el.hasAttribute("aria-label")) check(el, el.getAttribute("aria-label")!, "aria-label");
+    // the style sheet never blurs an empty field, unless it says that its hint is a name
+    if (el.hasAttribute("placeholder"))
+      check(
+        el,
+        el.getAttribute("placeholder")!,
+        "placeholder",
+        el.getAttribute("data-pii") !== "hint",
+      );
     if (el.hasAttribute("title")) check(el, el.getAttribute("title")!, "title", true);
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)
       check(el, el.value, "value");
