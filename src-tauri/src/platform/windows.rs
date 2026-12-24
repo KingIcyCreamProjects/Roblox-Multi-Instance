@@ -998,15 +998,7 @@ impl Platform for Windows {
                             if IsIconic(hw) != 0 {
                                 ShowWindow(hw, SW_SHOWNOACTIVATE);
                             }
-                            SetWindowPos(
-                                hw,
-                                std::ptr::null_mut(),
-                                x,
-                                y,
-                                w,
-                                h,
-                                SWP_NOZORDER | SWP_NOACTIVATE,
-                            ) != 0
+                            put(hw, (x, y, w, h))
                         }
                     })
                 };
@@ -1972,6 +1964,18 @@ pub fn start_ms(pid: u32) -> Option<i64> {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
             return None;
+/// Moves and sizes a window. On a move onto a monitor with another scaling it changes its own
+/// size, so it is asked again now that it is there.
+fn put(hw: HWND, (x, y, w, h): (i32, i32, i32, i32)) -> bool {
+    let ask = || {
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: a stale handle only fails the call.
+        unsafe { SetWindowPos(hw, std::ptr::null_mut(), x, y, w, h, flags) != 0 }
+    };
+    let want = [x, y, x.saturating_add(w), y.saturating_add(h)];
+    ask() && (rect(hw) == Some(want) || ask())
+}
+
         }
         let h = Handle(h);
         start_unix_ms(h.0)
@@ -2195,6 +2199,51 @@ mod tests {
         assert_eq!(
             String::from_utf16(GAME_CLASS_UTF16).unwrap(),
             "WINDOWSCLIENT"
+    /// What Roblox does on a move from a 100 % to a 150 % monitor.
+    #[test]
+    fn a_window_that_rescales_itself_still_gets_the_saved_size() {
+        use windows_sys::Win32::UI::WindowsAndMessaging as ws;
+        static MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        unsafe extern "system" fn rescales(hw: HWND, m: u32, a: usize, b: isize) -> isize {
+            if m == ws::WM_MOVE && !MOVED.swap(true, Relaxed) {
+                let size = ws::SWP_NOMOVE | ws::SWP_NOZORDER | ws::SWP_NOACTIVATE;
+                ws::SetWindowPos(hw, std::ptr::null_mut(), 0, 0, 600, 450, size);
+            }
+            ws::DefWindowProcW(hw, m, a, b)
+        }
+        use std::sync::atomic::Ordering::Relaxed;
+        let class = wide("RMI_test_rescales");
+        // SAFETY: a window of this thread that is never shown, closed at the end.
+        unsafe {
+            let mut c: ws::WNDCLASSW = std::mem::zeroed();
+            c.lpfnWndProc = Some(rescales);
+            c.lpszClassName = class.as_ptr();
+            assert_ne!(ws::RegisterClassW(&c), 0);
+            let null = std::ptr::null_mut;
+            let (style, name) = (ws::WS_POPUP, class.as_ptr());
+            let hw = ws::CreateWindowExW(
+                0,
+                name,
+                name,
+                style,
+                0,
+                0,
+                90,
+                90,
+                null(),
+                null(),
+                null(),
+                null(),
+            );
+            assert!(!hw.is_null());
+            MOVED.store(false, Relaxed); // creating it can send one too
+            assert!(put(hw, (300, 200, 400, 300)));
+            assert!(MOVED.load(Relaxed), "it did rescale itself");
+            assert_eq!(rect(hw), Some([300, 200, 700, 500]));
+            ws::DestroyWindow(hw);
+        }
+    }
+
         );
         let wide_ok: Vec<u16> = "RobloxPlayerBeta.exe\0".encode_utf16().collect();
         let wide_case: Vec<u16> = "robloxplayerbeta.EXE\0".encode_utf16().collect();
