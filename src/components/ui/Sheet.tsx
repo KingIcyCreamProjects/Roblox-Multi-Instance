@@ -101,7 +101,7 @@ export function Sheet({
               <X size={16} strokeWidth={1.75} />
             </Dialog.Close>
           </header>
-          <div className="fade-b min-h-0 flex-1 overflow-auto px-6 pb-6">{children}</div>
+          <div className="fade-b -mt-1 min-h-0 flex-1 overflow-auto px-6 pt-1 pb-6">{children}</div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

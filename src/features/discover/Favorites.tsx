@@ -203,7 +203,7 @@ export function Favorites() {
     );
 
   const list = (
-    <div className="fade-b min-h-0 flex-1 overflow-auto pb-6">
+    <div className="fade-b -mx-1 min-h-0 flex-1 overflow-auto px-1 pb-6">
       <section aria-labelledby="favs-h">
         <h2 id="favs-h" className="mb-2 text-12 font-medium text-text-3">
           {t("favs.title")}
