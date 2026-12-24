@@ -22,6 +22,8 @@ const MOVING: Duration = Duration::from_secs(6);
 pub struct Parked {
     pub hw: HWND,
     home: WINDOWPLACEMENT,
+    /// `edge` when it was sent there.
+    edge: (i32, i32),
     sent: Instant,
     there: bool,
 }
@@ -46,14 +48,21 @@ pub fn past_the_edge(hw: HWND) -> bool {
     unsafe { IsIconic(hw) == 0 && MonitorFromWindow(hw, MONITOR_DEFAULTTONULL).is_null() }
 }
 
+/// Top right of all monitors together.
+fn edge() -> (i32, i32) {
+    // SAFETY: plain queries.
+    unsafe {
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        (x, GetSystemMetrics(SM_YVIRTUALSCREEN))
+    }
+}
+
 /// Open, not in front, past the right edge of every monitor. False: it does not let RMI move it.
 /// Only asks for it: a client that is busy or quiet must not hold up the others.
 fn send_away(hw: HWND, home: &WINDOWPLACEMENT) -> bool {
-    let r = home.rcNormalPosition;
-    // SAFETY: plain queries and a placement on the stack; a stale window fails the calls.
+    let (r, (x, y)) = (home.rcNormalPosition, edge());
+    // SAFETY: a placement on the stack; a stale window fails the calls.
     unsafe {
-        let x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
         let away = WINDOWPLACEMENT {
             showCmd: SW_SHOWNOACTIVATE as u32,
             flags: WPF_ASYNCWINDOWPLACEMENT,
@@ -87,6 +96,7 @@ impl Parked {
             return Some(Self {
                 hw,
                 home,
+                edge: edge(),
                 sent: Instant::now(),
                 there: false,
             });
@@ -104,23 +114,31 @@ impl Parked {
         self.there
     }
 
-    /// Sends it away again if it was minimized meanwhile. False: somebody moved it onto a
-    /// monitor, where it stays.
+    /// Not somebody's doing that it is where it is: minimized, out there, or on a monitor that
+    /// was plugged in, woke up or got bigger meanwhile.
+    fn ours(&self) -> bool {
+        // SAFETY: plain query.
+        let min = unsafe { IsIconic(self.hw) != 0 };
+        min || past_the_edge(self.hw) || edge() != self.edge
+    }
+
+    /// Sends it away again if it was minimized meanwhile, or a monitor came to where it stood.
+    /// False: somebody moved it onto a monitor, where it stays.
     pub fn stay(&mut self) -> bool {
+        let ours = self.ours();
+        self.edge = edge();
         if past_the_edge(self.hw) {
             return true;
         }
         (self.sent, self.there) = (Instant::now(), false);
-        // SAFETY: plain query.
-        unsafe { IsIconic(self.hw) != 0 && send_away(self.hw, &self.home) }
+        ours && send_away(self.hw, &self.home)
     }
 
     /// Back where it was: minimized, or open in its own place.
     pub fn back(self, open: bool) {
-        // SAFETY: plain queries.
-        let (min, hung) = unsafe { (IsIconic(self.hw) != 0, IsHungAppWindow(self.hw) != 0) };
-        // on a monitor: somebody moved it there, that stands
-        if min || past_the_edge(self.hw) {
+        // SAFETY: plain query.
+        let hung = unsafe { IsHungAppWindow(self.hw) != 0 };
+        if self.ours() {
             let full = self.home.flags & WPF_RESTORETOMAXIMIZED != 0;
             let show = match open {
                 true if full => SW_SHOWMAXIMIZED,
@@ -161,4 +179,87 @@ pub fn rescue(hw: HWND) {
         SetWindowPlacement(hw, &p);
     }
     still(hw, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging as ws;
+
+    /// A minimized window with nothing in it: no picture, not in the taskbar, never in front.
+    fn minimized() -> HWND {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let style = ws::WS_EX_LAYERED | ws::WS_EX_TOOLWINDOW | ws::WS_EX_NOACTIVATE;
+        let (null, name) = (std::ptr::null_mut(), std::ptr::null());
+        // SAFETY: a window of this thread, closed by the test.
+        unsafe {
+            let hw = ws::CreateWindowExW(
+                style,
+                class.as_ptr(),
+                name,
+                ws::WS_POPUP,
+                40,
+                50,
+                90,
+                70,
+                null,
+                null,
+                null,
+                name.cast(),
+            );
+            ws::ShowWindow(hw, ws::SW_SHOWMINNOACTIVE);
+            hw
+        }
+    }
+
+    fn place(hw: HWND) -> (bool, i32, i32) {
+        // SAFETY: zeroed placement with its length set.
+        unsafe {
+            let mut p: WINDOWPLACEMENT = zeroed();
+            p.length = size_of::<WINDOWPLACEMENT>() as u32;
+            GetWindowPlacement(hw, &mut p);
+            let r = p.rcNormalPosition;
+            (IsIconic(hw) != 0, r.left, r.top)
+        }
+    }
+
+    fn onto_a_monitor(hw: HWND) {
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: a window of this thread.
+        unsafe { SetWindowPos(hw, std::ptr::null_mut(), 10, 10, 0, 0, flags) };
+        assert!(!past_the_edge(hw));
+    }
+
+    #[test]
+    fn a_new_monitor_does_not_keep_a_parked_client() {
+        let hw = minimized();
+        let home = place(hw);
+        assert!(home.0);
+        let mut p = Parked::new(hw).expect("parked");
+        assert!(past_the_edge(hw) && p.settled() && p.stay());
+        // a monitor is there now where it stood: past the new edge, and home from there
+        p.edge.0 -= 1920;
+        onto_a_monitor(hw);
+        assert!(p.stay() && past_the_edge(hw));
+        p.edge.0 -= 1920;
+        onto_a_monitor(hw);
+        p.back(false);
+        assert_eq!(place(hw), home, "minimized, in its own place");
+        // moved by the person: left alone
+        let mut p = Parked::new(hw).expect("parked");
+        onto_a_monitor(hw);
+        assert!(!p.stay());
+        p.back(false);
+        assert!(!place(hw).0);
+        rescue(hw);
+        assert!(!place(hw).0, "on a monitor: nothing to bring back");
+        // RMI died with it out there
+        // SAFETY: a window of this thread.
+        unsafe { ws::ShowWindow(hw, SW_SHOWMINNOACTIVE) };
+        let _ = Parked::new(hw).expect("parked");
+        rescue(hw);
+        assert_eq!(place(hw), (true, 100, 100));
+        // SAFETY: closed once.
+        unsafe { ws::DestroyWindow(hw) };
+    }
 }
