@@ -6,14 +6,17 @@ use super::dest::{parse_destination, Destination};
 use super::recents::{self, Recent};
 use super::resolve::{
     cached_place, effective_bar, join_request_checked, place_info, preview_checked, Bar, Preview,
-    ResolveError,
+    ResolveError, Scans,
 };
 use super::uri::{build_launch_uri, build_place_launcher_url};
 use crate::accounts::cmds::{expire_session, mutate};
 use crate::accounts::{new_id, now_iso, SessionState};
 use crate::commands::{ensure_multi, guard, CmdResult, Gen, LOCKED};
 use crate::platform::RobloxInstall;
-use crate::roblox::{api::auth, RobloxError, Secret};
+use crate::roblox::{
+    api::{auth, users},
+    RobloxError, Secret,
+};
 use crate::vault::model::VaultPayload;
 use crate::AppState;
 use serde::Serialize;
@@ -22,7 +25,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     future::Future,
     path::PathBuf,
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -429,6 +432,8 @@ struct BatchCtx {
     /// True when more than 1 account is in the batch (defer per-account vault fsync).
     defer_save: bool,
     how: How,
+    /// Server lists this batch has read (Random server).
+    scans: Arc<Scans>,
 }
 
 /// Who launches, and what that allows.
@@ -486,8 +491,9 @@ async fn launch_one_in<H: Host>(
         };
         emit(h, PROGRESS, p);
     };
-    let how = batch_ctx.map_or_else(How::default, |c| {
-        c.lock().unwrap_or_else(PoisonError::into_inner).how
+    let (how, scans) = batch_ctx.map_or_else(Default::default, |c| {
+        let g = c.lock().unwrap_or_else(PoisonError::into_inner);
+        (g.how, g.scans.clone())
     });
     let (acc, target, cookie) = vault_for(st, how, |p| {
         let a = p
@@ -524,6 +530,15 @@ async fn launch_one_in<H: Host>(
     } else {
         Vec::new()
     };
+    // The session is not known to be good. A cookie saved with the wrong account (an old
+    // manager's mixed-up file) still gets a ticket: the client would sign in as somebody else.
+    if acc.session != SessionState::Ok {
+        match cancellable(cancel, users::authenticated(&st.roblox, &cookie)).await? {
+            Ok(u) if acc.user_id.is_some_and(|x| x != u.id) => return Err(EXPIRED.into()),
+            Err(RobloxError::Unauthorized) => return Err(expire(h, id, &cookie).await),
+            _ => {} // no answer: the ticket below says why
+        }
+    }
     // Overlap `auth::ticket` with network-bound destination resolution (server scan, follow,
     // share) once local validation has passed; locally invalid bars still reject before ticket.
     // `auth::ticket` validates the cookie directly (catching 401), saving a redundant
@@ -531,7 +546,7 @@ async fn launch_one_in<H: Host>(
     let ((req, place), ticket) = if super::resolve::can_parallel_ticket(&bar, &recents) {
         let (jr, tr) = resolve_and_ticket_parallel(
             cancel,
-            join_request_checked(&st.roblox, &bar, &cookie, &recents, pages),
+            join_request_checked(&st.roblox, &bar, &cookie, &recents, pages, &scans),
             || auth::ticket(&st.roblox, &cookie),
         )
         .await?;
@@ -549,7 +564,7 @@ async fn launch_one_in<H: Host>(
     } else {
         let jp = match cancellable(
             cancel,
-            join_request_checked(&st.roblox, &bar, &cookie, &recents, pages),
+            join_request_checked(&st.roblox, &bar, &cookie, &recents, pages, &scans),
         )
         .await?
         {
@@ -1251,7 +1266,6 @@ mod tests {
         oswrap::FakeOsWrap,
         store::{CreateMode, Vault},
     };
-    use std::sync::{Arc, Mutex};
     use tokio::time::Instant;
 
     #[test]
@@ -1602,6 +1616,28 @@ mod tests {
         assert_eq!(r, Err(Fail::Error(EXPIRED.into())));
         assert_eq!(account(&h, "L2").session, SessionState::Expired);
         assert!(!h.1.lock().unwrap().contains(&"open".to_string()));
+    }
+
+    /// A session check found the saved cookie signs in as somebody else ("bob" is user 7).
+    #[tokio::test]
+    async fn another_users_cookie_never_opens_a_client() {
+        let d = tempfile::tempdir().unwrap();
+        let h = host(d.path(), "L2b", "good", serde_json::json!({}), false).await;
+        let set = |uid: u64, s: SessionState| {
+            let mut g = h.0.vault.lock().unwrap();
+            let a = &mut g.as_mut().unwrap().payload_mut().accounts[0];
+            (a.user_id, a.session) = (Some(uid), s);
+        };
+        for s in [SessionState::Expired, SessionState::Unknown] {
+            set(8, s);
+            let r = launch_one(&h, &CancellationToken::new(), "b", "L2b", &bar("5"), false).await;
+            assert_eq!(r, Err(EXPIRED.into()));
+            assert!(!h.1.lock().unwrap().contains(&"open".to_string()));
+        }
+        // its own cookie, wrongly marked signed out: still launches
+        set(7, SessionState::Expired);
+        let r = launch_one(&h, &CancellationToken::new(), "b", "L2b", &bar("5"), false).await;
+        assert_eq!(r, Ok(None));
     }
 
     #[tokio::test]

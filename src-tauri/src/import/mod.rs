@@ -312,10 +312,16 @@ fn clean_text(s: &str, max: usize) -> String {
         .collect()
 }
 
+/// A Roblox id. The old manager writes 0 for "none": as a user id it would make every such
+/// account the same one, as a saved game it would beat the Play bar and never start.
+fn nonzero(s: &str) -> Option<u64> {
+    s.trim().parse().ok().filter(|&n| n != 0)
+}
+
 fn map_account(v: &Value) -> Option<ImportedAccount> {
     let username = Some(clean(&s(v, "Username")?, 40)).filter(|u| !u.is_empty())?;
     let mut a = ImportedAccount {
-        user_id: s(v, "UserID").and_then(|x| x.parse().ok()),
+        user_id: s(v, "UserID").and_then(|x| nonzero(&x)),
         username,
         alias: s(v, "Alias")
             .map(|x| clean(&x, 50))
@@ -357,7 +363,7 @@ fn map_account(v: &Value) -> Option<ImportedAccount> {
                 .collect()
         })
         .unwrap_or_default();
-    let place = f.remove("SavedPlaceId").and_then(|x| x.parse().ok());
+    let place = f.remove("SavedPlaceId").and_then(|x| nonzero(&x));
     // a server id is a short uuid: anything else never reaches a launch link
     let job = f.remove("SavedJobId").filter(|x| {
         !x.is_empty() && x.len() <= 100 && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -388,7 +394,8 @@ fn map_account(v: &Value) -> Option<ImportedAccount> {
         num(&f, &["Window_Width", "Window_W"]),
         num(&f, &["Window_Height", "Window_H"]),
     ) {
-        if let (Ok(w), Ok(h)) = (u32::try_from(w), u32::try_from(h)) {
+        // no size: restoring it would shrink the window to its title bar
+        if let (Ok(w @ 1..), Ok(h @ 1..)) = (u32::try_from(w), u32::try_from(h)) {
             for k in [
                 "Window_X",
                 "Window_Y",
@@ -511,7 +518,7 @@ pub fn parse_games_json_checked(text: &str) -> Result<Vec<LegacyGame>, ImportErr
         .iter()
         .filter_map(|v| {
             Some(LegacyGame {
-                place_id: pick(v, &["PlaceId", "placeId", "Id", "id"])?.parse().ok()?,
+                place_id: nonzero(&pick(v, &["PlaceId", "placeId", "Id", "id"])?)?,
                 name: pick(v, &["Name", "name"]).unwrap_or_default(),
                 image_url: pick(v, &["ImageUrl", "imageUrl", "Thumbnail", "thumbnail"]),
             })

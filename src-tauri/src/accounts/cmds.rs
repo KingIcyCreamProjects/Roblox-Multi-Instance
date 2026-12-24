@@ -262,18 +262,28 @@ pub async fn accounts_add_cookies(
         };
         to_check.push((line, c));
     }
+    let valid = check_cookies(&state, start, to_check, &mut out).await?;
+    apply_batch(&app, start, out, valid).await
+}
+
+/// Asks Roblox whose cookies these are, eight at a time. The good ones come back in line order
+/// (accounts are listed in the order they were pasted; of two lines for one account the last
+/// one counts), the refused ones go to `out`.
+async fn check_cookies(
+    st: &AppState,
+    start: Gen,
+    to_check: Vec<(usize, Zeroizing<String>)>,
+    out: &mut Vec<AddResult>,
+) -> CmdResult<Vec<Valid>> {
     let mut valid = Vec::with_capacity(to_check.len());
     let mut s = stream::iter(to_check)
-        .map(|(line, c)| {
-            let st = state.inner();
-            async move {
-                start.check(&st.lock_gen)?;
-                let res = users::authenticated(&st.roblox, &Secret::new(c.as_str())).await;
-                start.check(&st.lock_gen)?;
-                Ok::<_, String>((line, c, res))
-            }
+        .map(|(line, c)| async move {
+            start.check(&st.lock_gen)?;
+            let res = users::authenticated(&st.roblox, &Secret::new(c.as_str())).await;
+            start.check(&st.lock_gen)?;
+            Ok::<_, String>((line, c, res))
         })
-        .buffer_unordered(8);
+        .buffered(8);
     while let Some(item) = s.next().await {
         let (line, c, res) = item?;
         match res {
@@ -294,7 +304,7 @@ pub async fn accounts_add_cookies(
             Err(e) => out.push(AddResult::invalid(line, e.to_string())),
         }
     }
-    apply_batch(&app, start, out, valid).await
+    Ok(valid)
 }
 
 #[tauri::command]
@@ -965,6 +975,33 @@ mod tests {
         );
         assert!(token_text("abc", Some("no placeholder")).is_err());
         assert!(token_text("", None).is_err());
+    }
+
+    #[tokio::test]
+    async fn pasted_cookies_keep_their_line_order() {
+        use axum::{http::HeaderMap, http::StatusCode, response::IntoResponse, routing::get};
+        // the earlier the line, the slower the answer
+        let me = |h: HeaderMap| async move {
+            let c = h.get("cookie").unwrap().to_str().unwrap();
+            let n: u64 = c.rsplit('=').next().unwrap().parse().unwrap();
+            tokio::time::sleep(Duration::from_millis(200 - 60 * n)).await;
+            if n == 2 {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            let u = json!({"id": n, "name": format!("u{n}"), "displayName": "U"});
+            axum::Json(u).into_response()
+        };
+        let app = axum::Router::new().route("/v1/users/authenticated", get(me));
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::test_state(d.path(), crate::roblox::mock(app).await);
+        let lines = (1..=3)
+            .map(|n| (n, Zeroizing::new(n.to_string())))
+            .collect();
+        let mut out = Vec::new();
+        let ok = check_cookies(&st, gen(&st), lines, &mut out).await.unwrap();
+        let got: Vec<_> = ok.iter().map(|v| (v.0, v.1.user_id)).collect();
+        assert_eq!(got, [(1, 1), (3, 3)]);
+        assert_eq!((out.len(), out[0].line), (1, 2));
     }
 
     #[test]

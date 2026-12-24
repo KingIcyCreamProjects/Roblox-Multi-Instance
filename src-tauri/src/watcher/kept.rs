@@ -47,6 +47,7 @@ impl Kept {
                 fps_cap: a.fps_cap,
                 graphics: a.graphics,
                 window_rect: a.window_rect,
+                session: a.session,
                 ..Default::default()
             });
             let s = AccountSecrets {

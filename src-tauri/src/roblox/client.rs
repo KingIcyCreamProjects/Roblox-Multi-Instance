@@ -67,6 +67,11 @@ pub struct RobloxClient {
     /// Host → no request before this instant (set by a 429). Shared, so N callers wait out
     /// one backoff together instead of each hitting the host again on its own timer.
     cooldown: Mutex<HashMap<String, tokio::time::Instant>>,
+    /// New session cookies that came with ordinary replies, as (sent, new). Roblox renews a
+    /// session every few hours to days and refuses the old cookie some months later: whoever
+    /// ignores this gets signed out. `accounts::sync::save_renewed` takes them.
+    renewed: Mutex<Vec<(Secret, Secret)>>,
+    renewed_wake: tokio::sync::Notify,
 }
 
 fn cookie_key(c: Option<&Secret>) -> u64 {
@@ -87,6 +92,8 @@ impl RobloxClient {
             csrf: Mutex::default(),
             hook: Mutex::default(),
             cooldown: Mutex::default(),
+            renewed: Mutex::default(),
+            renewed_wake: tokio::sync::Notify::new(),
         }
     }
 
@@ -138,12 +145,36 @@ impl RobloxClient {
         }
     }
 
-    /// Clear cached CSRF tokens (called on vault lock so session-derived tokens leave RAM).
+    /// Clear cached CSRF tokens and renewed cookies (called on vault lock so everything of a
+    /// session leaves RAM; a cookie not saved yet still works and is renewed again later).
     pub fn clear_csrf(&self) {
         self.csrf
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.take_renewed();
+    }
+
+    /// Waits until a reply brought a renewed cookie.
+    pub async fn wait_renewed(&self) {
+        self.renewed_wake.notified().await;
+    }
+
+    /// The renewed cookies since the last call, as (sent, new), oldest first.
+    pub fn take_renewed(&self) -> Vec<(Secret, Secret)> {
+        std::mem::take(&mut *self.renewed.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn note_renewed(&self, sent: &Secret, h: &reqwest::header::HeaderMap) {
+        let new = new_session_cookie(h).and_then(|n| crate::accounts::normalize_cookie(n.expose()));
+        if let Some(new) = new.filter(|n| n != sent.expose()) {
+            let pair = (Secret::new(sent.expose()), Secret::new(new));
+            self.renewed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(pair);
+            self.renewed_wake.notify_one();
+        }
     }
 
     /// Pushes the host's cooldown out to `now + ms` (never pulls it in).
@@ -264,8 +295,19 @@ impl RobloxClient {
         body: &serde_json::Value,
         cookie: &Secret,
     ) -> Result<Option<Secret>> {
+        let ck = Some(cookie);
+        // The caller stores this one itself: one renewed on the way would already be dead.
         let r = self
-            .send(Method::POST, host, path, Some(body), &[], Some(cookie))
+            .send_with(
+                self.http(),
+                Method::POST,
+                host,
+                path,
+                Some(body),
+                &[],
+                ck,
+                false,
+            )
             .await?;
         Ok(new_session_cookie(r.headers()))
     }
@@ -279,7 +321,16 @@ impl RobloxClient {
         body: &serde_json::Value,
     ) -> Result<Option<Secret>> {
         let r = self
-            .send_with(self.cdn(), Method::POST, host, path, Some(body), &[], None)
+            .send_with(
+                self.cdn(),
+                Method::POST,
+                host,
+                path,
+                Some(body),
+                &[],
+                None,
+                false,
+            )
             .await?;
         Ok(new_session_cookie(r.headers()))
     }
@@ -312,7 +363,8 @@ impl RobloxClient {
         headers: &[(&str, &str)],
         cookie: Option<&Secret>,
     ) -> Result<reqwest::Response> {
-        self.send_with(self.http(), method, host, path, body, headers, cookie)
+        let http = self.http();
+        self.send_with(http, method, host, path, body, headers, cookie, true)
             .await
     }
 
@@ -326,6 +378,7 @@ impl RobloxClient {
         body: Option<&serde_json::Value>,
         headers: &[(&str, &str)],
         cookie: Option<&Secret>,
+        renew: bool,
     ) -> Result<reqwest::Response> {
         let base = self
             .base
@@ -375,6 +428,9 @@ impl RobloxClient {
                 .await
                 .map_err(|e| RobloxError::Network(e.without_url().to_string()))?;
             let status = resp.status();
+            if let Some(c) = cookie.filter(|_| renew && status != StatusCode::UNAUTHORIZED) {
+                self.note_renewed(c, resp.headers());
+            }
             // GET never carries the token, so a retry would only repeat the 403.
             if status == StatusCode::FORBIDDEN && !csrf_retried && method != Method::GET {
                 if let Some(t) = resp
