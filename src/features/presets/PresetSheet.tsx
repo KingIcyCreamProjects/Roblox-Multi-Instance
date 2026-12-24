@@ -201,7 +201,8 @@ function Editor({ start, isNew, close }: { start: Preset; isNew: boolean; close:
         save();
       }}
     >
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-8">
+      {/* a low window scrolls both halves together, or the account list would have no room left */}
+      <div className="fade-b -mx-2 grid min-h-0 flex-1 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] grid-rows-[minmax(20rem,1fr)] gap-8 overflow-y-auto px-2">
         <div className="flex min-h-0 flex-col gap-4">
           <label className="flex flex-col gap-1.5">
             <span className={headCls}>{t("pre.ed.name")}</span>

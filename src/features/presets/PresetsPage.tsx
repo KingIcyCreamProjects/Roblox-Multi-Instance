@@ -21,13 +21,13 @@ import { blank, PresetSheet } from "./PresetSheet";
 import { usePresetsStatus } from "./usePresets";
 import { Week } from "./Week";
 
-/** Up to three faces, then a number, in a fixed width: the names of all rows line up. */
+/** Up to three faces, then a number, in a fixed width: faces and names of all rows line up. */
 function Faces({ who }: { who: AccountView[] }) {
   const shown = who.slice(0, who.length > 3 ? 2 : 3);
   const more = who.length - shown.length;
   const ring = "rounded-full shadow-[0_0_0_2px_var(--glass)]";
   return (
-    <span aria-hidden className="flex w-20 shrink-0 items-center justify-center -space-x-2.5">
+    <span aria-hidden className="flex w-20 shrink-0 items-center -space-x-2.5">
       {shown.map((a) => (
         <span key={a.id} className={ring}>
           <Avatar a={a} size={34} round />
@@ -104,7 +104,11 @@ function Row({
         ? t("pre.next", { when: whenText(st.next) })
         : "";
   return (
-    <li data-hov className="relative flex items-center gap-4 rounded-control px-3 py-3.5">
+    // too narrow for one line: what it does now moves under the name
+    <li
+      data-hov
+      className="relative flex items-center gap-x-4 gap-y-1.5 rounded-control px-3 py-3.5 @max-[38rem]:flex-wrap"
+    >
       <Faces who={who} />
       <div className="min-w-0 flex-1">
         <p className="truncate text-14 font-semibold text-text-1">{p.name}</p>
@@ -117,7 +121,7 @@ function Row({
           </span>
         </p>
         {s.on && (
-          <p className="mt-1 flex items-center gap-2.5 text-12 text-text-3 tabular-nums">
+          <p className="mt-1 flex flex-wrap items-center gap-x-2.5 text-12 whitespace-nowrap text-text-3 tabular-nums">
             <Week days={s.days} />
             {s.stop
               ? t("pre.span", { from: clock(s.start), to: clock(s.stop) })
@@ -136,13 +140,19 @@ function Row({
           </p>
         )}
       </div>
-      <p className="shrink-0 text-right text-13 text-text-2 tabular-nums" role="status">
+      <p
+        role="status"
+        className={clsx(
+          "shrink-0 text-right text-13 text-text-2 tabular-nums @max-[38rem]:order-last @max-[38rem]:basis-full @max-[38rem]:pl-24 @max-[38rem]:text-left",
+          !now && "@max-[38rem]:hidden",
+        )}
+      >
         {on && (
           <i aria-hidden className="mr-2 inline-block size-2 rounded-full bg-online align-middle" />
         )}
         <span className={on ? "font-medium text-text-1" : undefined}>{now}</span>
         {on && st.until && (
-          <span className="block text-12 text-text-3">
+          <span className="block text-12 text-text-3 @max-[38rem]:ml-1.5 @max-[38rem]:inline">
             {t("pre.until", { t: clock(st.until.slice(11)) })}
           </span>
         )}
@@ -239,7 +249,7 @@ export function PresetsPage() {
       ) : !presets.length ? (
         <NoPresets onNew={add} none={!list.accounts.length} />
       ) : (
-        <ul className="-mx-3 flex flex-col gap-1" aria-label={t("pre.title")}>
+        <ul className="@container -mx-3 flex flex-col gap-1" aria-label={t("pre.title")}>
           <Glider hoverOnly />
           {presets.map((p) => (
             <Row
