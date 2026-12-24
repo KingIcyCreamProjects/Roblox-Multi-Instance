@@ -890,6 +890,7 @@ const CODE_TEXT: Record<string, MsgKey> = {
   VAULT_WAS_LOCKED: "err.vaultWasLocked",
   WRONG_PASSWORD: "vault.err.wrong",
   VAULT_DAMAGED: "vault.err.damaged",
+  VAULT_OTHER_PC: "vault.err.otherPc",
   PREVIEW_EXPIRED: "imp.expired",
   SIGNIN_BUSY: "signin.busy",
   UPDATE_BUSY: "settings.updateBusy",

@@ -382,7 +382,19 @@ fn quarantine(path: &Path, why: &str) -> LoadOutcome {
 
 /// Missing file -> defaults. Invalid file -> set aside, defaults. Unreadable -> defaults, read-only.
 pub fn load(path: &Path) -> LoadOutcome {
-    match std::fs::read(path) {
+    let mut read = std::fs::read(path);
+    // Held by a virus scan or a backup for a moment: ask again, or the whole session would run
+    // on defaults and save nothing.
+    for _ in 0..10 {
+        match &read {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                read = std::fs::read(path);
+            }
+            _ => break,
+        }
+    }
+    match read {
         // Notepad and Windows PowerShell can save a hand edit with a BOM.
         Ok(b) => match serde_json::from_slice::<Value>(crate::import::strip_bom(&b)) {
             Ok(v) if v.is_object() => outcome(normalize(&v), None, false),
@@ -719,6 +731,30 @@ mod tests {
         let o = load(&p);
         assert!(o.read_only && o.recovered.is_some());
         assert!(p.is_dir());
+    }
+
+    /// A virus scan or a backup program has the file for a moment while RMI starts.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_not_a_session_on_defaults() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        std::fs::write(&p, "{\"launch\":{\"delayMs\":4000}}").unwrap();
+        let hold = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&p)
+            .unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                drop(hold);
+            });
+            let o = load(&p);
+            assert!(!o.read_only && o.recovered.is_none());
+            assert_eq!(at(&o.value, "/launch/delayMs"), 4000);
+        });
     }
 
     #[test]

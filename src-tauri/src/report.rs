@@ -97,8 +97,10 @@ fn strip(mut s: String, names: Option<&Regex>) -> String {
     s
 }
 
-/// Everything RMI knows a person or a machine by.
-fn names(st: &AppState) -> Vec<String> {
+/// Everything RMI knows a person or a machine by, and how many accounts there are (`None`:
+/// locked). From one look at the vault: with two, an unlock in between would show the log with
+/// every name in it.
+fn names(st: &AppState) -> (Vec<String>, Option<usize>) {
     let mut out: Vec<String> = ["USERNAME", "USER", "COMPUTERNAME", "HOSTNAME"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())
@@ -121,7 +123,7 @@ fn names(st: &AppState) -> Vec<String> {
         let login = s.pointer("/startup/accounts").and_then(Value::as_str);
         out.extend(login.unwrap_or_default().split(',').map(Into::into));
     }
-    if let Some(v) = guard(&st.vault).as_ref() {
+    let accounts = guard(&st.vault).as_ref().map(|v| {
         let p = v.payload();
         for a in &p.accounts {
             out.extend([
@@ -133,10 +135,15 @@ fn names(st: &AppState) -> Vec<String> {
             ]);
         }
         out.extend(p.groups.iter().cloned());
+        p.accounts.len()
+    });
+    if accounts.is_some() {
+        // "Could not reach <computer>." and the like
+        out.extend(crate::remote::viewer::peer_names(st));
     }
     // "friend" is the name everybody starts with, and a word RMI's own lines are full of
     out.retain(|n| n != "friend");
-    out
+    (out, accounts)
 }
 
 /// Switches and numbers that are not as they come, as "launch.delayMs: 1000". No free text: it
@@ -214,8 +221,9 @@ fn system() -> String {
 }
 
 fn make(st: &AppState) -> Report {
-    let n = names_re(&names(st));
-    let locked = guard(&st.vault).is_none();
+    let (n, accounts) = names(st);
+    let n = names_re(&n);
+    let locked = accounts.is_none();
     let clean = |s: &str| scrub(s, n.as_ref());
     let mut info = vec![
         format!(
@@ -225,8 +233,8 @@ fn make(st: &AppState) -> Report {
         ),
         system(),
     ];
-    if let Some(v) = guard(&st.vault).as_ref() {
-        info.push(format!("Accounts: {}", v.payload().accounts.len()));
+    if let Some(n) = accounts {
+        info.push(format!("Accounts: {n}"));
     }
     let set = changed(&st.settings.lock().unwrap_or_else(|e| e.into_inner()));
     if !set.is_empty() {
@@ -342,6 +350,32 @@ mod tests {
             assert!(!r.contains(gone), "{given} -> {r}");
         }
         assert!(!scrub("Cookie: .ROBLOSECURITY=_|WARNING:-DO-NOT-SHARE", None).contains("SHARE"));
+    }
+
+    #[test]
+    fn paired_computers_are_names_too() {
+        let d = tempfile::tempdir().unwrap();
+        let paired = json!({ "paired": [{
+            "hash": "ab".repeat(32), "name": "Bobs Laptop", "pairedAt": "", "ip": "100.64.0.9"
+        }] });
+        std::fs::write(d.path().join("remote.json"), paired.to_string()).unwrap();
+        let st = crate::test_state(
+            d.path(),
+            crate::roblox::RobloxClient::new(crate::roblox::BaseUrls::prod()),
+        );
+        let line =
+            "2026-12-23 21:04:05.123 [ERROR] webview: remote_send: Could not reach Bobs Laptop.\n";
+        std::fs::write(st.paths.logs.join("rmi.log"), line).unwrap();
+        let r = make(&st);
+        assert_eq!((r.locked, r.log.len()), (false, 1));
+        // not the made line: other tests save single letters as secrets
+        let line = strip(line.into(), names_re(&names(&st).0).as_ref());
+        assert!(
+            line.trim_end().ends_with("Could not reach [name]."),
+            "{line}"
+        );
+        *st.vault.lock().unwrap() = None;
+        assert!(make(&st).log.is_empty());
     }
 
     #[test]

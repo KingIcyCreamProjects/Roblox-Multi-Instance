@@ -87,6 +87,10 @@ export const coreMessages = {
   "vault.kept1": "1 account keeps playing and still rejoins by itself. Everything else is locked.",
   "vault.err.wrong": "Wrong password.",
   "vault.err.damaged": "This vault file is damaged.",
+  "vault.err.otherPc":
+    "This vault only opens on the computer and user account that made it. Export it there, then import that file here.",
+  "vault.otherPc.new":
+    "To start new here, move vault.rmiv (one folder above the backups) somewhere else and open RMI again.",
   "vault.err.busy": "The vault is already being created.",
   "err.vaultLocked": "The vault is locked.",
   "err.vaultWasLocked": "The vault was locked.",

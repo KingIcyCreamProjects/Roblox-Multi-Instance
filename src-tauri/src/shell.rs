@@ -17,6 +17,8 @@ const MAX_ITEMS: usize = 10;
 /// Autostart passes this, so "Start minimized" only applies to login starts.
 pub const AUTOSTART_ARG: &str = "--autostart";
 const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// The tray icon waits this long at start: the page is up after about 0.3 s.
+const TRAY_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 const UPDATE_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
 /// Close-to-tray hint: none → due (window hidden to the tray, a toast there is lost) →
@@ -61,7 +63,6 @@ pub struct Model {
     pub favorites: Vec<(String, String)>,
 }
 
-static TRAY_LOCK: Mutex<()> = Mutex::new(());
 static LAST_MENU: Mutex<Option<(bool, Model)>> = Mutex::new(None);
 static REFRESH_DIRTY: AtomicBool = AtomicBool::new(false);
 static REFRESH_BUSY: AtomicBool = AtomicBool::new(false);
@@ -298,6 +299,19 @@ pub fn page_visible(w: &tauri::WebviewWindow, on: bool) {
     }
 }
 
+/// Nor that it is minimized: every animation, the wall's question each second and the picture of
+/// another computer went on behind the taskbar. Only on a change, so a resize of the window while
+/// it sits in the tray can't wake its page.
+pub fn on_resize(w: &Window) {
+    static MINIMIZED: AtomicBool = AtomicBool::new(false);
+    let Ok(now) = w.is_minimized() else { return };
+    if MINIMIZED.swap(now, Ordering::SeqCst) != now {
+        if let Some(w) = w.get_webview_window(w.label()) {
+            page_visible(&w, !now);
+        }
+    }
+}
+
 /// Unhide, unminimize and focus the main window; shows the pending close-to-tray hint.
 pub fn show_main(app: &AppHandle) {
     let Some(w) = app.get_webview_window("main") else {
@@ -435,7 +449,7 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
 /// Err: start-on-login could not be changed (the setting is put back to the real state).
 pub async fn on_settings(app: &AppHandle, patch: &Value) -> CmdResult<()> {
     if patch.get("tray").is_some() {
-        sync_tray(app);
+        queue_tray(app);
     }
     if patch.pointer("/ui/showUsernames").is_some() || patch.get("presets").is_some() {
         schedule_refresh(app); // favorites' labels, the presets
@@ -476,8 +490,18 @@ pub async fn on_settings(app: &AppHandle, patch: &Value) -> CmdResult<()> {
     Ok(())
 }
 
+/// `sync_tray` from any other thread.
+fn queue_tray(app: &AppHandle) {
+    let h = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || sync_tray(&h)) {
+        log::error!("tray icon failed: {e}");
+    }
+}
+
+/// Main thread only (that also makes it one at a time). Elsewhere building the icon waits for
+/// the main thread, and closing the window comes here too: with a lock between the two, both
+/// would wait for ever.
 fn sync_tray(app: &AppHandle) {
-    let _g = TRAY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match (flag(app, "/tray/enabled"), app.tray_by_id(TRAY)) {
         (true, None) => {
             if let Err(e) = create(app) {
@@ -659,11 +683,15 @@ pub fn init(app: &AppHandle) {
     let login = autostart && (!updated || still_starting);
     let minimized = (!updated || still_starting) && autostart && flag(app, "/startup/minimized");
     if !minimized {
-        // Show the window now and defer tray icon PNG decode/registration past `.setup()` so
-        // the message loop and WebView2 first paint start immediately.
         show_main(app);
-        let h_tray = app.clone();
-        let _ = app.run_on_main_thread(move || sync_tray(&h_tray));
+        // The tray icon holds the main thread 3 to 8 ms (longer while Explorer starts), and that
+        // thread hands the page its files: after the first paint. Not `run_on_main_thread` from
+        // here, that runs at once on this thread. A window closed before then makes it (`on_close`).
+        let h = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(TRAY_AFTER).await;
+            queue_tray(&h);
+        });
     } else {
         sync_tray(app);
         if app.tray_by_id(TRAY).is_none() {

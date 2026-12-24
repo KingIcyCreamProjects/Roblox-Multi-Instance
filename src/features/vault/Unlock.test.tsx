@@ -54,6 +54,19 @@ test("a Lock that cancels the unlock is not shown as an error", async () => {
   expect(screen.queryByText(t("vault.err.wrong"))).toBeNull();
 });
 
+test("a vault from another computer says so and shows the ways on", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(ipc, "call").mockRejectedValue(new Error("vault_unlock: VAULT_OTHER_PC"));
+  setup();
+  await user.type(await screen.findByLabelText(t("vault.password")), "anything");
+  await user.click(screen.getByRole("button", { name: t("vault.unlock") }));
+  expect(await screen.findByText(t("vault.err.otherPc"))).toBeInTheDocument();
+  expect(screen.getByText(t("vault.otherPc.new"))).toBeInTheDocument();
+  expect(
+    await screen.findByRole("button", { name: t("vault.damaged.restore") }),
+  ).toBeInTheDocument();
+});
+
 test("on a Mac the unlock that waits says what the password window wants", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
   vi.spyOn(ipc, "call").mockReturnValue(new Promise<never>(() => {}));

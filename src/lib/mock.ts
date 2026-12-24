@@ -154,6 +154,7 @@ type MockVault = {
   password: string | null;
   unlocked: boolean;
   damaged: boolean;
+  otherPc: boolean;
   remember: boolean;
   kept: number;
 };
@@ -162,6 +163,7 @@ const FRESH: MockVault = {
   password: null,
   unlocked: false,
   damaged: false,
+  otherPc: false,
   remember: false,
   kept: 0,
 };
@@ -533,6 +535,8 @@ if (import.meta.env.MODE !== "test") {
     };
   if (params.get("vault") === "damaged")
     vault = { ...FRESH, mode: "password", password: "password", damaged: true };
+  // the vault file of another computer: it never opens here
+  if (params.get("vault") === "otherpc") vault = { ...FRESH, mode: "os", otherPc: true };
   const q = Number(params.get("accounts"));
   resetAccountsMock(params.has("accounts") && Number.isFinite(q) && q >= 0 ? q : 14);
   mockFarm.rows = accounts.slice(0, Number(params.get("farm"))).map((a, i) => ({
@@ -1027,6 +1031,7 @@ export async function mockCall(cmd: string, args?: unknown): Promise<unknown> {
     case "vault_unlock": {
       const a = args as { password: string | null; remember: boolean };
       if (vault.damaged) throw "VAULT_DAMAGED";
+      if (vault.otherPc) throw "VAULT_OTHER_PC";
       if (vault.mode === "password" && a.password === null && !vault.remember)
         throw "Password required.";
       if (a.password !== null) reauth(a.password);
