@@ -93,6 +93,37 @@ test("a monitor with another scaling: the pictures move to the new pixels", asyn
   mm.mockRestore();
 });
 
+test("pictures the page asks for: one miss is no pause, and leaving ends them", async () => {
+  Object.assign(mockWall, { rate: 15, clients: [mockWall.clients[0]] });
+  const ctx = { drawImage: vi.fn() };
+  const get = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as never);
+  vi.stubGlobal("createImageBitmap", async () => ({ width: 8, height: 8, close: () => {} }));
+  // a picture, then nothing new, then a picture ...
+  const asked: number[] = [];
+  mockWall.frame = () => new ArrayBuffer(asked.push(performance.now()) % 2);
+  const { unmount } = open();
+  await waitFor(() => expect(asked.length).toBeGreaterThan(7), { timeout: 3000 });
+  expect(asked[7]! - asked[0]!).toBeLessThan(1000);
+  // nothing for long (minimized): only now and then
+  mockWall.frame = () => new ArrayBuffer(0 * asked.push(performance.now()));
+  await waitFor(() => expect(asked.at(-1)! - asked.at(-2)!).toBeGreaterThan(300), {
+    timeout: 3000,
+  });
+  unmount();
+  await waitFor(() => expect(mockWall.calls.at(-1)).toBe("wall_stop"));
+  delete mockWall.frame;
+  get.mockRestore();
+  vi.unstubAllGlobals();
+});
+
+test("a Mac that is too old hears about macOS", async () => {
+  Object.assign(mockWall, { rate: 15, note: "old" });
+  const os = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh; Intel Mac OS X");
+  open();
+  expect(await screen.findByText(t("wall.old.macos"))).toBeInTheDocument();
+  os.mockRestore();
+});
+
 test("privacy mode shows no picture and asks for none", async () => {
   await act(() => call("settings_set", { patch: { ui: { showUsernames: false } } }));
   try {

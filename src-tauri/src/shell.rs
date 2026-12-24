@@ -648,6 +648,44 @@ pub fn on_close(w: &Window, api: &tauri::CloseRequestApi) {
         return;
     }
     api.prevent_close();
+    #[cfg(target_os = "macos")]
+    if w.is_fullscreen().unwrap_or(false) {
+        return leave_full_screen(w.clone());
+    }
+    hide(w);
+}
+
+/// macOS gives a full-screen window a Space of its own, and leaves that behind black when the
+/// window is hidden there: out of full screen first, which takes about a second.
+#[cfg(target_os = "macos")]
+fn leave_full_screen(w: Window) {
+    if let Err(e) = w.set_fullscreen(false) {
+        log::warn!("leaving full screen failed: {e}");
+    }
+    tauri::async_runtime::spawn(async move {
+        // `is_fullscreen` says no at once; the window itself only once it is back
+        for _ in 0..30 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let at = w.clone();
+            let _ = w.run_on_main_thread(move || {
+                const FULL_SCREEN: usize = 1 << 14; // NSWindowStyleMaskFullScreen
+                let mask = at.ns_window().map_or(0, |p| {
+                    // SAFETY: RMI's own NSWindow, on the main thread.
+                    unsafe { objc2::msg_send![p.cast::<objc2::runtime::AnyObject>(), styleMask] }
+                });
+                let _ = tx.send(mask & FULL_SCREEN != 0);
+            });
+            if !rx.await.unwrap_or(false) {
+                break;
+            }
+        }
+        hide(&w);
+    });
+}
+
+fn hide(w: &Window) {
+    let app = w.app_handle();
     if let Err(e) = w.hide() {
         log::warn!("hide failed: {e}");
     } else if let Some(w) = app.get_webview_window("main") {

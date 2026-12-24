@@ -752,7 +752,7 @@ struct Scanner {
     /// Roblox processes at the last scan.
     pids: HashSet<u32>,
     /// Those of `pids` that `peek` found gone.
-    #[cfg(windows)]
+    #[cfg(not(target_os = "linux"))]
     ended: HashSet<u32>,
     /// Clients at their bot check at the last scan.
     checks: HashSet<u32>,
@@ -1633,13 +1633,14 @@ impl Scanner {
     /// in, so the scan that follows sees it all.
     fn peek(&mut self) -> bool {
         // Asks only the known clients: a list of every process twice a second took 3 % of a core.
-        // ponytail: Windows only; elsewhere a client that exits waits for the next scan.
-        #[cfg(windows)]
+        // ponytail: not on Linux, where a client that exits waits for the next scan.
+        #[cfg(not(target_os = "linux"))]
         {
-            let known = self.pids.iter().copied();
-            let ended: HashSet<u32> = known
-                .filter(|p| crate::platform::windows::ended(*p))
-                .collect();
+            #[cfg(target_os = "macos")]
+            let gone = |p: &u32| !crate::platform::macos::is_player(*p);
+            #[cfg(windows)]
+            let gone = |p: &u32| crate::platform::windows::ended(*p);
+            let ended: HashSet<u32> = self.pids.iter().copied().filter(gone).collect();
             // Once each: one that something still holds open stays in the list for a while.
             let news = !ended.is_subset(&self.ended);
             self.ended = ended;
@@ -1686,7 +1687,7 @@ pub async fn run(app: AppHandle, epoch: Arc<AtomicU64>, my: u64, wake: Arc<tokio
     let mut sc = Scanner {
         sys: System::new(),
         pids: HashSet::new(),
-        #[cfg(windows)]
+        #[cfg(not(target_os = "linux"))]
         ended: HashSet::new(),
         checks: HashSet::new(),
         tracks: HashMap::new(),

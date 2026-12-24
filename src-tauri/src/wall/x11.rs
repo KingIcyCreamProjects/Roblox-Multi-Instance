@@ -5,6 +5,7 @@
 use super::Seen;
 use crate::commands::CmdResult;
 use crate::platform::linux as l;
+use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyOrIdError;
@@ -27,6 +28,9 @@ struct Screen {
     /// `_NET_CLIENT_LIST_STACKING`, `_NET_ACTIVE_WINDOW`
     list: Atom,
     active: Atom,
+    /// The clients' windows as `clients` saw them last: (client, window).
+    seen: Vec<(u32, Window)>,
+    redirected: HashSet<Window>,
 }
 
 static SCREEN: Mutex<Option<Screen>> = Mutex::new(None);
@@ -50,6 +54,8 @@ impl Screen {
             root,
             list,
             active,
+            seen: vec![],
+            redirected: HashSet::new(),
         })
     }
 
@@ -85,17 +91,22 @@ impl Screen {
     }
 
     /// What `w` shows, as BGRA.
-    fn picture(&self, w: Window) -> Res<Option<(Vec<u8>, u32, u32)>> {
+    fn picture(&mut self, w: Window) -> Res<Option<(Vec<u8>, u32, u32)>> {
         if !self.visible(w)? {
             return Ok(None);
         }
         let (cw, ch) = self.size(w)?;
-        // asked again it is an error nobody waits for; it ends with this connection
-        self.x
-            .composite_redirect_window(w, Redirect::AUTOMATIC)?
-            .ignore_error();
+        // Once: the server keeps a note of every ask until this connection ends.
+        if self.redirected.insert(w) {
+            self.x
+                .composite_redirect_window(w, Redirect::AUTOMATIC)?
+                .ignore_error();
+        }
         let id = self.x.generate_id()?;
-        self.x.composite_name_window_pixmap(w, id)?.check()?;
+        if let Err(e) = self.x.composite_name_window_pixmap(w, id)?.check() {
+            self.redirected.remove(&w); // it closed; a later one may get its number
+            return Err(e.into());
+        }
         // ponytail: the whole window goes over the socket; scale it with XRender if that is slow
         let image = self
             .x
@@ -120,12 +131,12 @@ impl Screen {
 }
 
 /// Runs `f` on the connection to the X server, opened when it is needed. `None`: there is none.
-fn with<T>(f: impl FnOnce(&Screen) -> Res<T>) -> Option<T> {
+fn with<T>(f: impl FnOnce(&mut Screen) -> Res<T>) -> Option<T> {
     let mut g = SCREEN.lock().unwrap_or_else(PoisonError::into_inner);
     if g.is_none() {
         *g = Screen::open();
     }
-    match f(g.as_ref()?) {
+    match f(g.as_mut()?) {
         Ok(v) => Some(v),
         // one window that just closed
         Err(ReplyOrIdError::X11Error(_)) => None,
@@ -157,12 +168,12 @@ pub fn clients() -> Vec<Seen> {
         return vec![];
     }
     let wins = with(|s| {
-        let wins = windows(s, &all)?;
-        let see = |(c, w)| {
+        s.seen = windows(s, &all)?;
+        let see = |&(c, w): &(u32, Window)| {
             let (w, h) = (s.size(w).ok()?, s.visible(w).ok()?);
             Some((c, w, h))
         };
-        Ok(wins.into_iter().filter_map(see).collect::<Vec<_>>())
+        Ok(s.seen.iter().filter_map(see).collect::<Vec<_>>())
     })
     .unwrap_or_default();
     let front = wins.iter().find(|w| w.2).map(|w| w.0);
@@ -187,10 +198,11 @@ pub fn clients() -> Vec<Seen> {
 }
 
 pub fn frame(pid: u32, width: u32) -> Option<Vec<u8>> {
-    let all = l::running();
+    // `clients` looks for the windows once a second: not again for every picture, that reads
+    // every process of the computer
     let (px, w, h) = with(|s| {
-        let at = windows(s, &all)?.into_iter().find(|w| w.0 == pid);
-        at.map_or(Ok(None), |w| s.picture(w.1))
+        let at = s.seen.iter().find(|w| w.0 == pid).map(|w| w.1);
+        at.map_or(Ok(None), |w| s.picture(w))
     })??;
     super::jpeg(px, w, h, width)
 }

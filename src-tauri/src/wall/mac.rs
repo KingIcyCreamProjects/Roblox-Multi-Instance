@@ -1,5 +1,5 @@
 //! macOS: ScreenCaptureKit (12.3 and newer), one stream per client. The page asks for the
-//! pictures; a stream nobody asks for ends by itself.
+//! pictures; `watch` ends a stream nobody asks for.
 //!
 //! The framework is opened while RMI runs, not linked: on an older macOS RMI would not start.
 
@@ -20,7 +20,7 @@ use std::ffi::{c_void, CStr};
 use std::panic::AssertUnwindSafe;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 pub const RATE: Option<u32> = Some(FPS as u32);
@@ -104,10 +104,6 @@ define_class!(
             let mut p = lock(self.ivars());
             p.heard = Instant::now();
             p.latest = new.or(p.latest.take());
-            if p.asked.elapsed() > DEAD {
-                // the page is gone without a word; not here: ending a stream waits for this queue
-                std::thread::spawn(stop);
-            }
         }
     }
 );
@@ -152,22 +148,56 @@ unsafe impl Send for Sent {}
 struct Stream {
     stream: Sent,
     /// The stream keeps no reference to it.
-    _output: Retained<Output>,
+    output: Retained<Output>,
     picture: Arc<Mutex<Picture>>,
     width: u32,
+    /// The window it was made for: number and size.
+    of: (u32, (u32, u32)),
 }
 // SAFETY: as `Sent`; `Output` holds nothing but an `Arc<Mutex>`.
 unsafe impl Send for Stream {}
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        let none: Option<&Block<dyn Fn(*mut AnyObject)>> = None;
+        // a picture may be on its way into the output on another thread: both stay until macOS
+        // says that it is done
+        let hold = (self.stream.0.clone(), self.output.clone());
+        let done = RcBlock::new(move |_err: *mut AnyObject| {
+            let _still_there = &hold;
+        });
         // SAFETY: a live SCStream; ending one that already ended is only an error for the handler.
-        unsafe { msg_send![&*self.stream.0, stopCaptureWithCompletionHandler: none] }
+        unsafe { msg_send![&*self.stream.0, stopCaptureWithCompletionHandler: &*done] }
     }
 }
 
-static STREAMS: Mutex<Option<HashMap<u32, Stream>>> = Mutex::new(None);
+#[derive(Default)]
+struct Wall {
+    /// By the client's pid.
+    streams: HashMap<u32, Stream>,
+    /// `watch` runs.
+    watched: bool,
+}
+
+static WALL: LazyLock<Mutex<Wall>> = LazyLock::new(Default::default);
+
+/// Ends the streams nobody asks for: a page that is hidden or gone may not say so, and macOS
+/// shows its recording sign as long as one runs. Not from `arrived`: a window that is minimized or
+/// stands still brings nothing. Its thread ends with the last stream.
+fn watch() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let mut wall = lock(&WALL);
+        let unasked = |s: &Stream| lock(&s.picture).asked.elapsed() > DEAD;
+        let old: Vec<_> = wall.streams.extract_if(|_, s| unasked(s)).collect();
+        wall.watched = !wall.streams.is_empty();
+        let more = wall.watched;
+        drop(wall);
+        drop(old); // out of the lock: ending a stream may wait for its queue
+        if !more {
+            return;
+        }
+    });
+}
 
 /// A class of ScreenCaptureKit. `None`: this macOS is older.
 fn class(name: &CStr) -> Option<&'static AnyClass> {
@@ -180,10 +210,12 @@ fn class(name: &CStr) -> Option<&'static AnyClass> {
     AnyClass::get(name)
 }
 
+/// Every window at the last look, by its number.
+static KNOWN: Mutex<Vec<(u32, Sent)>> = Mutex::new(vec![]);
+
 /// ScreenCaptureKit's name for window `id`. macOS takes its time for the list, so one list serves
 /// every window on it: ids are never used twice.
 fn shareable(id: u32) -> Option<Retained<AnyObject>> {
-    static KNOWN: Mutex<Vec<(u32, Sent)>> = Mutex::new(vec![]);
     let mut known = lock(&KNOWN);
     if !known.iter().any(|w| w.0 == id) {
         *known = every_window()?;
@@ -274,9 +306,10 @@ fn start(at: &Window, width: u32) -> Option<Stream> {
     };
     Some(Stream {
         stream: Sent(stream),
-        _output: output,
+        output,
         picture,
         width,
+        of: (at.id, at.size),
     })
 }
 
@@ -286,12 +319,10 @@ pub fn frame(pid: u32, width: u32) -> Option<Vec<u8>> {
         return None; // starting a stream would make macOS ask
     }
     let picture = {
-        let mut all = lock(&STREAMS);
-        let all = all.get_or_insert_default();
-        let had = all.get(&pid);
+        let mut wall = lock(&WALL);
         let fits = |s: &Stream| s.width == width && lock(&s.picture).heard.elapsed() < DEAD;
-        if !had.is_some_and(fits) {
-            all.remove(&pid);
+        if !wall.streams.get(&pid).is_some_and(fits) {
+            wall.streams.remove(&pid);
             let at = m::is_player(pid).then(|| windows(EVERY).into_iter().find(|w| w.pid == pid));
             let at = at??;
             // an error macOS throws would end RMI
@@ -299,9 +330,12 @@ pub fn frame(pid: u32, width: u32) -> Option<Vec<u8>> {
             if let Err(e) = &new {
                 log::debug!("wall: no picture: {e:?}");
             }
-            all.insert(pid, new.ok()??);
+            wall.streams.insert(pid, new.ok()??);
+            if !std::mem::replace(&mut wall.watched, true) {
+                watch();
+            }
         }
-        all.get(&pid)?.picture.clone()
+        wall.streams.get(&pid)?.picture.clone()
     };
     let new = {
         let mut p = lock(&picture);
@@ -314,7 +348,7 @@ pub fn frame(pid: u32, width: u32) -> Option<Vec<u8>> {
 
 pub fn stop() {
     // out of the lock: ending a stream may wait for its queue
-    let all = lock(&STREAMS).take();
+    let all = std::mem::take(&mut lock(&WALL).streams);
     drop(all);
 }
 
@@ -384,10 +418,16 @@ fn windows(which: u32) -> Vec<Window> {
 
 pub fn clients() -> Vec<Seen> {
     let all = m::trackers();
-    if let Some(s) = lock(&STREAMS).as_mut() {
-        s.retain(|pid, _| all.iter().any(|p| p.0 == *pid));
-    }
     let wins = windows(EVERY);
+    // The client is gone, or its window has another size, or is another one: a stream keeps the
+    // shape it began with. The page's next question starts a new one.
+    let same = |s: &Stream| wins.iter().any(|w| (w.id, w.size) == s.of);
+    let old: Vec<_> = lock(&WALL)
+        .streams
+        .extract_if(|pid, s| !all.iter().any(|p| p.0 == *pid) || !same(s))
+        .collect();
+    lock(&KNOWN).retain(|w| old.iter().all(|(_, s)| s.of.0 != w.0));
+    drop(old);
     let is = |w: &Window| all.iter().any(|p| p.0 == w.pid);
     let front = windows(ON_SCREEN).into_iter().find(is).map(|w| w.pid);
     all.iter()
