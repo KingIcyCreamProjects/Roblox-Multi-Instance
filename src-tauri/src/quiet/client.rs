@@ -214,10 +214,11 @@ fn job_for(process: HANDLE, pid: u32, keeper: u32) -> Option<Handle> {
         if job.0.is_null() {
             return fail("no job");
         }
+        // Full power until it is quiet again: a cap can be left from before RMI crashed, or from
+        // a client that ended while quiet and had the same pid.
+        cap(job.0, None);
         let mut inside = 0;
         if IsProcessInJob(process, job.0, &mut inside) != 0 && inside != 0 {
-            // from before RMI crashed: full power until it is quiet again
-            cap(job.0, None);
             eco(process, false);
             return Some(job);
         }
@@ -255,16 +256,13 @@ fn job_for(process: HANDLE, pid: u32, keeper: u32) -> Option<Handle> {
 pub fn release(pid: u32) -> bool {
     // SAFETY: NUL-terminated name; handles checked and closed by `Handle`.
     unsafe {
-        let job = Handle(OpenJobObjectW(JOB_SET, 0, job_name(pid).as_ptr()));
-        if job.0.is_null() {
-            return false;
-        }
-        cap(job.0, None);
+        // also without a job: a client nobody could cap still got the slow cores
         let p = Handle(OpenProcess(PROCESS_SET_INFORMATION, 0, pid));
         if !p.0.is_null() {
             eco(p.0, false);
         }
-        true
+        let job = Handle(OpenJobObjectW(JOB_SET, 0, job_name(pid).as_ptr()));
+        !job.0.is_null() && cap(job.0, None)
     }
 }
 
@@ -311,6 +309,80 @@ pub fn sounds() -> windows::core::Result<Vec<(u32, ISimpleAudioVolume)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
+    use windows_sys::Win32::System::Threading::GetProcessInformation;
+
+    /// A program without a window that waits for its input to end.
+    fn idle_program() -> std::process::Child {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("findstr")
+            .arg("x")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap()
+    }
+
+    fn capped(job: HANDLE) -> bool {
+        // SAFETY: zeroed out struct, sized as passed.
+        unsafe {
+            let mut i: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION = zeroed();
+            let size = size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32;
+            let what = JobObjectCpuRateControlInformation;
+            let ok = QueryInformationJobObject(
+                job,
+                what,
+                (&raw mut i).cast(),
+                size,
+                std::ptr::null_mut(),
+            );
+            assert_ne!(ok, 0);
+            i.ControlFlags != 0
+        }
+    }
+
+    fn on_slow_cores(pid: u32) -> bool {
+        // SAFETY: a checked handle; zeroed out struct, sized as passed.
+        unsafe {
+            let p = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
+            let mut s: PROCESS_POWER_THROTTLING_STATE = zeroed();
+            s.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+            let size = size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32;
+            let ok = GetProcessInformation(p.0, ProcessPowerThrottling, (&raw mut s).cast(), size);
+            assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+            s.StateMask != 0
+        }
+    }
+
+    /// Windows gives a pid out again, and the job of the client that had it is still held.
+    #[test]
+    fn a_new_client_never_starts_with_the_cap_of_an_old_one() {
+        let mut p = idle_program();
+        // SAFETY: NUL-terminated name; the handle is closed by `Handle`.
+        let old = Handle(unsafe { CreateJobObjectW(std::ptr::null(), job_name(p.id()).as_ptr()) });
+        assert!(cap(old.0, Some(0.2)) && capped(old.0));
+        let c = Client::open(p.id(), Some(std::process::id())).unwrap();
+        assert!(!c.job.0.is_null(), "it did get its job");
+        assert!(!capped(c.job.0));
+        p.kill().unwrap();
+        p.wait().unwrap();
+    }
+
+    /// Without multi-instance nobody keeps a job: the slow cores are all there is to take off.
+    #[test]
+    fn a_client_without_a_job_is_let_go_too() {
+        let mut p = idle_program();
+        let mut c = Client::open(p.id(), None).unwrap();
+        c.cores = Some(1.0);
+        c.hush(false);
+        assert!(on_slow_cores(p.id()));
+        // RMI crashed here
+        assert!(!release(p.id()), "there was no cap");
+        assert!(!on_slow_cores(p.id()));
+        p.kill().unwrap();
+        p.wait().unwrap();
+    }
 
     #[test]
     fn a_quiet_client_keeps_part_of_what_it_used() {
