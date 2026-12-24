@@ -1,9 +1,9 @@
 //! Background work (spec §5.4, §6.6): presence polling, session validation, headshot cache.
 //! Loops idle while the vault is locked; results are dropped if a lock happened mid-flight.
 
-use super::cmds::{emit_changed, thumb_file};
+use super::cmds::{emit_changed, mutate, thumb_file};
 use super::{map_presence, now_iso, session_of, set_session, SessionState};
-use crate::commands::{blocking, guard, Gen};
+use crate::commands::{blocking, guard, CmdResult, Gen};
 use crate::roblox::{
     api::{games, presence, thumbnails, users},
     RobloxClient, RobloxError, Secret,
@@ -31,7 +31,52 @@ fn unlocked(st: &AppState) -> bool {
 
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(presence_loop(app.clone()));
-    tauri::async_runtime::spawn(validate_loop(app));
+    tauri::async_runtime::spawn(validate_loop(app.clone()));
+    tauri::async_runtime::spawn(renew_loop(app));
+}
+
+/// Saves the session cookies Roblox renews (`RobloxClient::take_renewed`). Parked until one
+/// arrives.
+async fn renew_loop(app: AppHandle) {
+    let roblox = app.state::<AppState>().roblox.clone();
+    loop {
+        roblox.wait_renewed().await;
+        // The replies of one round land together: one save. A session check still running gives
+        // its verdict on the cookie it sent, so that one stays until it is done.
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if !app.state::<AppState>().accounts.validating.load(SeqCst) {
+                break;
+            }
+        }
+        match blocking(&app, save_renewed).await {
+            Ok(0) => {}
+            Ok(n) => log::info!("Roblox renewed the session of {n} account(s)"),
+            Err(e) => log::info!("renewed sessions not saved, the old ones still work: {e}"),
+        }
+    }
+}
+
+/// Puts each renewed cookie in place of the one it was sent for (an account that signed in
+/// again meanwhile keeps its own). How many changed.
+fn save_renewed(st: &AppState) -> CmdResult<usize> {
+    let start = Gen::now(&st.lock_gen);
+    let list = st.roblox.take_renewed();
+    if list.is_empty() {
+        return Ok(0);
+    }
+    mutate(st, start, |p| {
+        let mut n = 0;
+        for (sent, new) in &list {
+            for s in p.secrets.values_mut() {
+                if s.cookie.as_str() == sent.expose() {
+                    s.cookie = zeroize::Zeroizing::new(new.expose().to_owned());
+                    n += 1;
+                }
+            }
+        }
+        Ok(n)
+    })
 }
 
 /// Remaining time until `last + interval`, or `Duration::ZERO` when due now.
@@ -724,6 +769,96 @@ mod tests {
         assert_eq!(super::fetch_headshots(&st).await, (false, true));
         BLOCKED.store(true, SeqCst);
         assert_eq!(super::fetch_headshots(&st).await, (false, false));
+    }
+
+    /// Roblox may send a new session cookie with any reply and refuses the old one later.
+    #[tokio::test]
+    async fn renewed_cookies_are_saved_for_the_account_that_sent_the_old_one() {
+        use super::save_renewed;
+        use crate::accounts::{cmds::mutate, tests::cookie, upsert, Identity};
+        use crate::commands::{guard, Gen};
+        use axum::{http::header::SET_COOKIE, routing::post, Json};
+        let (old, mid, new) = (cookie("old"), cookie("mid"), cookie("new"));
+        let (o, m, n) = (old.clone(), mid.clone(), new.clone());
+        // every reply renews: old -> mid with the CSRF 403, mid -> new, new stays
+        let renew = move |h: &HeaderMap| {
+            let c = h.get("cookie").unwrap().to_str().unwrap();
+            let next = if c.contains(&o) { &m } else { &n };
+            [(SET_COOKIE, format!(".ROBLOSECURITY={next}; HttpOnly"))]
+        };
+        let r2 = renew.clone();
+        let app = Router::new()
+            .route(
+                "/v1/authentication-ticket",
+                post(move |h: HeaderMap| async move {
+                    let t = [("x-csrf-token", "tok")];
+                    if h.contains_key("x-csrf-token") {
+                        ([("rbx-authentication-ticket", "T")], StatusCode::OK).into_response()
+                    } else {
+                        (StatusCode::FORBIDDEN, renew(&h), t).into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v1/users/authenticated",
+                get(move |h: HeaderMap| async move {
+                    let u = serde_json::json!({"id": 1, "name": "a", "displayName": "A"});
+                    (r2(&h), Json(u))
+                }),
+            )
+            .route(
+                "/v1/logoutfromallsessionsandreauthenticate",
+                post(|| async { [(SET_COOKIE, ".ROBLOSECURITY=; expires=Thu, 01 Jan 1970")] }),
+            );
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::test_state(d.path(), crate::roblox::mock(app).await);
+        let add = |uid, c: &str| {
+            let who = Identity {
+                user_id: uid,
+                username: format!("u{uid}"),
+                display_name: String::new(),
+            };
+            let c = zeroize::Zeroizing::new(c.to_owned());
+            mutate(&st, Gen::now(&st.lock_gen), |p| {
+                Ok(upsert(p, &who, Some(c), None).1)
+            })
+            .unwrap()
+        };
+        let (a, b) = (add(1, &old), add(2, &cookie("other")));
+        let saved = |id: &str| {
+            let g = guard(&st.vault);
+            let p = g.as_ref().unwrap().payload();
+            let at = p.accounts.iter().find(|x| x.id == id).unwrap().cookie_at;
+            (p.secrets[id].cookie.to_string(), at)
+        };
+        let before = (saved(&a), saved(&b));
+        assert_eq!(save_renewed(&st), Ok(0));
+
+        let ck = Secret::new(old.as_str());
+        crate::roblox::api::auth::ticket(&st.roblox, &ck)
+            .await
+            .unwrap();
+        users::authenticated(&st.roblox, &Secret::new(mid.as_str()))
+            .await
+            .unwrap();
+        users::authenticated(&st.roblox, &Secret::new(new.as_str()))
+            .await
+            .unwrap();
+        assert_eq!(save_renewed(&st), Ok(2), "old -> mid -> new, in order");
+        assert_eq!(saved(&a).0, new);
+        assert!(saved(&a).1 > before.0 .1, "account sync sends the new one");
+        assert_eq!(saved(&b), before.1, "nobody else's cookie changes");
+        assert_eq!(save_renewed(&st), Ok(0));
+
+        // a cleared cookie is no new one, and a lock drops what was not saved yet
+        crate::roblox::api::account::signout_others(&st.roblox, &Secret::new(new.as_str()))
+            .await
+            .unwrap();
+        assert!(st.roblox.take_renewed().is_empty());
+        users::authenticated(&st.roblox, &ck).await.unwrap();
+        st.roblox.clear_csrf();
+        assert_eq!(save_renewed(&st), Ok(0));
+        assert_eq!(saved(&a).0, new);
     }
 
     #[test]
