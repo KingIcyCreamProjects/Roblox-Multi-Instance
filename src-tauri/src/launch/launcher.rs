@@ -1609,6 +1609,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_private_server_is_remembered_until_a_launch_elsewhere() {
+        let d = tempfile::tempdir().unwrap();
+        let h = host(d.path(), "L1p", "good", serde_json::json!({}), false).await;
+        let link = "https://www.roblox.com/games/5?privateServerLinkCode=abc";
+        let kept = || {
+            let last = account(&h, "L1p").last_private;
+            let g = guard(&h.st().vault);
+            let all = &g.as_ref().unwrap().payload().private_servers;
+            (last, all.iter().map(|s| s.link.clone()).collect::<Vec<_>>())
+        };
+        let go = |to: &'static str| {
+            let h = h.clone();
+            async move { launch_one(&h, &CancellationToken::new(), "b", "L1p", &bar(to), false).await }
+        };
+        go(link).await.unwrap();
+        assert_eq!(kept(), (Some(link.into()), vec![link.into()]));
+        go("5").await.unwrap();
+        assert_eq!(kept(), (None, vec![link.into()]));
+    }
+
+    #[tokio::test]
     async fn expired_session_fails_and_marks_account() {
         let d = tempfile::tempdir().unwrap();
         let h = host(d.path(), "L2", "bad", serde_json::json!({}), false).await;

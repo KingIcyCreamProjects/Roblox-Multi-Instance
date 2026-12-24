@@ -1968,10 +1968,9 @@ fn restore_impl(
     }
     store::write_atomic(&c.vault, &bytes, Backup::Skip).map_err(verr)?;
     vault::cache_remove(&c.cache);
-    log::warn!(
-        "damaged vault replaced from backup; old file kept as {}",
-        keep.display()
-    );
+    if keep.exists() {
+        log::warn!("the damaged vault is kept as {}", keep.display());
+    }
     Ok(())
 }
 
