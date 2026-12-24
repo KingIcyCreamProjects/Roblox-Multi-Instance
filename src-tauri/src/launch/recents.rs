@@ -3,7 +3,11 @@
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{collections::HashSet, path::Path, sync::Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Mutex,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +108,28 @@ pub fn list(path: &Path, max: usize) -> Vec<Recent> {
 
 pub fn push(path: &Path, r: Recent, max: usize) -> std::io::Result<()> {
     edit_key(path, "recents", |v| push_into(v, r, max))
+}
+
+/// It has no picture, or only the square icon that RMI saved up to 1.4.0.
+pub fn small(r: &Recent) -> bool {
+    r.thumbnail.as_ref().is_none_or(|t| t.contains("/150/150/"))
+}
+
+/// Gives those entries the picture in `found` (by placeId). Returns how many changed.
+pub fn fill_thumbnails(path: &Path, found: &HashMap<u64, String>) -> std::io::Result<usize> {
+    edit_key(path, "recents", |v: &mut Vec<Recent>| {
+        let mut n = 0;
+        for r in v.iter_mut().filter(|r| small(r)) {
+            if let Some(t) = found
+                .get(&r.place_id)
+                .filter(|t| r.thumbnail.as_ref() != Some(*t))
+            {
+                r.thumbnail = Some(t.clone());
+                n += 1;
+            }
+        }
+        n
+    })
 }
 
 pub fn clear(path: &Path) -> std::io::Result<()> {
@@ -278,6 +304,31 @@ mod tests {
         let mut v = vec![r(1, "c"), r(2, "a")];
         push_into(&mut v, r(3, "b"), 5);
         assert_eq!(v, vec![r(1, "c"), r(3, "b"), r(2, "a")]);
+    }
+
+    #[test]
+    fn small_pictures_become_wide_ones() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("library.json");
+        let with = |place, t: &str| Recent {
+            thumbnail: Some(t.into()),
+            ..r(place, "t")
+        };
+        let icon = "https://tr.rbxcdn.com/x/150/150/Image/Png/noFilter";
+        let wide = "https://tr.rbxcdn.com/x/768/432/Image/Png/noFilter";
+        for x in [r(1, "t"), with(2, icon), with(3, wide), with(4, icon)] {
+            push(&p, x, 9).unwrap();
+        }
+        let found = HashMap::from([(1, wide), (2, wide), (3, "new"), (4, icon)]);
+        let found = found.into_iter().map(|(k, v)| (k, v.to_owned())).collect();
+        assert_eq!(fill_thumbnails(&p, &found).unwrap(), 2);
+        assert_eq!(fill_thumbnails(&p, &found).unwrap(), 0);
+        let small: Vec<u64> = list(&p, 9)
+            .iter()
+            .filter(|r| small(r))
+            .map(|r| r.place_id)
+            .collect();
+        assert_eq!(small, [4], "a game without a wide picture keeps its icon");
     }
 
     #[test]

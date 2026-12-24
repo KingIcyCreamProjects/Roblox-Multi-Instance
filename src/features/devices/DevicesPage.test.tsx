@@ -66,6 +66,8 @@ test("lists tailnet computers with their state and the right buttons", async () 
   }
   const names = screen.getAllByRole("listitem").map((li) => li.querySelector("p")!.textContent);
   expect(names.slice(-3)).toEqual(["nas", "phone", "tablet"]);
+  // a computer is often named after a person: privacy mode blurs it
+  for (const n of names) expect(screen.getByText(n)).toHaveAttribute("data-pii");
   const phone = await row("phone");
   expect(phone).toHaveTextContent(t("dev.offline"));
   expect(within(phone).queryByRole("button")).toBeNull();

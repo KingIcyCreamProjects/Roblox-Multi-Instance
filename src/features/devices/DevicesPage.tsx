@@ -358,7 +358,7 @@ export function DevicesPage() {
                 </span>
                 {asking === p.ip ? (
                   <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
-                    <span role="status" className="mr-auto min-w-0 text-13 text-text-2">
+                    <span data-pii role="status" className="mr-auto min-w-0 text-13 text-text-2">
                       {t("dev.removeAsk", { name: label(p) })}
                     </span>
                     <Button
@@ -399,7 +399,9 @@ export function DevicesPage() {
                 ) : (
                   <>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-14 font-medium text-text-1">{label(p)}</p>
+                      <p data-pii className="truncate text-14 font-medium text-text-1">
+                        {label(p)}
+                      </p>
                       <p id={`peer-${p.ip}`} className="text-13 text-text-3 tabular-nums">
                         {t(statusKey(p, data.checking))}
                         {onPeerCount > 0 && (

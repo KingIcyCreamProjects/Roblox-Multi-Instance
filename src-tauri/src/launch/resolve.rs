@@ -115,6 +115,8 @@ pub struct PlaceInfo {
     pub universe_id: u64,
     pub name: String,
     pub icon: Option<String>,
+    /// The game's 16:9 picture (Home shows it big).
+    pub wide: Option<String>,
     pub playing: Option<u64>,
 }
 
@@ -180,9 +182,10 @@ pub async fn place_info(c: &RobloxClient, place_id: u64) -> Result<PlaceInfo, Ro
     }
     let universe_id = universe_of_cached(c, place_id).await?;
     let unis = [universe_id];
-    let (info_res, icon_res) = tokio::join!(
+    let (info_res, icon_res, wide) = tokio::join!(
         games::by_universe(c, &unis),
         thumbnails::game_icon(c, universe_id),
+        thumbnails::game_thumbs(c, &unis),
     );
     let g = info_res?
         .into_iter()
@@ -201,6 +204,7 @@ pub async fn place_info(c: &RobloxClient, place_id: u64) -> Result<PlaceInfo, Ro
         universe_id,
         name: g.name,
         icon,
+        wide: wide.ok().and_then(|mut w| w.remove(&universe_id)),
         playing: g.playing,
     };
     store(&PLACES, k, p.clone(), TTL);
@@ -818,6 +822,7 @@ mod tests {
             universe_id: 3,
             name: "Doors".into(),
             icon: Some("i".into()),
+            wide: None,
             playing: Some(4),
         };
         let ok = place_preview("place", 5, Ok(info));
@@ -1010,6 +1015,12 @@ mod tests {
                 get(|| async {
                     Json(json!({"data": [{"targetId": 888123, "state": "Completed", "imageUrl": "https://tr.rbxcdn.com/i.png"}]}))
                 }),
+            )
+            .route(
+                "/v1/games/multiget/thumbnails",
+                get(|| async {
+                    Json(json!({"data": [{"universeId": 888123, "thumbnails": [{"targetId": 1, "state": "Completed", "imageUrl": "https://tr.rbxcdn.com/w.png"}]}]}))
+                }),
             );
         let c = crate::roblox::mock(app).await;
         let u1 = universe_of_cached(&c, 777123).await.unwrap();
@@ -1018,6 +1029,7 @@ mod tests {
         assert_eq!((u1, u2, info.universe_id), (888123, 888123, 888123));
         assert_eq!(info.name, "Cached Place");
         assert_eq!(info.icon.as_deref(), Some("https://tr.rbxcdn.com/i.png"));
+        assert_eq!(info.wide.as_deref(), Some("https://tr.rbxcdn.com/w.png"));
         assert_eq!(
             hits.load(SeqCst),
             1,

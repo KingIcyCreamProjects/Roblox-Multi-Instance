@@ -148,7 +148,9 @@ function Items({ M, a, selected }: { M: M; a: AccountView; selected: boolean }) 
             )}
             {places.map((p) => (
               <M.Item key={p.ip} className={item} onSelect={() => void sendTo(targets, p)}>
-                <span className="flex-1 truncate">{p.device}</span>
+                <span data-pii className="flex-1 truncate">
+                  {p.device}
+                </span>
               </M.Item>
             ))}
           </>,
@@ -159,7 +161,7 @@ function Items({ M, a, selected }: { M: M; a: AccountView; selected: boolean }) 
         </M.Item>
       ) : (
         <M.Item className={item} onSelect={() => void sendTo(targets, places[0])}>
-          {t("elsewhere.runOnDevice", { device: places[0].device })}
+          <span data-pii>{t("elsewhere.runOnDevice", { device: places[0].device })}</span>
         </M.Item>
       )}
       <M.Item className={item} onSelect={() => play(ids)}>

@@ -827,7 +827,7 @@ async fn push_recent<H: Host>(h: H, pid: u64, now: String, max: usize) {
         name: info
             .as_ref()
             .map_or_else(|| format!("Place {pid}"), |i| i.name.clone()),
-        thumbnail: info.and_then(|i| i.icon),
+        thumbnail: info.and_then(|i| i.wide.or(i.icon)),
         last_played_at: now,
     };
     match blocking(&h, move |st| recents::push(&library(st), r, max)).await {
@@ -1215,7 +1215,7 @@ pub async fn destination_resolve(
 
 #[tauri::command]
 pub async fn recents_list(app: AppHandle) -> CmdResult<Vec<Recent>> {
-    blocking(&app, |st| {
+    let list = blocking(&app, |st| {
         let max = num(
             &st.settings.lock().unwrap_or_else(PoisonError::into_inner),
             "/recents/max",
@@ -1228,7 +1228,10 @@ pub async fn recents_list(app: AppHandle) -> CmdResult<Vec<Recent>> {
         })
     })
     .await?
-    .map_err(|e| format!("Could not read recents: {e}"))
+    .map_err(|e| format!("Could not read recents: {e}"))?;
+    let small = list.iter().filter(|r| recents::small(r));
+    crate::discover::fill_thumbnails(&app, small.map(|r| r.place_id).collect());
+    Ok(list)
 }
 
 #[tauri::command]

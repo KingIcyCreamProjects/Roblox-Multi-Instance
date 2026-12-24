@@ -862,7 +862,7 @@ function Single({
           </span>
         </p>
         {where && (
-          <p className="mt-0.5 truncate text-12 text-text-3">
+          <p data-pii className="mt-0.5 truncate text-12 text-text-3">
             {t("elsewhere.runningOn", { device: where.device })}
           </p>
         )}

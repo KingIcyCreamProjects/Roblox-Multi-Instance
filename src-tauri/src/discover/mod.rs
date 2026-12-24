@@ -1201,11 +1201,12 @@ fn clean_link(l: Option<&str>) -> CmdResult<Option<String>> {
 #[tauri::command]
 pub async fn favorites_list(app: AppHandle) -> CmdResult<Vec<Favorite>> {
     let list = on_library(&app, favorites::list).await?;
-    fill_thumbnails(&app, &list);
+    let none = list.iter().filter(|f| f.thumbnail.is_none());
+    fill_thumbnails(&app, none.map(|f| f.place_id).collect());
     Ok(list)
 }
 
-/// When each favorite's image was last looked up: a failed lookup caches nothing, so without
+/// When each game's image was last looked up: a failed lookup caches nothing, so without
 /// this every `favorites_list` would ask Roblox again for every favorite without an image.
 static THUMB_TRIED: LazyLock<Mutex<HashMap<u64, std::time::Instant>>> =
     LazyLock::new(Default::default);
@@ -1232,14 +1233,9 @@ fn due(
         .collect()
 }
 
-/// Favorites are saved without an image (adding must not wait on Roblox). Fetch missing ones
-/// in chunks in the background, save them, and tell the UI.
-fn fill_thumbnails(app: &AppHandle, list: &[Favorite]) {
-    let mut places: Vec<u64> = list
-        .iter()
-        .filter(|f| f.thumbnail.is_none())
-        .map(|f| f.place_id)
-        .collect();
+/// Favorites are saved without an image (adding must not wait on Roblox), old recents with a
+/// small one. Fetch those of `places` in chunks in the background, save them, and tell the UI.
+pub fn fill_thumbnails(app: &AppHandle, mut places: Vec<u64>) {
     places.sort_unstable();
     places.dedup();
     let now = std::time::Instant::now();
@@ -1256,7 +1252,7 @@ fn fill_thumbnails(app: &AppHandle, list: &[Favorite]) {
         let c: Arc<RobloxClient> = app.state::<AppState>().roblox.clone();
         for chunk in places.chunks(50) {
             if let Err(e) = details(&c, chunk).await {
-                log::debug!("favorite thumbnails: {e}");
+                log::debug!("game pictures: {e}");
                 break;
             }
             let found: HashMap<u64, String> = chunk
@@ -1269,12 +1265,22 @@ fn fill_thumbnails(app: &AppHandle, list: &[Favorite]) {
             if found.is_empty() {
                 continue;
             }
-            match on_library(&app, move |p| favorites::fill_thumbnails(p, &found)).await {
-                Ok(n) if n > 0 => {
-                    let _ = app.emit("favorites://changed", Value::Null);
+            let save = move |p: &Path| {
+                let recents = crate::launch::recents::fill_thumbnails(p, &found)?;
+                Ok((favorites::fill_thumbnails(p, &found)?, recents))
+            };
+            match on_library(&app, save).await {
+                Ok((favs, recents)) => {
+                    for (n, ev) in [
+                        (favs, "favorites://changed"),
+                        (recents, "recents://changed"),
+                    ] {
+                        if n > 0 {
+                            let _ = app.emit(ev, Value::Null);
+                        }
+                    }
                 }
-                Ok(_) => {}
-                Err(e) => log::warn!("favorite thumbnails: {e}"),
+                Err(e) => log::warn!("game pictures not saved: {e}"),
             }
         }
     });

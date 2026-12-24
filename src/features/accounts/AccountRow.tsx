@@ -118,6 +118,7 @@ function RowCells({
           </span>
         ) : (
           <span
+            data-pii={device ? "" : undefined}
             className={clsx(
               "max-w-[8.5rem] truncate @max-[26rem]:sr-only",
               state === "offline" && !device ? "text-text-3" : "text-text-2",
