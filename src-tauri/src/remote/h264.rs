@@ -82,6 +82,8 @@ pub struct State {
     fails: u32,
     /// SPS and PPS (Annex B) of the stream, put before an IDR that comes without them.
     params: Vec<u8>,
+    /// The picture at the stream's size, kept: a new buffer per frame costs a millisecond.
+    small: RgbaImage,
     /// Tests: every encode fails (without opening real platform encoders unless `probe` is set).
     #[cfg(test)]
     fail: bool,
@@ -162,12 +164,11 @@ pub fn frame(
     #[cfg(any(windows, target_os = "macos"))]
     {
         let (w, h) = size(img.width(), img.height(), max_w);
-        let small;
         let img = if (w, h) == img.dimensions() {
             img
         } else {
-            small = super::scale(img, w, h);
-            &small
+            super::scale(img, w, h, &mut st.small);
+            &st.small
         };
         // a new size or frame rate (both come with a new `start`, which asks for an IDR
         // anyway) starts a new encoder

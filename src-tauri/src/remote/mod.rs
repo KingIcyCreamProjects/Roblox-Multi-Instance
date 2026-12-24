@@ -2494,17 +2494,19 @@ fn spawn_input(
     }
 }
 
-/// `img` resized to `w` x `h` (SIMD bilinear, like `FilterType::Triangle`).
+/// `img` resized to `w` x `h` into `out` (SIMD bilinear, like `FilterType::Triangle`).
 /// Reuses one `Resizer` per thread so SIMD dispatch tables and scratch buffers aren't rebuilt per frame.
-fn scale(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+fn scale(img: &RgbaImage, w: u32, h: u32, out: &mut RgbaImage) {
     use fast_image_resize::{images, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
     thread_local! {
         static RESIZER: std::cell::RefCell<Resizer> = std::cell::RefCell::new(Resizer::new());
     }
-    let mut out = RgbaImage::new(w, h);
+    if out.dimensions() != (w, h) {
+        *out = RgbaImage::new(w, h);
+    }
     let mut r = || -> Result<(), Box<dyn std::error::Error>> {
         let src = images::ImageRef::new(img.width(), img.height(), img.as_raw(), PixelType::U8x4)?;
-        let mut dst = images::Image::from_slice_u8(w, h, &mut out, PixelType::U8x4)?;
+        let mut dst = images::Image::from_slice_u8(w, h, out, PixelType::U8x4)?;
         let o = ResizeOptions::new()
             .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
             .use_alpha(false); // screens are opaque
@@ -2513,18 +2515,17 @@ fn scale(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     if let Err(e) = r() {
         log::warn!("remote: resize failed: {e}");
     }
-    out
 }
 
 /// JPEG frame message: `0x01`, screen id, JPEG (4:2:0); scaled down to at most `max_w` px
 /// wide. Empty if it cannot be encoded.
 pub fn encode(img: &RgbaImage, screen: u8, q: u8, max_w: u32) -> Bytes {
     use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
-    let small;
+    let mut small = RgbaImage::default();
     let img = if img.width() > max_w.max(1) {
         let w = max_w.max(1);
         let h = (u64::from(img.height()) * u64::from(w) / u64::from(img.width())).max(1) as u32;
-        small = scale(img, w, h);
+        scale(img, w, h, &mut small);
         &small
     } else {
         img
@@ -2588,7 +2589,8 @@ fn grab(desk: &dyn Desk, screens: &[Screen], t: &Screen) -> Option<(Arc<RgbaImag
         if (g.width(), g.height()) == (s.w, s.h) {
             blit_opaque(&mut img, &g, s.x - t.x, s.y - t.y);
         } else {
-            let scaled = scale(&g, s.w, s.h);
+            let mut scaled = RgbaImage::default();
+            scale(&g, s.w, s.h, &mut scaled);
             blit_opaque(&mut img, &scaled, s.x - t.x, s.y - t.y);
         }
     }
