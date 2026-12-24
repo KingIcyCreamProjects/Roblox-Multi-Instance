@@ -316,6 +316,8 @@ impl Platform for MacOs {
             *n
         };
         let me = poll(true);
+        // A saved place on a display that is gone would leave one pixel of the window to grab.
+        let rect = rect.filter(|&(x, y, w, h)| ax::on_a_display([x, y, w, h]));
         let end = Instant::now() + Duration::from_secs(45);
         while Instant::now() < end {
             if poll(false) != me {
@@ -588,6 +590,9 @@ pub mod ax {
         w: f64,
         h: f64,
     }
+    /// CGRect
+    #[repr(C)]
+    struct Rect(Point, Size);
     const POINT: u32 = 1; // kAXValueCGPointType
     const SIZE: u32 = 2; // kAXValueCGSizeType
 
@@ -603,6 +608,22 @@ pub mod ax {
         fn AXValueGetValue(v: CFTypeRef, t: u32, out: *mut c_void) -> u8;
         fn AXIsProcessTrustedWithOptions(o: CFTypeRef) -> u8;
         static kAXTrustedCheckOptionPrompt: CFStringRef;
+        // CoreGraphics
+        fn CGMainDisplayID() -> u32;
+        fn CGGetDisplaysWithRect(r: Rect, max: u32, out: *mut u32, n: *mut u32) -> i32;
+    }
+
+    /// (x, y, w, h) in points is on a connected display, at least a part of it.
+    pub fn on_a_display([x, y, w, h]: [i32; 4]) -> bool {
+        let [x, y, w, h] = [x, y, w, h].map(f64::from);
+        let (mut first, mut n) = (0, 0);
+        // SAFETY: room for one display, and the count. The first call connects to the window
+        // server: without one the second ends the program.
+        let err = unsafe {
+            CGMainDisplayID();
+            CGGetDisplaysWithRect(Rect(Point { x, y }, Size { w, h }), 1, &mut first, &mut n)
+        };
+        err != 0 || n > 0
     }
 
     /// One window of another app.
@@ -772,6 +793,12 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
         assert!(real.join("Library/Logs/x").exists());
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn a_place_on_a_display_that_is_gone_is_no_place() {
+        assert!(ax::on_a_display([100, 100, 800, 600]));
+        assert!(!ax::on_a_display([90_000, 100, 800, 600]));
     }
 
     #[test]
