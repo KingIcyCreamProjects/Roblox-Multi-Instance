@@ -212,6 +212,14 @@ fn cached_keys(st: &AppState) -> Keys {
     keys
 }
 
+/// Names of the computers paired with this one, either way round (`report` takes them out of the
+/// log). Blocking.
+pub(crate) fn peer_names(st: &AppState) -> Vec<String> {
+    let mine = cached_keys(st).into_values().map(|k| k.name);
+    let theirs = st.remote.status().paired.into_iter().map(|p| p.name);
+    mine.chain(theirs).collect()
+}
+
 fn invalidate_keys_cache() {
     *KEYS_CACHE
         .lock()
