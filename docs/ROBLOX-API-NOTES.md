@@ -8,7 +8,7 @@ Interoperability facts checked against live responses on 2026-10-24 (no cookie u
 | `GET thumbnails.roblox.com/v1/users/avatar-headshot?userIds=1&size=48x48&format=Png&isCircular=false` | `{data:[{targetId, state:"Completed", imageUrl, version}]}` (imageUrl on `tr.rbxcdn.com`) |
 | `GET thumbnails.roblox.com/v1/users/avatar?userIds=1&size=420x420&format=Png` | same shape |
 | `POST presence.roblox.com/v1/presence/users` `{userIds}` | `{userPresences:[{userPresenceType, lastLocation, placeId, rootPlaceId, gameId, universeId, userId}]}`; `userPresenceType` 0 offline, 1 online, 2 in game, 3 in Studio; `gameId` = server JobId. Without a cookie, place/game fields are null; authenticated calls show them for users who share their presence. |
-| `GET games.roblox.com/v1/games/{placeId}/servers/Public?limit=10..100&cursor=` | `{previousPageCursor, nextPageCursor, data:[{id, maxPlayers, playing, playerTokens, players, fps, ping}]}`. **`playerTokens` is empty without a cookie**, so Find-a-player must call it authenticated. |
+| `GET games.roblox.com/v1/games/{placeId}/servers/Public?limit=10..100&cursor=` | `{previousPageCursor, nextPageCursor, data:[{id, maxPlayers, playing, playerTokens, players, fps, ping}]}`. **`playerTokens` is empty without a cookie**, so Find-a-player must call it authenticated. The fullest servers come first; `&sortOrder=Asc` turns that around and `&excludeFullGames=true` leaves full ones out (checked live 2026-12-23). |
 | `GET apis.roblox.com/universes/v1/places/{placeId}/universe` | `{universeId}` |
 | `GET games.roblox.com/v1/games/{placeId}/servers/VIP?limit=100&cursor=` | same shape as Public; works without a cookie (lists running private servers, no names). With a cookie it should list the owner's servers with `name`; not checked (M5 parses `name` when present, skips rows without `id`). |
 | `GET games.roblox.com/v1/games?universeIds=` | `{data:[{id, rootPlaceId, name, creator:{id, name, type}, playing, maxPlayers, ...}]}` |
@@ -27,6 +27,7 @@ Check these in the owner-run live launch test and move them up once confirmed.
 | Call | Assumed shape |
 |---|---|
 | `POST auth.roblox.com/v1/authentication-ticket` (cookie, `Referer: https://www.roblox.com/`, `RBXAuthenticationNegotiation: 1`, CSRF handshake) | ticket in the `rbx-authentication-ticket` response header |
+| any reply to a request with a cookie | may carry a renewed `.ROBLOSECURITY` in `Set-Cookie`; Roblox refuses the old one later ([announcement](https://devforum.roblox.com/t/upcoming-roblosecurity-cookie-format-changes/4328913)). `RobloxClient::note_renewed` keeps it. Not every endpoint sends it; `POST auth.roblox.com/v1/session/refresh` is said to, not tried yet |
 | `POST apis.roblox.com/sharelinks/v1/resolve-link` `{linkId, linkType: "Server" \| "ExperienceInvite"}` (cookie) | `{privateServerInviteData: {placeId, linkCode}, experienceInviteData: {placeId}}`; on any failure the UI says "Couldn't resolve this share link" |
 | `roblox-player:` URI fields and the `RobloxPlayerBeta.exe` command line carrying the tracker id | replace-previous and window-rect restore find clients by tracker id on the command line |
 

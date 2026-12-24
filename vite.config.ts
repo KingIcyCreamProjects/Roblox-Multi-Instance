@@ -23,6 +23,8 @@ export default defineConfig(() => ({
     globals: true,
     setupFiles: ["./src/test-setup.ts"],
     css: false,
+    // the longest types 60 letters: 2 s, and 5 on a computer that is busy
+    testTimeout: 15_000,
     // .claude/worktrees holds nested checkouts; their tests are not ours
     exclude: [...configDefaults.exclude, ".claude/**"],
   },
