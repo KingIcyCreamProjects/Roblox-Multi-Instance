@@ -34,6 +34,7 @@ use windows_sys::Win32::{
         },
         Memory::{MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE},
         Registry::{RegGetValueW, HKEY_CLASSES_ROOT, RRF_RT_REG_SZ},
+        SystemInformation::GetTickCount64,
         Threading::{
             CreateEventW, CreateMutexW, GetProcessTimes, OpenEventW, OpenMutexW, OpenProcess,
             QueryFullProcessImageNameW, ReleaseMutex, ResetEvent, SetEvent, TerminateProcess,
@@ -63,6 +64,7 @@ use windows_sys::Win32::{
 mod client;
 mod gpu;
 mod run_key;
+pub use nudge::touched;
 pub use run_key::*;
 
 /// Anti-AFK focus swap (see `Platform::nudge`).
@@ -137,6 +139,27 @@ mod nudge {
             }
         }
         CallNextHookEx(std::ptr::null_mut(), code, w, l)
+    }
+
+    /// Input the hooks do not count, but that is a person all the same: somebody works on this
+    /// computer from another one.
+    pub fn touched() {
+        // SAFETY: plain call.
+        let t = unsafe { GetTickCount64() };
+        LAST.store(t, Relaxed);
+        PRESS.store(t, Relaxed);
+    }
+
+    /// Waits `ms`; false at once when the user is back (a real key or click since `t0`): until
+    /// they have their window again, everything they type goes to Roblox.
+    pub(super) fn nap(ms: u64, t0: u64) -> bool {
+        for _ in 0..ms.div_ceil(10) {
+            if PRESS.load(Relaxed) > t0 {
+                return false;
+            }
+            sleep(Duration::from_millis(10));
+        }
+        PRESS.load(Relaxed) <= t0
     }
 
     /// Both hooks are installed (optimistic until the hook thread says otherwise).
@@ -248,8 +271,7 @@ mod nudge {
         }
         SetCursorPos(p.x - 3, p.y);
         for _ in 0..3 {
-            sleep(Duration::from_millis(30));
-            if PRESS.load(Relaxed) > t0 || GetForegroundWindow() != w {
+            if !nap(30, t0) || GetForegroundWindow() != w {
                 return false;
             }
             mouse(MOUSEEVENTF_MOVE, 1);
@@ -264,12 +286,8 @@ mod nudge {
         }
         // Snap back onto the exact button pixel (Enhance Pointer Precision can overshoot dx=1).
         SetCursorPos(p.x, p.y);
-        sleep(Duration::from_millis(120));
-        for i in 0..2 {
-            if i > 0 {
-                sleep(Duration::from_millis(300));
-            }
-            if PRESS.load(Relaxed) > t0
+        for ms in [120, 300] {
+            if !nap(ms, t0)
                 || GetForegroundWindow() != w
                 || GetCursorPos(&mut cur) == 0
                 || !cursor_near((cur.x, cur.y), (p.x, p.y), 4)
@@ -321,21 +339,27 @@ mod nudge {
             && r.bottom >= mi.rcMonitor.bottom
     }
 
-    /// `wins`: `(pid, window)`. See `Platform::nudge`.
-    pub unsafe fn run(wins: &[(u32, HWND)]) -> (Vec<u32>, bool) {
-        let prev = GetForegroundWindow();
+    /// See `Platform::fullscreen_front`.
+    pub fn fullscreen_front() -> bool {
+        // SAFETY: plain query.
+        let w = unsafe { GetForegroundWindow() };
         // `fullscreen` also rules out a maximized captioned window, which covers its monitor
         // when the taskbar auto-hides or sits on another screen.
+        !super::is_game_window(w) && super::fullscreen(w as isize)
+    }
+
+    /// `wins`: `(pid, window)`. `t0`: when the round began. See `Platform::nudge`.
+    pub unsafe fn run(wins: &[(u32, HWND)], t0: u64) -> (Vec<u32>, bool) {
+        let prev = GetForegroundWindow();
         if wins.is_empty() {
             return (vec![], false);
         }
-        if !super::is_game_window(prev) && super::fullscreen(prev as isize) {
+        if fullscreen_front() {
             return (vec![], true);
         }
         let mut cur: POINT = std::mem::zeroed();
         let had_cur = GetCursorPos(&mut cur) != 0;
         let mut done = vec![];
-        let t0 = GetTickCount64();
         for &(pid, w) in wins {
             // The user is back (key, click): stop; cursor and focus still go back below.
             if PRESS.load(Relaxed) > t0 {
@@ -888,11 +912,18 @@ impl Platform for Windows {
 
     fn idle_ms(&self) -> Option<u64> {
         nudge::idle_ms()
+    fn fullscreen_front(&self) -> bool {
+        nudge::fullscreen_front()
+    }
+
     }
 
     fn nudge(&self, skip: &[u32]) -> (Vec<u32>, bool) {
         // Hung windows skipped (as Grid Arrange does): a sync ShowWindow on one would block
         // the anti-AFK thread for every client.
+        // From here on a key means the user is back, also while the wall makes room.
+        // SAFETY: plain call.
+        let t0 = unsafe { GetTickCount64() };
         let wins: Vec<(u32, HWND)> = game_windows(&process_ids(PLAYER_EXE).unwrap_or_default())
             .into_iter()
             // SAFETY: plain query on a window handle from EnumWindows.
@@ -903,7 +934,7 @@ impl Platform for Windows {
         crate::wall::aside(true);
         // SAFETY: handles from EnumWindows / GetForegroundWindow; every call tolerates a
         // window that closed meanwhile.
-        let r = unsafe { nudge::run(&wins) };
+        let r = unsafe { nudge::run(&wins, t0) };
         crate::wall::aside(false);
         crate::quiet::nudging(false);
         r
@@ -2234,6 +2265,16 @@ mod tests {
             !has_tracker(c, "1"),
             "roblox-player:1 is not the tracker field"
         );
+    #[test]
+    fn a_key_ends_the_wait_in_the_middle_of_a_nudge() {
+        let t0 = u64::MAX;
+        assert!(nudge::nap(20, t0), "nobody there");
+        let t = std::time::Instant::now();
+        touched(); // later than 0
+        assert!(!nudge::nap(5_000, 0));
+        assert!(t.elapsed().as_millis() < 1_000);
+    }
+
         assert!(has_tracker("--app -b 555 -t x", "555"));
         assert!(!has_tracker(c, ""));
     }

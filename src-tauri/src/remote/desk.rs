@@ -271,7 +271,8 @@ mod win {
     pub struct Win;
 
     fn send(i: &[INPUT]) {
-        // SAFETY: a slice of fully initialised INPUTs.
+        crate::platform::windows::touched(); // anti-AFK keeps off while somebody works here
+                                             // SAFETY: a slice of fully initialised INPUTs.
         unsafe {
             SendInput(
                 i.len() as u32,

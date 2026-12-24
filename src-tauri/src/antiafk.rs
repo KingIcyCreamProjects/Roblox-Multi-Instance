@@ -121,15 +121,21 @@ async fn run<H: Host>(h: H, wake: &Notify) {
             }
             Some(_) => {
                 let h2 = h.clone();
-                let running = tokio::task::spawn_blocking(move || {
-                    h2.st().platform.roblox_running() == Some(true)
+                let (running, front) = tokio::task::spawn_blocking(move || {
+                    let p = &h2.st().platform;
+                    let running = p.roblox_running() == Some(true);
+                    (running, running && p.fullscreen_front())
                 })
                 .await
-                .unwrap_or(false);
+                .unwrap_or_default();
                 if !running {
                     // No Roblox running: avoid arming Windows LL input hooks and back off
                     // process snapshots until a launch or settings change wakes us.
                     POLL_NO_ROBLOX
+                } else if front {
+                    // Nobody is nudged while a game is played, so no hooks in its input either.
+                    retry_at = Some(Instant::now() + RETRY_BACKOFF);
+                    continue;
                 } else {
                     let h2 = h.clone();
                     let idle = tokio::task::spawn_blocking(move || h2.st().platform.idle_ms())
@@ -253,8 +259,10 @@ mod tests {
         running: bool,
         /// Hands on the keyboard without a break until then.
         busy_until: Option<Instant>,
-        /// `nudge` is refused (a fullscreen game in front).
+        /// `nudge` is refused (a fullscreen game came to the front since).
         refuse: bool,
+        /// A fullscreen game is in front.
+        game: bool,
         /// Clients running (0 = one), and how many a round reaches before the user is back.
         clients: u32,
         reach: Option<usize>,
@@ -288,6 +296,9 @@ mod tests {
             let mut s = self.sim();
             s.snapshots += 1;
             Some(s.running)
+        }
+        fn fullscreen_front(&self) -> bool {
+            self.sim().game
         }
         fn idle_ms(&self) -> Option<u64> {
             let (mut s, now) = (self.sim(), Instant::now());
@@ -392,6 +403,25 @@ mod tests {
             assert!(late <= 5 + POLL_ARMED.as_secs(), "{late} s after the input");
         }
         assert!(gaps(&p).iter().all(|s| *s < 17 * MIN), "{:?}", gaps(&p));
+    }
+
+    /// While the user plays a fullscreen game nothing hooks into its mouse and keys, and the
+    /// nudge comes within a minute after it.
+    #[tokio::test(start_paused = true)]
+    async fn a_fullscreen_game_keeps_its_input_to_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, p, _w) = start(d.path(), true);
+        secs(MIN).await;
+        assert_eq!(p.sim().nudged.len(), 1);
+        p.sim().game = true;
+        let asked = p.sim().asked.len();
+        let looks = p.sim().snapshots;
+        secs(16 * MIN).await;
+        assert_eq!(p.sim().asked.len(), asked);
+        assert!(p.sim().snapshots - looks <= 9, "one look a minute");
+        p.sim().game = false;
+        secs(MIN + 5).await;
+        assert_eq!(p.sim().nudged.len(), 2);
     }
 
     /// A refused nudge is tried again every 60 s, not a whole interval later.
