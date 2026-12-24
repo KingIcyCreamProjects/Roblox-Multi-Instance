@@ -291,7 +291,7 @@ async fn validate_loop(app: AppHandle) {
             if ran {
                 last_gen = g;
                 last_run = Instant::now();
-                headshots(&app).await;
+                kick_headshots(&app);
                 continue;
             }
             Duration::from_secs(5)
@@ -550,13 +550,28 @@ async fn save_image(st: &AppState, url: &str, dest: std::path::PathBuf) -> bool 
     }
 }
 
-/// Fetch missing or stale 48 px headshots for every account.
-pub async fn headshots(app: &AppHandle) {
-    if !images_on(app) {
-        return;
+/// Fetch missing or stale 48 px headshots for every account. Roblox draws a picture it has
+/// not made in this size yet and answers "Pending" meanwhile: asked again in a moment, or a new
+/// account had no picture until the next session check, half an hour later.
+async fn headshots(app: &AppHandle) {
+    for _ in 0..4 {
+        if !images_on(app) {
+            return;
+        }
+        let (saved, pending) = fetch_headshots(&app.state::<AppState>()).await;
+        if saved {
+            emit_changed(app);
+        }
+        if !pending {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
-    let st_guard = app.state::<AppState>();
-    let st: &AppState = &st_guard;
+}
+
+/// One round of `headshots`: whether it saved any, and whether some are still being drawn.
+async fn fetch_headshots(st: &AppState) -> (bool, bool) {
+    const NONE: (bool, bool) = (false, false);
     let start = Gen::now(&st.lock_gen);
     let uids: Vec<u64> = match guard(&st.vault).as_ref() {
         Some(v) => v
@@ -567,10 +582,10 @@ pub async fn headshots(app: &AppHandle) {
             .collect::<HashSet<_>>()
             .into_iter()
             .collect(),
-        None => return,
+        None => return NONE,
     };
     if uids.is_empty() {
-        return;
+        return NONE;
     }
     let thumbs_dir = st.paths.cache.join("thumbs");
     let need: Vec<u64> = tokio::task::spawn_blocking(move || {
@@ -581,18 +596,19 @@ pub async fn headshots(app: &AppHandle) {
     .await
     .unwrap_or_default();
     if need.is_empty() || !start.current(&st.lock_gen) {
-        return;
+        return NONE;
     }
     let thumbs = match thumbnails::headshots(&st.roblox, &need, "48x48").await {
         Ok(t) => t,
         Err(e) => {
             log::debug!("headshots: {e}");
-            return;
+            return NONE;
         }
     };
     if !start.current(&st.lock_gen) {
-        return;
+        return NONE;
     }
+    let pending = thumbs.iter().any(|t| t.state == "Pending");
     let jobs: Vec<(u64, String)> = thumbs
         .into_iter()
         .filter(|t| t.state == "Completed")
@@ -614,12 +630,10 @@ pub async fn headshots(app: &AppHandle) {
     while let Some(ok) = s.next().await {
         any |= ok;
         if !start.current(&st.lock_gen) {
-            return;
+            return NONE;
         }
     }
-    if any && start.current(&st.lock_gen) {
-        emit_changed(app);
-    }
+    (any, pending)
 }
 
 pub fn kick_headshots(app: &AppHandle) {
@@ -682,6 +696,34 @@ mod tests {
         let app = Router::new().route("/v1/users/authenticated", get(me));
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         RobloxClient::new(BaseUrls::all(&url))
+    }
+
+    #[tokio::test]
+    async fn a_picture_still_being_drawn_is_asked_for_again() {
+        use crate::accounts::{cmds::mutate, upsert, Identity};
+        use crate::commands::Gen;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        static BLOCKED: AtomicBool = AtomicBool::new(false);
+        let heads = || async {
+            let state = ["Pending", "Blocked"][usize::from(BLOCKED.load(SeqCst))];
+            axum::Json(serde_json::json!({"data": [{"targetId": 7, "state": state}]}))
+        };
+        let app = Router::new().route("/v1/users/avatar-headshot", get(heads));
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::test_state(d.path(), crate::roblox::mock(app).await);
+        assert_eq!(super::fetch_headshots(&st).await, (false, false), "empty");
+        let who = Identity {
+            user_id: 7,
+            username: "a".into(),
+            display_name: String::new(),
+        };
+        mutate(&st, Gen::now(&st.lock_gen), |p| {
+            Ok(upsert(p, &who, None, None))
+        })
+        .unwrap();
+        assert_eq!(super::fetch_headshots(&st).await, (false, true));
+        BLOCKED.store(true, SeqCst);
+        assert_eq!(super::fetch_headshots(&st).await, (false, false));
     }
 
     #[test]
