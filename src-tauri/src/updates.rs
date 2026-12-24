@@ -98,15 +98,25 @@ fn previous(root: &Path) -> PathBuf {
     root.join("previous")
 }
 
-fn aside(home: &Path) -> PathBuf {
+fn beside(home: &Path, end: &str) -> PathBuf {
     let mut s = home.as_os_str().to_owned();
-    s.push(".broken");
+    s.push(end);
     s.into()
+}
+
+fn aside(home: &Path) -> PathBuf {
+    beside(home, ".broken")
 }
 
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
     if !from.is_dir() {
-        return std::fs::copy(from, to).map(|_| ());
+        std::fs::copy(from, to)?;
+        // on the disk before anything is renamed or noted down; no harm where that is refused
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .open(to)
+            .and_then(|f| f.sync_all());
+        return Ok(());
     }
     // an .app keeps its links, rights and signature only this way
     let ok = std::process::Command::new("/usr/bin/ditto")
@@ -130,15 +140,21 @@ fn remove(p: &Path) {
     }
 }
 
-/// `kept` over `home`. On any failure `home` is as it was.
+/// `kept` over `home`. On any failure `home` is as it was. The slow part, the copy, is made next
+/// to it first: ended in the middle of that (power off), RMI is still there.
 fn swap(kept: &Path, home: &Path) -> io::Result<()> {
-    let aside = aside(home);
+    let (aside, fresh) = (aside(home), beside(home, ".back"));
     remove(&aside);
-    std::fs::rename(home, &aside)?; // a running exe can be renamed, not overwritten
-    copy(kept, home).inspect_err(|_| {
-        remove(home);
-        let _ = std::fs::rename(&aside, home);
-    })
+    remove(&fresh);
+    copy(kept, &fresh)
+        // a running exe can be renamed, not overwritten
+        .and_then(|()| std::fs::rename(home, &aside))
+        .and_then(|()| {
+            std::fs::rename(&fresh, home).inspect_err(|_| {
+                let _ = std::fs::rename(&aside, home);
+            })
+        })
+        .inspect_err(|_| remove(&fresh))
 }
 
 /// This process counted as a try.
@@ -400,6 +416,26 @@ mod tests {
         swap(&old, &home).unwrap();
         assert_eq!(std::fs::read(&home).unwrap(), b"old");
         assert_eq!(std::fs::read(aside(&home)).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 3, "no .back");
+    }
+
+    /// A power cut in the middle of the copy must leave a working RMI: `home` stays where it is
+    /// until the copy is whole. (Held open like here it can't be renamed, so an earlier try would
+    /// give another error.)
+    #[cfg(windows)]
+    #[test]
+    fn swap_moves_nothing_before_the_copy_is_whole() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("rmi.exe");
+        std::fs::write(&home, "new").unwrap();
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&home)
+            .unwrap();
+        let e = swap(&d.path().join("gone.exe"), &home).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
     }
 
     #[test]
