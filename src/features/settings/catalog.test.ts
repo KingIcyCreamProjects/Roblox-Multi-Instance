@@ -43,6 +43,17 @@ test("rows only some OSes can act on carry the matching capability and dependenc
   expect(it("friend.username").max).toBe(32);
 });
 
+test("bot check switches live in the watcher, bring-to-front needs the bar", () => {
+  const items = SECTIONS.flatMap((s) => s.items);
+  const it = (p: string) => items.find((i) => i.path === p)!;
+  expect(it("watcher.botCheck")).toMatchObject({ kind: "bool", cap: "watcher" });
+  expect(it("watcher.botCheck").dep).toContain("watcher.enabled");
+  expect(it("watcher.botCheckBringToFront")).toMatchObject({ kind: "bool", cap: "watcher" });
+  expect(it("watcher.botCheckBringToFront").noLinux).toBe(true);
+  expect(it("watcher.botCheckBringToFront").dep).toContain("watcher.botCheck");
+  expect(it("watcher.botCheckBringToFront").dep).toContain("watcher.enabled");
+});
+
 test("every section is shown in exactly one group", () => {
   const ids = SECTIONS.map((s) => s.id).filter((id) => id !== "homelab"); // hidden for now
   const grouped = GROUPS.flatMap((g) => g.subs);

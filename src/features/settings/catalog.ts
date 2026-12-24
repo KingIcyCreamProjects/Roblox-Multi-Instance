@@ -44,6 +44,8 @@ export type Item = {
   host?: boolean;
   /** Windows only: hidden on macOS and Linux */
   win?: boolean;
+  /** hidden on Linux only: no foreground window or window raising there */
+  noLinux?: boolean;
 };
 
 export type SectionId =
@@ -265,6 +267,12 @@ export const SECTIONS: { id: SectionId; items: Item[] }[] = [
       b("watcher.saveWindowRects", { cap: "windowRect", dep: W }),
       b("watcher.reconnect", { cap: "watcher", dep: W }),
       b("watcher.waitForGame", { cap: "fullscreenWait", dep: [...W, "watcher.reconnect"] }),
+      b("watcher.botCheck", { cap: "watcher", dep: W }),
+      b("watcher.botCheckBringToFront", {
+        cap: "watcher",
+        dep: [...W, "watcher.botCheck"],
+        noLinux: true,
+      }),
       b("history.enabled", { cap: "watcher", dep: W }),
     ],
   },

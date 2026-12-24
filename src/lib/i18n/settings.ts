@@ -318,6 +318,12 @@ export const settingsMessages = {
   "set.watcher.waitForGame": "Wait while a game is in front",
   "set.watcher.waitForGame.d":
     "Hold a reconnect while a fullscreen app is in front, so it cannot take the focus.",
+  "set.watcher.botCheck": "Bot check bar",
+  "set.watcher.botCheck.d":
+    "Show a bar naming the account when Roblox asks it to press and hold. RMI never answers it for you.",
+  "set.watcher.botCheckBringToFront": "Bring its window to the front",
+  "set.watcher.botCheckBringToFront.d":
+    "When a bot check appears, bring that window up. Only while RMI itself is in front, so it never pulls you out of a game.",
   "set.history.enabled": "Account history",
   "set.history.enabled.d":
     "Hours played and every drop per account, for 5 weeks, on this computer only. On Mondays you get a recap.",

@@ -805,6 +805,13 @@ fn closed_normally(log: &Path) -> bool {
     tail().unwrap_or(false)
 }
 
+/// Bring a newly-checked client forward only while RMI itself is in front: a game (Roblox or
+/// any other) or any other window in front means the person is doing something else, and the
+/// CheckBar is enough. Never answers the check; `show_client` only raises the window.
+fn bot_check_raise(fg_pid: Option<u32>, own_pid: u32) -> bool {
+    fg_pid == Some(own_pid)
+}
+
 /// Start time (secs) of the newest web page process of each program, by its pid. A Roblox client
 /// opens one for its bot check.
 fn web_pages(sys: &System) -> HashMap<u32, i64> {
@@ -1477,6 +1484,30 @@ impl Scanner {
         if !fired.is_empty() || checks != self.checks {
             crate::commands::state_changed(app, &["watcherStatus"]);
         }
+        // New checks only: raise each once, and only while RMI is in front. The person
+        // answers the press-and-hold themselves; nothing here presses anything.
+        if cfg.bot_check_bring_to_front
+            && bot_check_raise(foreground().map(|(_, pid)| pid), std::process::id())
+        {
+            let mut new_checks: Vec<u32> = checks.difference(&self.checks).copied().collect();
+            new_checks.sort_unstable();
+            for pid in new_checks {
+                let Some((_, _, _, info)) = live.iter().find(|c| c.0 == pid) else {
+                    continue;
+                };
+                let Some(tracker) = &info.tracker else {
+                    continue;
+                };
+                if st.platform.show_client(pid, tracker) {
+                    log::info!("watcher: brought pid {pid} to the front at its bot check");
+                    // One only: after this RMI is no longer in front, and the CheckBar
+                    // still lists the rest. This event is spent either way, so a failure
+                    // must be loud, not silent.
+                    break;
+                }
+                log::warn!("watcher: could not bring pid {pid} to the front at its bot check");
+            }
+        }
         self.checks = checks;
         true
     }
@@ -2000,6 +2031,13 @@ mod tests {
             t.checking(false, Some(905)),
             "it rejoins by itself: a new one"
         );
+    }
+
+    #[test]
+    fn a_bot_check_raises_only_while_rmi_is_in_front() {
+        assert!(super::bot_check_raise(Some(7), 7), "RMI in front");
+        assert!(!super::bot_check_raise(Some(99), 7), "a game is in front");
+        assert!(!super::bot_check_raise(None, 7), "no foreground window");
     }
 
     #[test]

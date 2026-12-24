@@ -21,7 +21,12 @@ export type Settings = Record<string, unknown> & {
   multi: { enabled: boolean };
   fps: { unlock: boolean; value: number };
   graphics: { set: boolean; level: number };
-  watcher: { enabled: boolean; reconnect: boolean };
+  watcher: {
+    enabled: boolean;
+    reconnect: boolean;
+    botCheck?: boolean;
+    botCheckBringToFront?: boolean;
+  };
   friend: {
     enabled: boolean;
     port: number;

@@ -3,7 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { t } from "@/lib/i18n";
 import * as ipc from "@/lib/ipc";
-import { mockWatcher } from "@/lib/mock";
+import { mockCall, mockWatcher } from "@/lib/mock";
 import { CheckBar } from "./CheckBar";
 import { STATE_CHANGED, useStateSync } from "./useStateSync";
 
@@ -50,4 +50,32 @@ test("the bar names each account at the bot check and shows that one window", as
 
   await send(client(2, "Waiting", false));
   expect(screen.queryByRole("listitem")).toBeNull();
+});
+
+test("botCheck off hides the bar even at a bot check", async () => {
+  function Synced() {
+    useStateSync();
+    return <CheckBar />;
+  }
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Synced />
+    </QueryClientProvider>,
+  );
+  const send = (...clients: ipc.WatcherClient[]) =>
+    act(async () => {
+      mockWatcher.clients = clients;
+      ipc.mockBus.dispatchEvent(new CustomEvent(STATE_CHANGED, { detail: ["watcherStatus"] }));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+  await send(client(2, "Waiting", true));
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  await mockCall("settings_set", { patch: { watcher: { botCheck: false } } });
+  act(() => ipc.mockBus.dispatchEvent(new CustomEvent(STATE_CHANGED, { detail: ["settings"] })));
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.queryByRole("listitem")).toBeNull();
+  await mockCall("settings_set", { patch: { watcher: { botCheck: true } } });
+  act(() => ipc.mockBus.dispatchEvent(new CustomEvent(STATE_CHANGED, { detail: ["settings"] })));
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
 });

@@ -37,6 +37,11 @@ pub struct Cfg {
     pub reconnect: bool,
     /// AFK without clicks: an account Roblox kicked for idling goes right back.
     pub idle_rejoin: bool,
+    /// Show the bot-check bar (and phone-alert path stays separate). Detection and the
+    /// hands-off rule run either way; this only controls what the person is shown.
+    pub bot_check: bool,
+    /// Bring a newly-checked client's window to the front, only while RMI is in front.
+    pub bot_check_bring_to_front: bool,
 }
 
 /// The watcher is wanted: switched on, or AFK without clicks needs it to see the kicks.
@@ -68,6 +73,13 @@ impl Cfg {
             save_window_rects: b("/watcher/saveWindowRects"),
             reconnect: b("/watcher/reconnect"),
             idle_rejoin: on("/antiAfk/rejoin").unwrap_or(false),
+            // On by default, but only once the watcher itself is on: the bar is a watcher
+            // feature, and a missing key (settings written before this existed) means on.
+            bot_check: on("/watcher/enabled") == Some(true)
+                && on("/watcher/botCheck").unwrap_or(true),
+            bot_check_bring_to_front: on("/watcher/enabled") == Some(true)
+                && on("/watcher/botCheck").unwrap_or(true)
+                && on("/watcher/botCheckBringToFront").unwrap_or(true),
         }
     }
 
@@ -248,6 +260,8 @@ mod tests {
             save_window_rects: false,
             reconnect: true,
             idle_rejoin: false,
+            bot_check: true,
+            bot_check_bring_to_front: true,
         }
     }
     fn snap() -> Snap {
@@ -517,8 +531,26 @@ mod tests {
                 save_window_rects: true,
                 reconnect: true,
                 idle_rejoin: false,
+                bot_check: false,
+                bot_check_bring_to_front: false,
             }
         );
+    }
+
+    #[test]
+    fn bot_check_defaults_on_only_with_the_watcher() {
+        let no_watcher = Cfg::from_settings(&serde_json::json!({}));
+        assert!(!no_watcher.bot_check && !no_watcher.bot_check_bring_to_front);
+        let on = Cfg::from_settings(&serde_json::json!({"watcher": {"enabled": true}}));
+        assert!(on.bot_check && on.bot_check_bring_to_front);
+        let off = Cfg::from_settings(&serde_json::json!({"watcher": {
+            "enabled": true, "botCheck": false, "botCheckBringToFront": true
+        }}));
+        assert!(!off.bot_check && !off.bot_check_bring_to_front);
+        let bar_only = Cfg::from_settings(&serde_json::json!({"watcher": {
+            "enabled": true, "botCheck": true, "botCheckBringToFront": false
+        }}));
+        assert!(bar_only.bot_check && !bar_only.bot_check_bring_to_front);
     }
 
     /// AFK without clicks runs the watcher by itself, and none of its close rules with it.

@@ -117,6 +117,8 @@ const DEFAULTS: Record<string, unknown> = {
     saveWindowRects: false,
     reconnect: false,
     waitForGame: false,
+    botCheck: true,
+    botCheckBringToFront: true,
   },
   theme: "dark",
   dev: { enabled: false },

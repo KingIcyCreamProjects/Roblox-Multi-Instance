@@ -343,7 +343,8 @@ export function SettingsPage() {
   // remote access hosting needs screen capture (Windows and macOS only): Linux shows only
   // what it uses to view and sync (port, device name), not the hosting rows or pairing
   const noHost = caps?.os === "linux";
-  const hidden = (it: Item) => (!!it.host && noHost) || (!!it.win && caps?.os !== "windows");
+  const hidden = (it: Item) =>
+    (!!it.host && noHost) || (!!it.win && caps?.os !== "windows") || (!!it.noLinux && noHost);
   const shown = (id: SectionId) =>
     id === "remote" ? !!caps : (id !== "watcher" && id !== "friend") || !!caps?.watcher;
   const group = GROUPS.find((g) => g.id === gid)!;

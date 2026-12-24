@@ -4,15 +4,19 @@ import { Button } from "@/components/ui/Button";
 import { call } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { reportError } from "@/lib/report";
+import { useSettings } from "./useSettings";
 
 /** Clients that wait at Roblox's bot check: which account each one is, and a way to its window.
- * Rust says when that changes (`watcherStatus`); the person answers the check, never RMI. */
+ * Rust says when that changes (`watcherStatus`); the person answers the check, never RMI.
+ * Hidden when `watcher.botCheck` is off; detection and the hands-off rule still run. */
 export function CheckBar() {
+  const { data: showBotCheck } = useSettings((s) => s.watcher.botCheck !== false);
   const { data } = useQuery({
     queryKey: ["watcherStatus"],
     queryFn: () => call("watcher_status"),
     meta: { silent: true },
   });
+  if (showBotCheck === false) return null;
   const waiting = data?.clients.filter((c) => c.atCheck) ?? [];
   if (!waiting.length) return null;
   return (

@@ -56,7 +56,7 @@ pub fn defaults() -> Value {
         "history": { "enabled": true },
         // Clients that are not in front work little and make no sound (Windows)
         "quiet": { "enabled": false },
-        "watcher": { "enabled": false, "scanSec": 6, "closeLowMemory": false, "lowMemoryMb": 200, "closeWrongTitle": false, "expectedTitle": "Roblox", "closeNoServer": false, "noServerSec": 60, "ignoreExisting": true, "saveWindowRects": false, "reconnect": false, "waitForGame": false },
+        "watcher": { "enabled": false, "scanSec": 6, "closeLowMemory": false, "lowMemoryMb": 200, "closeWrongTitle": false, "expectedTitle": "Roblox", "closeNoServer": false, "noServerSec": 60, "ignoreExisting": true, "saveWindowRects": false, "reconnect": false, "waitForGame": false, "botCheck": true, "botCheckBringToFront": true },
         // Grid Arrange default (no settings row). `layout` is replaced whole, never merged
         // (with patches or these defaults): a stale key would make it a different layout.
         "gridArrange": { "monitor": null, "order": [], "layout": { "type": "columns", "count": 3 } },
@@ -623,6 +623,8 @@ mod tests {
         assert_eq!(at(&v, "/watcher/lowMemoryMb"), 1000);
         assert_eq!(at(&v, "/watcher/noServerSec"), 10);
         assert_eq!(at(&v, "/watcher/ignoreExisting"), true);
+        assert_eq!(at(&v, "/watcher/botCheck"), true);
+        assert_eq!(at(&v, "/watcher/botCheckBringToFront"), true);
         let e = normalize(&json!({"watcher":{"expectedTitle":"  "}}));
         assert_eq!(at(&e, "/watcher/expectedTitle"), "Roblox");
         let e = normalize(&json!({"watcher":{"expectedTitle":" My Game "}}));
