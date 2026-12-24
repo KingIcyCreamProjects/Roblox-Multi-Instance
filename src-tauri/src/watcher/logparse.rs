@@ -90,10 +90,10 @@ impl LogRules {
 }
 
 /// For auto reconnect: the last join (`place`, `jobId`) in `text`, and the last disconnect
-/// reason code sent after it (`[FLog::Network] Sending disconnect with reason: <n>`; a later
-/// join clears it), and whether `text` shows a non-public join: private server, reserved
-/// server or teleport (Bloxstrap's markers). Hardcoded, not in rules.json: it needs
-/// capture groups.
+/// reason code after it (`Sending disconnect with reason: <n>`, `replicator disconnect reason
+/// to <n>`; a later join clears it), and whether `text` shows a non-public join: private
+/// server, reserved server or teleport (Bloxstrap's markers). Hardcoded, not in rules.json: it
+/// needs capture groups.
 pub fn rejoin_events(text: &str) -> (Option<(u64, String)>, Option<u32>, bool) {
     use regex::Regex;
     use std::sync::OnceLock;
@@ -101,7 +101,10 @@ pub fn rejoin_events(text: &str) -> (Option<(u64, String)>, Option<u32>, bool) {
     let re = RE.get_or_init(|| {
         Regex::new(concat!(
             r"\[FLog::Output\] ! Joining game '([0-9a-f-]+)' place (\d+) at ",
-            r"|\[FLog::Network\] Sending disconnect with reason: (\d+)",
+            // Client 0.751 on a Mac writes the second one (read from a real idle kick).
+            r"|(?:\[FLog::Network\] Sending disconnect with reason:",
+            r"|\[DFLog::NetworkClient\] Client:Disconnect setting replicator disconnect reason to)",
+            r" (\d+)",
             // Client 0.747 logs no code for a dropped connection, only this text.
             r"|\[FLog::Network\] Lost connection with reason : (.*)",
             r"|GameJoinUtil::(?:joinGamePostPrivateServer|initiateTeleportToReservedServer)",
@@ -188,6 +191,15 @@ mod tests {
         let t = [send(285), JOINING.into()].join("\n");
         assert_eq!(rejoin_events(&t), (Some((1, job.into())), None, false));
         assert_eq!(rejoin_events(&send(268)), (None, Some(268), false));
+        // Real client 0.751 lines of an idle kick on a Mac; the plain line is any leave.
+        let mac = |n: u32| {
+            format!("{CLIENT_DISC}\n2026-12-24T02:37:33.523Z,2433.523193,6f8c7000,6,Info [DFLog::NetworkClient] Client:Disconnect setting replicator disconnect reason to {n}")
+        };
+        assert_eq!(rejoin_events(&mac(278)), (None, Some(278), false));
+        assert_eq!(r().state_of(&mac(278), Srv::Joined), Srv::Left);
+        let t = [mac(278), JOINING.into()].join("\n");
+        assert_eq!(rejoin_events(&t), (Some((1, job.into())), None, false));
+        assert_eq!(rejoin_events(CLIENT_DISC), (None, None, false));
         assert_eq!(rejoin_events(CHAT_WS), (None, None, false));
         // Real client 0.747 lines: no reason code, text only.
         let lost = |why: &str| {
