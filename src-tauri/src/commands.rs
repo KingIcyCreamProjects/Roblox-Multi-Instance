@@ -1198,9 +1198,18 @@ pub fn automation_notice_take() -> Option<String> {
     NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
-/// Hub accounts plus `relaunchStatus {pendingAt, lastRelaunch, count, stopped, launching}`.
+/// A hub account plus `relaunchStatus {pendingAt, lastRelaunch, count, stopped, launching}`.
+/// Written straight to text: up to 500 console lines each, asked for ten times a second.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snap {
+    #[serde(flatten)]
+    account: crate::automation::ws::AccountState,
+    relaunch_status: Value,
+}
+
 #[tauri::command(async)]
-pub fn automation_snapshot(state: State<'_, AppState>) -> Vec<Value> {
+pub fn automation_snapshot(state: State<'_, AppState>) -> Vec<Snap> {
     let (now, now_ms) = (
         tokio::time::Instant::now(),
         chrono::Utc::now().timestamp_millis(),
@@ -1221,10 +1230,9 @@ pub fn automation_snapshot(state: State<'_, AppState>) -> Vec<Value> {
     accounts
         .into_iter()
         .zip(statuses)
-        .map(|(a, st)| {
-            let mut v = serde_json::to_value(a).unwrap_or_default();
-            v["relaunchStatus"] = st;
-            v
+        .map(|(account, relaunch_status)| Snap {
+            account,
+            relaunch_status,
         })
         .collect()
 }

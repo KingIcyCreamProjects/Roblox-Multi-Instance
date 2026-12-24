@@ -67,12 +67,20 @@ opt-level = 3
 panic = "abort"
 strip = true
 
+# Our own code in pieces, so it compiles on several cores at once: about 3 minutes less.
+# The libraries stay whole: in pieces the picture encoder got 5% slower.
+[profile.release.package.roblox-multi-instance]
+codegen-units = 16
+
 # Local builds only (`pnpm build:fast`): seconds instead of minutes. Releases never use it.
 [profile.fast]
 inherits = "release"
 lto = "off"
 codegen-units = 256
 incremental = true
+
+[profile.fast.package.roblox-multi-instance]
+codegen-units = 256
 
 [target."cfg(not(windows))".dependencies]
 keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust"] }

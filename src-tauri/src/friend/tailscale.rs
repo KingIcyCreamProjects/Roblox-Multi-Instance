@@ -193,7 +193,8 @@ pub fn moved_port(old: &Value, new: &Value) -> Option<u16> {
 }
 
 /// The friend port whose Funnel entry must go because the server is not running on it (bind
-/// failed: something else may listen there) while the address is RMI-made.
+/// failed: something else may listen there; or RMI starts with the remote off) while the address
+/// is RMI-made.
 pub fn orphan_port(st: &crate::friend::FriendStatus) -> Option<u16> {
     (!st.running && rmi_made(&st.public_url)).then_some(st.port)
 }

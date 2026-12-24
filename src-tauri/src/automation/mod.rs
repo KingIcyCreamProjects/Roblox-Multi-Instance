@@ -723,7 +723,10 @@ impl Automation {
                 };
                 // peer address: the Secrets family is loopback-only (http::cookie)
                 let svc = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
-                if let Err(e) = axum::serve(l, svc).with_graceful_shutdown(stop).await {
+                if let Err(e) = axum::serve(scope::door(l), svc)
+                    .with_graceful_shutdown(stop)
+                    .await
+                {
                     log::error!("automation server failed: {e}");
                 }
                 changed.notify_one(); // a crash leaves it degraded: the status page must say
@@ -840,7 +843,12 @@ pub(crate) mod testkit {
         for (k, v) in api.as_object().unwrap() {
             s["api"][k] = v.clone();
         }
-        Automation::new(Arc::new(Mutex::new(s)), Arc::new(Fake))
+        let a = Automation::new(Arc::new(Mutex::new(s)), Arc::new(Fake));
+        // tests call the routers without `start`
+        a.ctx
+            .accepting
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        a
     }
 }
 

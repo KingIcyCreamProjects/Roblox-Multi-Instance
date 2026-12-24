@@ -541,6 +541,12 @@ impl Hub {
         (view, std::mem::take(&mut g.moved))
     }
 
+    /// Whether any account has auto-relaunch on.
+    pub fn any_relaunch(&self) -> bool {
+        let g = self.lock();
+        g.accounts.values().any(|a| a.relaunch["enabled"] == true)
+    }
+
     /// Account keys whose relaunch went off → on since the last call.
     pub fn take_reenabled(&self) -> Vec<String> {
         std::mem::take(&mut self.lock().reenabled)
