@@ -46,7 +46,7 @@ export async function openExternal(url: string) {
 }
 
 export const content =
-  "menu z-50 max-h-[calc(100vh-16px)] max-w-[min(20rem,calc(100vw-16px))] min-w-[220px] overflow-y-auto glass rounded-panel p-1 text-13 text-text-1";
+  "menu z-50 max-h-[calc(100vh-16px)] max-w-[min(20rem,calc(100vw-16px))] min-w-55 overflow-y-auto glass rounded-panel p-1 text-13 text-text-1";
 export const item = clsx(
   // min height: a long label wraps inside the menu's max width instead of stretching it
   "flex min-h-8 cursor-default items-center gap-2 rounded-chip px-2.5 py-1.5 outline-none select-none",

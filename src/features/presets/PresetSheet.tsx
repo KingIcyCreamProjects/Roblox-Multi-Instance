@@ -116,7 +116,7 @@ function Who({
                 aria-checked={is}
                 data-hov
                 onClick={() => flip(a.id)}
-                className="flex h-11 w-full items-center gap-3 rounded-control px-2 text-left focus-visible:shadow-[var(--focus-ring)]"
+                className="flex h-11 w-full items-center gap-3 rounded-control px-2 text-left focus-visible:shadow-[inset_0_0_0_2px_var(--accent-text)]"
               >
                 <Avatar a={a} size={28} round />
                 <span className="min-w-0 flex-1">

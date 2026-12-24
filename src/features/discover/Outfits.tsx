@@ -214,7 +214,7 @@ export function Outfits({
     return (
       <div className="pb-4">
         {form}
-        {warn && <div className="mb-6 max-w-[640px]">{warn}</div>}
+        {warn && <div className="mb-6 max-w-160">{warn}</div>}
         {body}
       </div>
     );

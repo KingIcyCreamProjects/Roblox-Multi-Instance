@@ -147,7 +147,7 @@ export function Sessions() {
   const [ask, setAsk] = useState(false);
   const a = useAction();
   return (
-    <div className="flex max-w-[420px] flex-col gap-4">
+    <div className="flex max-w-105 flex-col gap-4">
       <p className="text-13 text-text-2">{t("tools.sess.body")}</p>
       {ask ? (
         <Confirm
@@ -251,7 +251,7 @@ export function Blocks() {
   // block and unblock-all share one busy flag: never both at once on the same account
   const busy = b.busy || x.busy;
   return (
-    <div className="flex max-w-[420px] flex-col gap-4">
+    <div className="flex max-w-105 flex-col gap-4">
       <Form onSubmit={() => valid && !busy && void run(u.trim(), true)}>
         <UserField v={u} set={setU} />
         <div className="flex gap-2">
@@ -450,7 +450,7 @@ export function Info() {
   const [saved, setSaved] = useState<string | null>(null);
   const a = useAction();
   return (
-    <div className="flex max-w-[420px] flex-col gap-5">
+    <div className="flex max-w-105 flex-col gap-5">
       <Q q={q}>
         {(d) => (
           <>

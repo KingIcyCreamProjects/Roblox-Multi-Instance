@@ -21,7 +21,7 @@ const TABS: [AddTab, MsgKey][] = [
 ];
 
 const area =
-  "min-h-[220px] w-full resize-y rounded-control bg-field shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus:shadow-[var(--focus-ring)] p-3 font-mono text-12 leading-relaxed text-text-1 placeholder:font-sans placeholder:text-13 placeholder:text-text-3";
+  "min-h-55 w-full resize-y rounded-control bg-field shadow-[inset_0_0_0_1px_var(--hairline-strong)] focus:shadow-[var(--focus-ring)] p-3 font-mono text-12 leading-relaxed text-text-1 placeholder:font-sans placeholder:text-13 placeholder:text-text-3";
 
 export function AddSheet() {
   const { open, tab, prefill, prefillFor, nonce } = useUi((u) => u.add);

@@ -201,7 +201,7 @@ export function ToolsSheet() {
                       key={x.id}
                       value={x.id}
                       aria-disabled={off || undefined}
-                      className="relative flex min-h-[34px] items-center rounded-control px-3 py-1 text-left text-13 font-semibold text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 aria-disabled:cursor-not-allowed aria-disabled:font-medium aria-disabled:text-text-3 aria-disabled:hover:text-text-3 data-[state=active]:text-text-1 focus-visible:shadow-[var(--focus-ring)]"
+                      className="relative flex min-h-8.5 items-center rounded-control px-3 py-1 text-left text-13 font-semibold text-text-2 transition-colors duration-[var(--dur-quick)] hover:text-text-1 aria-disabled:cursor-not-allowed aria-disabled:font-medium aria-disabled:text-text-3 aria-disabled:hover:text-text-3 data-[state=active]:text-text-1 focus-visible:shadow-[var(--focus-ring)]"
                     >
                       {t(x.key)}
                       {/* on screen it is said once, beside the list */}
@@ -351,7 +351,7 @@ function PinPrompt({
       role="group"
       noValidate
       aria-label={t("tools.pin.title")}
-      className="mb-5 flex max-w-[420px] flex-col gap-3 rounded-panel bg-surface-3 p-4"
+      className="mb-5 flex max-w-105 flex-col gap-3 rounded-panel bg-surface-3 p-4"
       onSubmit={(e) => {
         e.preventDefault();
         void submit();

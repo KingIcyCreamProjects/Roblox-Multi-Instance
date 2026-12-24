@@ -541,7 +541,10 @@ export function AutomationPage() {
           <div className="flex min-h-0 flex-1 gap-4 px-7 pt-1 pb-3">
             <section className="flex min-w-0 flex-1 flex-col">
               <StatusStrip />
-              <nav aria-label={t("auto.accounts")} className="fade-b min-h-0 overflow-y-auto pb-6">
+              <nav
+                aria-label={t("auto.accounts")}
+                className="fade-b -mt-1 min-h-0 overflow-y-auto pt-1 pb-6"
+              >
                 <ul className="flex flex-col">
                   <Glider className="pill-soft" />
                   {snap.map((a) => (

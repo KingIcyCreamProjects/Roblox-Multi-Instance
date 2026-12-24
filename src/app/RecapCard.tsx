@@ -85,7 +85,9 @@ function Card({
       <header className="flex shrink-0 items-center gap-2 pt-2.5 pr-2.5 pl-4">
         <h2 id="recap-h" className="flex-1 text-14 font-semibold text-text-1">
           {t("recap.title")}
-          <span className="ml-2 text-12 font-normal text-text-3">{week(recap.from)}</span>
+          <span className="ml-2 text-12 font-normal whitespace-nowrap text-text-3">
+            {week(recap.from)}
+          </span>
         </h2>
         <IconButton label={t("recap.close")} onClick={close}>
           <X size={16} strokeWidth={1.75} />

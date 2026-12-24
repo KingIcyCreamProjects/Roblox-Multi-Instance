@@ -859,7 +859,7 @@ export function SettingsPage() {
                   <i
                     aria-hidden
                     className={clsx(
-                      "size-[7px] shrink-0 rounded-full",
+                      "size-2 shrink-0 rounded-full",
                       clash ? "bg-error" : n ? "bg-warn" : "bg-online",
                     )}
                   />
