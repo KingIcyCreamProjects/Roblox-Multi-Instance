@@ -715,6 +715,42 @@ body[style*="pointer-events: none"] .titlebar button:not(.win-ctl button) {
   }
 }
 
+/* A Windows contrast theme drops every background and shadow, and with them all the glass: boxes get a
+   line, the chosen thing a thick one, and a switch the system's own colours. */
+@media (forced-colors: active) {
+  :is(.glass, .glass-panel),
+  :is([role="switch"], textarea, input:not([type="checkbox"], [type="radio"], [type="range"])):not(
+    :focus-visible
+  ) {
+    outline: 1px solid !important; /* Radix writes none on its menus */
+    outline-offset: -1px;
+  }
+  :is(
+    [aria-current],
+    [aria-selected="true"],
+    [aria-pressed="true"],
+    [role="radio"][aria-checked="true"]
+  ):not(:focus-visible),
+  [data-highlighted] {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+  [role="switch"][data-state="checked"] {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  [role="switch"] > span {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  [role="switch"][data-state="checked"] > span {
+    background: Canvas;
+  }
+  .range {
+    forced-color-adjust: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-reduced-motion="off"]) *,
   :root:not([data-reduced-motion="off"]) *::before,
