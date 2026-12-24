@@ -16,6 +16,7 @@ use super::{
     tracker_from_cmdline, Cause, ClientInfo, VaultLookup, PROCESS_NAME,
 };
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -438,16 +439,49 @@ fn start_ms_or(pid: u32, started_s: i64) -> i64 {
 /// Running Roblox clients as (pid, start time) pairs. `None` if the process snapshot is
 /// incomplete (missing RMI's own PID).
 pub fn running_clients() -> Option<HashSet<(u32, i64)>> {
-    let mut sys = System::new();
+    Some(clients(&mut System::new())?.0.into_iter().collect())
+}
+
+/// The clients as (pid, start in secs), and per client the start of its newest web page: it
+/// opens one for its bot check.
+type Clients = (Vec<(u32, i64)>, HashMap<u32, i64>);
+
+/// See `running_clients`. sysinfo opens every process there is (11 ms), so Windows is asked
+/// for the clients only.
+#[cfg(windows)]
+fn clients(_: &mut System) -> Option<Clients> {
+    use crate::platform::windows as w;
+    let (mut pids, mut pages) = (vec![], vec![]);
+    let read = w::each_process(|pid, parent, name| {
+        if w::is_exe(name, PROCESS_NAME) {
+            pids.push(pid);
+        } else if w::is_exe(name, w::WEB_PAGE_EXE) {
+            pages.push((parent, pid));
+        }
+    });
+    let start = |pid| start_ms(pid).map(|ms| ms.div_euclid(1000));
+    // 0: it runs, but Windows does not let RMI ask
+    let known = |pid| start(pid).or_else(|| (!w::ended(pid)).then_some(0));
+    let found: Vec<_> = pids.iter().filter_map(|p| Some((*p, known(*p)?))).collect();
+    let mut web = HashMap::new();
+    for (parent, pid) in pages.into_iter().filter(|(p, _)| pids.contains(p)) {
+        let t: &mut i64 = web.entry(parent).or_default();
+        *t = (*t).max(start(pid).unwrap_or(0));
+    }
+    read.then_some((found, web))
+}
+
+/// Only Windows runs a client's page as a process of it.
+#[cfg(not(windows))]
+fn clients(sys: &mut System) -> Option<Clients> {
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     sys.process(Pid::from_u32(std::process::id()))?;
-    Some(
-        sys.processes()
-            .values()
-            .filter(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
-            .map(|p| (p.pid().as_u32(), p.start_time() as i64))
-            .collect(),
-    )
+    let all = sys.processes().values();
+    let found = all
+        .filter(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
+        .map(|p| (p.pid().as_u32(), p.start_time() as i64))
+        .collect();
+    Some((found, HashMap::new()))
 }
 
 /// `watcher_kill`: only RobloxPlayerBeta.exe game clients (never the tray/desktop app);
@@ -505,6 +539,9 @@ struct Track {
     idle_since: i64,
     last_event: Option<i64>,
     log: Option<PathBuf>,
+    /// `log`, once it was read. Kept open: Windows takes 10 ms to open a file that is being
+    /// written to, and a client writes to its log all the time.
+    file: Option<File>,
     /// `log` was created at/after the client started (see `log_settled`).
     log_settled: bool,
     /// Bytes of `log` already parsed.
@@ -559,6 +596,7 @@ impl Track {
     /// A new log guess: everything read from the old log goes with it.
     fn repick(&mut self, log: Option<PathBuf>, settled: bool, started: i64) {
         self.log = log;
+        self.file = None;
         self.log_settled = settled;
         self.log_pos = 0;
         self.peek_pos = 0;
@@ -577,11 +615,20 @@ impl Track {
         self.code = None;
     }
 
+    /// Its log, open.
+    fn open(&mut self) -> Option<&File> {
+        if self.file.is_none() {
+            self.file = File::open(self.log.as_ref()?).ok();
+        }
+        self.file.as_ref()
+    }
+
     /// A join or a drop in the log text since the last look.
     fn news(&mut self) -> bool {
-        self.peek_pos = self.peek_pos.max(self.log_pos);
-        let new = |p: &PathBuf| read_new(p, &mut self.peek_pos);
-        let Some((text, _)) = self.log.as_ref().and_then(new) else {
+        let mut pos = self.peek_pos.max(self.log_pos);
+        let new = self.open().and_then(|f| read_new(f, &mut pos));
+        self.peek_pos = pos;
+        let Some((text, _)) = new else {
             return false;
         };
         let (join, reason, _) = rejoin_events(&text);
@@ -762,13 +809,12 @@ pub(super) fn log_dirs() -> Vec<PathBuf> {
 /// Complete new lines since `*pos` (a partial last line waits for the next scan), and
 /// whether this read skipped the start of the log: a first read of a huge log only takes its
 /// last MiB. At most `READ_CAP` per read; a line longer than that is skipped.
-fn read_new(p: &Path, pos: &mut u64) -> Option<(String, bool)> {
+fn read_new(mut f: &File, pos: &mut u64) -> Option<(String, bool)> {
     const READ_CAP: u64 = 4 << 20;
-    if *pos > 0 && std::fs::metadata(p).ok()?.len() == *pos {
+    let len = f.metadata().ok()?.len();
+    if *pos > 0 && len == *pos {
         return Some((String::new(), false));
     }
-    let mut f = std::fs::File::open(p).ok()?;
-    let len = f.metadata().ok()?.len();
     if len < *pos {
         *pos = 0;
     }
@@ -812,21 +858,6 @@ fn bot_check_raise(fg_pid: Option<u32>, own_pid: u32) -> bool {
     fg_pid == Some(own_pid)
 }
 
-/// Start time (secs) of the newest web page process of each program, by its pid. A Roblox client
-/// opens one for its bot check.
-fn web_pages(sys: &System) -> HashMap<u32, i64> {
-    let mut m = HashMap::new();
-    for p in sys.processes().values() {
-        if p.name().eq_ignore_ascii_case("msedgewebview2.exe") {
-            if let Some(parent) = p.parent() {
-                let t: &mut i64 = m.entry(parent.as_u32()).or_default();
-                *t = (*t).max(p.start_time() as i64);
-            }
-        }
-    }
-    m
-}
-
 /// Player/crash logs with creation time in ms.
 pub(super) fn logs_created() -> Vec<(PathBuf, i64)> {
     log_dirs()
@@ -845,12 +876,12 @@ pub(super) fn logs_created() -> Vec<(PathBuf, i64)> {
 }
 
 #[cfg(windows)]
-fn client_memory(p: &sysinfo::Process) -> u64 {
-    crate::platform::windows::private_bytes(p.pid().as_u32())
+fn client_memory(_: &System, pid: u32) -> u64 {
+    crate::platform::windows::private_bytes(pid)
 }
 #[cfg(not(windows))]
-fn client_memory(p: &sysinfo::Process) -> u64 {
-    p.memory()
+fn client_memory(sys: &System, pid: u32) -> u64 {
+    sys.process(Pid::from_u32(pid)).map_or(0, |p| p.memory())
 }
 
 impl Scanner {
@@ -863,8 +894,8 @@ impl Scanner {
         let st = app.state::<crate::AppState>();
         let w = &st.watcher;
         // Fast idle path on Windows: when nothing is tracked and startup snapshot is done,
-        // one zero-alloc Toolhelp snapshot skips sysinfo's full process-table diff, vault
-        // snapshot cloning, and EnumWindows completely when 0 Roblox processes exist.
+        // one look at the process list skips the settings, vault snapshot cloning, and
+        // EnumWindows completely when 0 Roblox processes exist.
         #[cfg(windows)]
         if self.tracks.is_empty() && w.existing.get().is_some() {
             match crate::platform::windows::process_ids(PROCESS_NAME) {
@@ -891,28 +922,12 @@ impl Scanner {
             (Cfg::from_settings(&s), crate::settings::names_hidden(&s))
         };
         let lookup = VaultLookup(app.clone());
-        // Pass 1: cheap name-only refresh (no OpenProcess handles for unrelated processes).
-        self.sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing(),
-        );
-        if self
-            .sys
-            .process(Pid::from_u32(std::process::id()))
-            .is_none()
-        {
+        // Pass 1: who runs.
+        let Some((pids, web)) = clients(&mut self.sys) else {
             log::warn!("watcher: process snapshot incomplete; skipping scan");
             return false;
-        }
-        let pids: Vec<Pid> = self
-            .sys
-            .processes()
-            .values()
-            .filter(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
-            .map(|p| p.pid())
-            .collect();
-        self.pids = pids.iter().map(|p| p.as_u32()).collect();
+        };
+        self.pids = pids.iter().map(|p| p.0).collect();
         // Fast idle path on all OSes when no Roblox processes exist and nothing is tracked.
         if pids.is_empty() && self.tracks.is_empty() {
             self.cmd_cache.clear();
@@ -947,6 +962,7 @@ impl Scanner {
         // Pass 2: memory only for Roblox clients.
         #[cfg(not(windows))]
         if !pids.is_empty() {
+            let pids: Vec<Pid> = pids.iter().map(|p| Pid::from_u32(p.0)).collect();
             self.sys.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&pids),
                 true,
@@ -957,19 +973,12 @@ impl Scanner {
         // (pid, start secs, private MB, CmdInfo)
         let live: Vec<_> = pids
             .iter()
-            .filter_map(|pid| {
-                let p = self.sys.process(*pid)?;
-                let pid_u = pid.as_u32();
-                let started = p.start_time() as i64;
-                let info = cmd_info(&mut self.cmd_cache, (pid_u, started), || cmdline(pid_u));
-                Some((
-                    pid_u,
-                    started,
-                    // Windows: private bytes; the working set shrinks when idle.
-                    // Linux and macOS: resident is the real use (virtual size is many GB).
-                    client_memory(p) / (1024 * 1024),
-                    info,
-                ))
+            .map(|&(pid, started)| {
+                let info = cmd_info(&mut self.cmd_cache, (pid, started), || cmdline(pid));
+                // Windows: private bytes; the working set shrinks when idle.
+                // Linux and macOS: resident is the real use (virtual size is many GB).
+                let mb = client_memory(&self.sys, pid) / (1024 * 1024);
+                (pid, started, mb, info)
             })
             .collect();
         let keys: HashSet<(u32, i64)> = live.iter().map(|c| (c.0, c.1)).collect();
@@ -1092,13 +1101,15 @@ impl Scanner {
         }
         // Every client's log first: one that joined as another account explains that account's
         // own kick, whichever comes first below.
-        let web = web_pages(&self.sys);
         for (pid, started, _, info) in &live {
             let Some(t) = self.tracks.get_mut(&(*pid, *started)) else {
                 continue;
             };
             t.fresh = None;
-            if let Some((text, cut)) = t.log.as_deref().and_then(|p| read_new(p, &mut t.log_pos)) {
+            let mut pos = t.log_pos;
+            let new = t.open().and_then(|f| read_new(f, &mut pos));
+            t.log_pos = pos;
+            if let Some((text, cut)) = new {
                 t.cut |= cut;
                 if !text.is_empty() {
                     t.read(&text, &self.rules, t_now);
@@ -1755,8 +1766,11 @@ pub async fn run(app: AppHandle, epoch: Arc<AtomicU64>, my: u64, wake: Arc<tokio
 
 #[cfg(test)]
 mod tests {
-    use super::read_new;
     use std::io::Write;
+
+    fn read_new(p: &std::path::Path, pos: &mut u64) -> Option<(String, bool)> {
+        super::read_new(&std::fs::File::open(p).ok()?, pos)
+    }
 
     /// One failed read must not make a client "no game" for good; a good one is read once.
     #[test]
@@ -1776,7 +1790,8 @@ mod tests {
         let p = d.path().join("l.log");
         std::fs::write(&p, "a\nb\npart").unwrap();
         let mut pos = 0;
-        let read = |pos: &mut u64| read_new(&p, pos).unwrap().0;
+        let f = std::fs::File::open(&p).unwrap(); // open all along, as `Track` has it
+        let read = |pos: &mut u64| super::read_new(&f, pos).unwrap().0;
         assert_eq!(read(&mut pos), "a\nb\n");
         assert_eq!(read(&mut pos), "");
         std::fs::OpenOptions::new()
@@ -1847,10 +1862,23 @@ mod tests {
         assert!(!super::closed_normally(&d.path().join("nope.log")));
     }
 
+    /// The client's log can show up, or go, at any time, also while RMI has it open.
     #[test]
-    fn read_new_missing_file_is_none() {
+    fn a_log_that_is_missing_or_deleted_is_no_news() {
         let d = tempfile::tempdir().unwrap();
-        assert!(read_new(&d.path().join("nope.log"), &mut 0).is_none());
+        let p = d.path().join("a.log");
+        let mut t = super::Track {
+            log: Some(p.clone()),
+            ..Default::default()
+        };
+        assert!(!t.news() && t.file.is_none(), "tried again next time");
+        std::fs::write(&p, "x\n").unwrap();
+        assert!(!t.news() && t.file.is_some());
+        std::fs::remove_file(&p).unwrap();
+        assert!(!p.exists(), "RMI's hold does not keep it");
+        assert!(!t.news());
+        t.repick(None, false, 0);
+        assert!(t.open().is_none(), "the old log is let go");
     }
 
     #[test]

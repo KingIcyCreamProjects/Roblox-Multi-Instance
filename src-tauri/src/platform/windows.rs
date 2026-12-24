@@ -405,6 +405,8 @@ pub fn fullscreen(h: isize) -> bool {
 
 pub const ROBLOX_MUTEX: &str = "ROBLOX_singletonMutex";
 pub(crate) const PLAYER_EXE: &str = "RobloxPlayerBeta.exe";
+/// A client opens its web pages, such as the bot check, as a program of its own.
+pub(crate) const WEB_PAGE_EXE: &str = "msedgewebview2.exe";
 /// The copy of RMI that runs as the mutex holder (see `ensure_holder`).
 const HOLDER_EXE: &str = "rmi-mutex-holder.exe";
 /// Window class of the Roblox game window (the title can be an account name).
@@ -910,20 +912,20 @@ impl Platform for Windows {
         n
     }
 
-    fn idle_ms(&self) -> Option<u64> {
-        nudge::idle_ms()
     fn fullscreen_front(&self) -> bool {
         nudge::fullscreen_front()
     }
 
+    fn idle_ms(&self) -> Option<u64> {
+        nudge::idle_ms()
     }
 
     fn nudge(&self, skip: &[u32]) -> (Vec<u32>, bool) {
-        // Hung windows skipped (as Grid Arrange does): a sync ShowWindow on one would block
-        // the anti-AFK thread for every client.
         // From here on a key means the user is back, also while the wall makes room.
         // SAFETY: plain call.
         let t0 = unsafe { GetTickCount64() };
+        // Hung windows skipped (as Grid Arrange does): a sync ShowWindow on one would block
+        // the anti-AFK thread for every client.
         let wins: Vec<(u32, HWND)> = game_windows(&process_ids(PLAYER_EXE).unwrap_or_default())
             .into_iter()
             // SAFETY: plain query on a window handle from EnumWindows.
@@ -1529,85 +1531,119 @@ impl Drop for MultiInstance {
     }
 }
 
-fn utf16z(b: &[u16]) -> String {
-    let len = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-    String::from_utf16_lossy(&b[..len])
+/// Shows every running process to `see` as (pid, parent, exe file name). False: the list could
+/// not be read (it can fail when the system is short on memory) or does not hold this process,
+/// which is not the same as "none run".
+pub(crate) fn each_process(mut see: impl FnMut(u32, u32, &[u16])) -> bool {
+    let me = std::process::id();
+    let mut seen_me = false;
+    let mut see = |pid, parent, name: &[u16]| {
+        seen_me |= pid == me;
+        see(pid, parent, name);
+    };
+    if !basic_list(&mut see) {
+        toolhelp_list(&mut see);
+    }
+    seen_me
 }
 
-/// Every running process as (pid, exe file name). `None`: the snapshot could not be taken
-/// (it can fail when the system is short on memory) or does not list this process, which is
-/// not the same as "none run".
-fn processes() -> Option<Vec<(u32, String)>> {
-    let mut out = vec![];
+/// The list without its threads: 0.03 ms where the full one takes 10. False: this Windows (before
+/// 11 24H2) does not have it.
+fn basic_list(see: &mut impl FnMut(u32, u32, &[u16])) -> bool {
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQuerySystemInformation(what: i32, to: *mut u8, len: u32, need: *mut u32) -> i32;
+    }
+    const BASIC_PROCESSES: i32 = 252;
+    const TOO_SHORT: i32 = 0xC000_0004_u32 as i32;
+    /// `SYSTEM_BASICPROCESS_INFORMATION`.
+    #[repr(C)]
+    struct Entry {
+        next: u32,
+        pid: usize,
+        parent: usize,
+        _sequence: u64,
+        name: UNICODE_STRING,
+    }
+    let mut buf = vec![0u64; 16 << 10];
+    let mut need = 0;
+    // SAFETY: the buffer is as long as said and aligned for `Entry`; the entries and their
+    // names lie in it, each one's `next` leads to the one after it, 0 ends the list.
+    unsafe {
+        loop {
+            let len = (buf.len() * 8) as u32;
+            match NtQuerySystemInformation(BASIC_PROCESSES, buf.as_mut_ptr().cast(), len, &mut need)
+            {
+                // some room for the ones that start meanwhile
+                TOO_SHORT if need > len => buf.resize(need as usize / 8 + 1024, 0),
+                0 => break,
+                _ => return false,
+            }
+        }
+        let mut at: *const u8 = buf.as_ptr().cast();
+        loop {
+            let e = &*at.cast::<Entry>();
+            let name = match e.name.Buffer.is_null() {
+                true => &[][..],
+                false => std::slice::from_raw_parts(e.name.Buffer, e.name.Length as usize / 2),
+            };
+            see(e.pid as u32, e.parent as u32, name);
+            if e.next == 0 {
+                return true;
+            }
+            at = at.add(e.next as usize);
+        }
+    }
+}
+
+fn toolhelp_list(see: &mut impl FnMut(u32, u32, &[u16])) {
     // SAFETY: snapshot handle checked and closed; entry sized per API contract.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return None;
+            return;
         }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut ok = Process32FirstW(snap, &mut e) != 0;
         while ok {
-            out.push((e.th32ProcessID, utf16z(&e.szExeFile)));
+            let name = &e.szExeFile;
+            let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            see(e.th32ProcessID, e.th32ParentProcessID, &name[..len]);
             ok = Process32NextW(snap, &mut e) != 0;
         }
         CloseHandle(snap);
     }
-    let me = std::process::id();
-    out.iter().any(|(p, _)| *p == me).then_some(out)
 }
 
-/// Zero-allocation ASCII case-insensitive match of a NUL-terminated UTF-16 buffer.
-fn eq_utf16z_ascii_ci(buf: &[u16], ascii: &str) -> bool {
-    let want = ascii.as_bytes();
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    len == want.len()
-        && buf[..len]
-            .iter()
-            .zip(want)
-            .all(|(&u, &b)| u < 128 && (u as u8).eq_ignore_ascii_case(&b))
+/// Every running process as (pid, exe file name). `None`: unknown (see `each_process`).
+fn processes() -> Option<Vec<(u32, String)>> {
+    let mut out = vec![];
+    each_process(|pid, _, name| out.push((pid, String::from_utf16_lossy(name)))).then_some(out)
 }
 
-/// `None`: unknown (see `processes`).
+/// ASCII case-insensitive match of a file name, without a `String` for every process.
+pub(crate) fn is_exe(name: &[u16], ascii: &str) -> bool {
+    let same = |(&u, b): (&u16, u8)| u < 128 && (u as u8).eq_ignore_ascii_case(&b);
+    name.len() == ascii.len() && name.iter().zip(ascii.bytes()).all(same)
+}
+
+/// `None`: unknown (see `each_process`).
 pub(crate) fn process_ids(exe: &str) -> Option<Vec<u32>> {
-    pids_where(|e| eq_utf16z_ascii_ci(&e.szExeFile, exe))
+    let mut out = vec![];
+    each_process(|pid, _, name| {
+        if is_exe(name, exe) {
+            out.push(pid);
+        }
+    })
+    .then_some(out)
 }
 
 /// Client `pid` has a web page open: Roblox's bot check, as far as anyone has seen.
 fn shows_web_page(pid: u32) -> bool {
-    pids_where(|e| {
-        e.th32ParentProcessID == pid && eq_utf16z_ascii_ci(&e.szExeFile, "msedgewebview2.exe")
-    })
-    .is_some_and(|p| !p.is_empty())
-}
-
-/// Scans the snapshot without allocating a `String` per process.
-fn pids_where(pick: impl Fn(&PROCESSENTRY32W) -> bool) -> Option<Vec<u32>> {
-    let mut out = vec![];
-    let mut seen_me = false;
-    let me = std::process::id();
-    // SAFETY: snapshot handle checked and closed; entry sized per API contract.
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut ok = Process32FirstW(snap, &mut e) != 0;
-        while ok {
-            if e.th32ProcessID == me {
-                seen_me = true;
-            }
-            if pick(&e) {
-                out.push(e.th32ProcessID);
-            }
-            ok = Process32NextW(snap, &mut e) != 0;
-        }
-        CloseHandle(snap);
-    }
-    seen_me.then_some(out)
+    let mut page = false;
+    each_process(|_, parent, name| page |= parent == pid && is_exe(name, WEB_PAGE_EXE));
+    page
 }
 
 /// A process's private bytes; 0 = unknown. sysinfo takes a snapshot of every process to
@@ -1928,6 +1964,18 @@ pub fn rect(hw: HWND) -> Option<[i32; 4]> {
     }
 }
 
+/// Moves and sizes a window. On a move onto a monitor with another scaling it changes its own
+/// size, so it is asked again now that it is there.
+fn put(hw: HWND, (x, y, w, h): (i32, i32, i32, i32)) -> bool {
+    let ask = || {
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: a stale handle only fails the call.
+        unsafe { SetWindowPos(hw, std::ptr::null_mut(), x, y, w, h, flags) != 0 }
+    };
+    let want = [x, y, x.saturating_add(w), y.saturating_add(h)];
+    ask() && (rect(hw) == Some(want) || ask())
+}
+
 /// Closes the process handle once.
 struct Handle(HANDLE);
 impl Drop for Handle {
@@ -1964,25 +2012,13 @@ pub fn start_ms(pid: u32) -> Option<i64> {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
             return None;
-/// Moves and sizes a window. On a move onto a monitor with another scaling it changes its own
-/// size, so it is asked again now that it is there.
-fn put(hw: HWND, (x, y, w, h): (i32, i32, i32, i32)) -> bool {
-    let ask = || {
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-        // SAFETY: a stale handle only fails the call.
-        unsafe { SetWindowPos(hw, std::ptr::null_mut(), x, y, w, h, flags) != 0 }
-    };
-    let want = [x, y, x.saturating_add(w), y.saturating_add(h)];
-    ask() && (rect(hw) == Some(want) || ask())
-}
-
         }
         let h = Handle(h);
         start_unix_ms(h.0)
     }
 }
 
-/// Did `pid` end? Costs next to nothing, a process list 15 ms. One Windows will not let RMI ask
+/// Did `pid` end? Costs next to nothing, a process list up to 15 ms. One Windows will not let RMI ask
 /// counts as running.
 pub fn ended(pid: u32) -> bool {
     // SAFETY: handle checked, then owned and closed once by `Handle`.
@@ -2163,42 +2199,6 @@ fn newest_version_dir(versions: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn private_bytes_of_this_process_and_of_none() {
-        let kept = vec![1u8; 32 << 20];
-        assert!(private_bytes(std::process::id()) >= kept.len() as u64);
-        assert_eq!(private_bytes(0), 0, "unknown");
-    }
-
-    #[test]
-    fn poll_interval_fast_then_slow() {
-        use std::time::Duration as D;
-        assert_eq!(poll_interval(D::from_secs(0)), D::from_millis(100));
-        assert_eq!(poll_interval(D::from_millis(9_999)), D::from_millis(100));
-        assert_eq!(poll_interval(D::from_secs(10)), D::from_millis(500));
-    }
-
-    #[test]
-    fn a_held_mouse_button_is_not_idle() {
-        assert_eq!(nudge::idle(60_000, 10_000, false), 50_000);
-        assert_eq!(nudge::idle(60_000, 10_000, true), 0);
-    }
-
-    #[test]
-    fn input_hooks_go_once_anti_afk_stops_asking() {
-        assert!(!nudge::hooks_unwanted(100_000, 98_000), "asked 2 s ago");
-        assert!(!nudge::hooks_unwanted(100_000, 100_500), "asked just now");
-        assert!(nudge::hooks_unwanted(100_000, 60_000), "silent 40 s: off");
-    }
-
-    #[test]
-    fn game_windows_scan_is_read_only_and_runs() {
-        // This test process has no game window; the scan must still enumerate cleanly.
-        let me = std::process::id();
-        assert!(all_game_windows().iter().all(|&(p, _)| p != me));
-        assert_eq!(
-            String::from_utf16(GAME_CLASS_UTF16).unwrap(),
-            "WINDOWSCLIENT"
     /// What Roblox does on a move from a 100 % to a 150 % monitor.
     #[test]
     fn a_window_that_rescales_itself_still_gets_the_saved_size() {
@@ -2244,13 +2244,91 @@ mod tests {
         }
     }
 
+    #[test]
+    fn private_bytes_of_this_process_and_of_none() {
+        let kept = vec![1u8; 32 << 20];
+        assert!(private_bytes(std::process::id()) >= kept.len() as u64);
+        assert_eq!(private_bytes(0), 0, "unknown");
+    }
+
+    #[test]
+    fn poll_interval_fast_then_slow() {
+        use std::time::Duration as D;
+        assert_eq!(poll_interval(D::from_secs(0)), D::from_millis(100));
+        assert_eq!(poll_interval(D::from_millis(9_999)), D::from_millis(100));
+        assert_eq!(poll_interval(D::from_secs(10)), D::from_millis(500));
+    }
+
+    #[test]
+    fn a_held_mouse_button_is_not_idle() {
+        assert_eq!(nudge::idle(60_000, 10_000, false), 50_000);
+        assert_eq!(nudge::idle(60_000, 10_000, true), 0);
+    }
+
+    #[test]
+    fn a_key_ends_the_wait_in_the_middle_of_a_nudge() {
+        let t0 = u64::MAX;
+        assert!(nudge::nap(20, t0), "nobody there");
+        let t = std::time::Instant::now();
+        touched(); // later than 0
+        assert!(!nudge::nap(5_000, 0));
+        assert!(t.elapsed().as_millis() < 1_000);
+    }
+
+    #[test]
+    fn input_hooks_go_once_anti_afk_stops_asking() {
+        assert!(!nudge::hooks_unwanted(100_000, 98_000), "asked 2 s ago");
+        assert!(!nudge::hooks_unwanted(100_000, 100_500), "asked just now");
+        assert!(nudge::hooks_unwanted(100_000, 60_000), "silent 40 s: off");
+    }
+
+    #[test]
+    fn game_windows_scan_is_read_only_and_runs() {
+        // This test process has no game window; the scan must still enumerate cleanly.
+        let me = std::process::id();
+        assert!(all_game_windows().iter().all(|&(p, _)| p != me));
+        assert_eq!(
+            String::from_utf16(GAME_CLASS_UTF16).unwrap(),
+            "WINDOWSCLIENT"
         );
-        let wide_ok: Vec<u16> = "RobloxPlayerBeta.exe\0".encode_utf16().collect();
-        let wide_case: Vec<u16> = "robloxplayerbeta.EXE\0".encode_utf16().collect();
-        let wide_other: Vec<u16> = "notepad.exe\0".encode_utf16().collect();
-        assert!(eq_utf16z_ascii_ci(&wide_ok, PLAYER_EXE));
-        assert!(eq_utf16z_ascii_ci(&wide_case, PLAYER_EXE));
-        assert!(!eq_utf16z_ascii_ci(&wide_other, PLAYER_EXE));
+        let is = |n: &str| is_exe(&n.encode_utf16().collect::<Vec<_>>(), PLAYER_EXE);
+        assert!(is("RobloxPlayerBeta.exe") && is("robloxplayerbeta.EXE"));
+        assert!(!is("notepad.exe") && !is("RobloxPlayerBeta.exe2") && !is(""));
+    }
+
+    /// Both ways to list the processes tell the same, about a program this test started.
+    #[test]
+    fn the_quick_process_list_is_the_full_one() {
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new("findstr")
+            .arg("x")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let (me, id) = (std::process::id(), child.id());
+        type See<'a> = &'a mut dyn FnMut(u32, u32, &[u16]);
+        let mine = |list: &dyn Fn(See)| {
+            let mut out = vec![];
+            list(&mut |pid, parent, name| {
+                if pid == me || pid == id {
+                    out.push((pid, parent, String::from_utf16_lossy(name).to_lowercase()));
+                }
+            });
+            out.sort();
+            out
+        };
+        let full = mine(&|mut see| toolhelp_list(&mut see));
+        assert_eq!(full.len(), 2);
+        assert!(full.contains(&(id, me, "findstr.exe".into())));
+        let has = std::cell::Cell::new(false);
+        let quick = mine(&|mut see| has.set(basic_list(&mut see)));
+        assert!(!has.get() || quick == full, "{quick:?} {full:?}");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // One that ended is gone, also while something (this `child`) holds it open.
+        assert_eq!(mine(&|see| assert!(each_process(see))).len(), 1);
     }
 
     #[test]
@@ -2314,16 +2392,6 @@ mod tests {
             !has_tracker(c, "1"),
             "roblox-player:1 is not the tracker field"
         );
-    #[test]
-    fn a_key_ends_the_wait_in_the_middle_of_a_nudge() {
-        let t0 = u64::MAX;
-        assert!(nudge::nap(20, t0), "nobody there");
-        let t = std::time::Instant::now();
-        touched(); // later than 0
-        assert!(!nudge::nap(5_000, 0));
-        assert!(t.elapsed().as_millis() < 1_000);
-    }
-
         assert!(has_tracker("--app -b 555 -t x", "555"));
         assert!(!has_tracker(c, ""));
     }
