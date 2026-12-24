@@ -388,10 +388,22 @@ impl Platform for MacOs {
             return (vec![], false);
         }
         let prev = ax::frontmost_pid();
+        // A minimized client gets no keys: it is open for its Space, and goes back after that.
+        let opened = std::cell::RefCell::new(vec![]);
+        let put_back = || {
+            for w in opened.take() {
+                ax::set_minimized(&w, true);
+            }
+        };
         let forward = |pid| {
+            put_back(); // the one before
+            let away = ax::windows(pid).into_iter().filter(ax::minimized);
+            opened.replace(away.filter(|w| ax::set_minimized(w, false)).collect());
             let ok = ax::activate(pid);
             if ok {
-                std::thread::sleep(Duration::from_millis(150)); // let it come forward
+                // let it come forward; out of the Dock takes longer
+                let ms = if opened.borrow().is_empty() { 150 } else { 700 };
+                std::thread::sleep(Duration::from_millis(ms));
             }
             ok
         };
@@ -407,6 +419,7 @@ impl Platform for MacOs {
             .map(|(pid, _, _)| pid)
             .filter(|pid| !skip.contains(pid));
         let r = nudge_round(pids, || self.idle_ms(), Instant::now, forward, press);
+        put_back();
         if let Some(p) = prev {
             ax::activate(p);
         }
