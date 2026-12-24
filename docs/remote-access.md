@@ -62,7 +62,7 @@ Switching either off removes it from what this computer offers to new sessions a
 - Stop also counts when no session is live yet (one taking over at that moment is refused).
 - The viewer can switch to view only; input is then ignored.
 - Switching remote access off, or removing the paired computer, ends a live session at once.
-- The viewer pings every 2 s. If nothing arrives for 10 s (the viewing computer slept, crashed or lost the network), the session ends and everything held is released.
+- The viewer pings every 2 s. If nothing arrives for 5 s, every key and mouse button it holds goes up. If nothing arrives for 10 s (the viewing computer slept, crashed or lost the network), the session ends and everything held is released.
 - Plugging in or removing a monitor does not end the session: the viewer gets the new list (`screens`) and keeps the same screen if it is still there, else the primary one. An empty monitor list (display asleep, a failed enumeration) is ignored; input pauses until monitors are back.
 - With two or more monitors the viewer can show all of them in one picture (screen 255).
 - If this computer's Tailscale address changes, the session ends and RMI listens on the new address (checked every 15 s).

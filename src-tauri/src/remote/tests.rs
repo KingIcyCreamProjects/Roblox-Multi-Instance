@@ -2109,7 +2109,10 @@ async fn silent_viewer_times_out_and_releases() {
     let mut ws = open(&addr, &auth(&token)).await;
     assert_eq!(next_ctl(&mut ws).await["t"], "hello");
     send(&mut ws, json!({"t": "kd", "code": "KeyW"})).await;
-    // then nothing: no ping, socket left open
+    // then nothing: no ping, socket left open. The key goes up long before the session ends
+    tokio::time::sleep(IDLE * 3 / 4).await;
+    assert_eq!(*lock(&fake.rec), ["key KeyW true", "key KeyW false"]);
+    assert!(r.live().is_some());
     let deadline = Instant::now() + IDLE + Duration::from_secs(3);
     let bye = loop {
         let v = next_ctl(&mut ws).await;
@@ -2119,12 +2122,6 @@ async fn silent_viewer_times_out_and_releases() {
     };
     assert_eq!(bye["code"], "timeout");
     assert!(r.live().is_none(), "free for a reconnect");
-    for _ in 0..100 {
-        if lock(&fake.rec).last().map(String::as_str) == Some("key KeyW false") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
     assert_eq!(*lock(&fake.rec), ["key KeyW true", "key KeyW false"]);
 }
 

@@ -3156,6 +3156,7 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
     };
     let (mut view_only, mut can, mut control) = (false, can_input, false);
     let mut idle = tokio::time::Instant::now() + IDLE;
+    let mut let_go = false;
     let mut last_idr: Option<Instant> = None;
     let mut stats =
         tokio::time::interval_at(tokio::time::Instant::now() + STATS_EVERY, STATS_EVERY);
@@ -3165,6 +3166,12 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
             w = &mut stop => {
                 why = Some(w.unwrap_or("stopped"));
                 break;
+            }
+            // two pings missed: the line hangs, and a held key must not walk on until it is
+            // given up. When it comes back, the viewer's key repeat presses it again.
+            _ = tokio::time::sleep_until(idle - IDLE / 2), if !let_go => {
+                let_go = true;
+                let _ = input.send(Ev::ReleaseAll);
             }
             _ = tokio::time::sleep_until(idle) => {
                 log::info!("remote: viewer silent for {} s, ending the session", IDLE.as_secs());
@@ -3194,6 +3201,7 @@ async fn run(c: &Ctx, ws: WebSocket, mut stop: oneshot::Receiver<&'static str>) 
             m = rx.next() => {
                 let Some(Ok(m)) = m else { break };
                 idle = tokio::time::Instant::now() + IDLE;
+                let_go = false;
                 let t = match m {
                     Message::Text(t) if t.len() <= MAX_MSG => t,
                     // upload chunks (the only binary a viewer sends); only uploads that were
