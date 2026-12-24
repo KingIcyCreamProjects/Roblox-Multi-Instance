@@ -35,7 +35,7 @@ export function WallPage() {
   const { data: showNames } = useSettings((s) => s.ui.showUsernames);
   if (error && !data)
     return (
-      <div role="alert" className="flex flex-col items-start gap-3 px-13 pt-12">
+      <div role="alert" className="flex flex-col items-start gap-3 px-7 pt-12">
         <p className="text-14 text-text-1">{errMessage(error)}</p>
         <Button onClick={() => void refetch()}>{t("error.retry")}</Button>
       </div>

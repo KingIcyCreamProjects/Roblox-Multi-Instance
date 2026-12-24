@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { label } from "@/features/accounts/model";
 import { t } from "@/lib/i18n";
+import * as ipc from "@/lib/ipc";
 import { call, type Preset } from "@/lib/ipc";
 import { mockPresets, resetAccountsMock } from "@/lib/mock";
 import { LockNote } from "./LockNote";
@@ -99,6 +100,21 @@ test("what would keep the clock from starting is said before, with the switch fo
     }),
   );
   await waitFor(() => expect(screen.queryByText(/locks itself/)).toBeNull());
+});
+
+test("when the accounts do not load it says so and tries again, instead of loading forever", async () => {
+  await call("settings_set", { patch: { presets: [night] } });
+  const real = ipc.call;
+  const spy = vi
+    .spyOn(ipc, "call")
+    .mockImplementation((cmd, args) =>
+      cmd === "accounts_list" ? Promise.reject("no") : real(cmd as never, args as never),
+    );
+  show(<PresetsPage />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(t("accounts.loadErr"));
+  spy.mockRestore();
+  await userEvent.click(screen.getByRole("button", { name: t("error.retry") }));
+  expect(await screen.findByText("Night farm")).toBeInTheDocument();
 });
 
 test("the lock screen says what will not start, without its name in privacy mode", async () => {

@@ -11,6 +11,7 @@ import { Glider } from "@/components/ui/Glider";
 import { IconButton } from "@/components/ui/IconButton";
 import { Avatar } from "@/features/accounts/Avatar";
 import { useAccounts } from "@/features/accounts/useAccounts";
+import { ErrorLine } from "@/features/discover/shared";
 import { startPreset, useLaunch } from "@/features/playbar/usePlay";
 import { t } from "@/lib/i18n";
 import { call, type AccountView, type Preset, type PresetState } from "@/lib/ipc";
@@ -216,7 +217,7 @@ function NoPresets({ onNew, none }: { onNew: () => void; none: boolean }) {
 export function PresetsPage() {
   const { data: presets } = useSettings(presetsOf);
   const { data: status } = usePresetsStatus(true);
-  const { data: list } = useAccounts();
+  const { data: list, isError, isFetching, refetch } = useAccounts();
   const byId = useMemo(() => new Map(list?.accounts.map((a) => [a.id, a])), [list]);
   const [edit, setEdit] = useState<{ p: Preset; isNew: boolean } | null>(null);
   const add = () => list && setEdit({ p: blank(presets ?? [], new Set(byId.keys())), isNew: true });
@@ -236,7 +237,9 @@ export function PresetsPage() {
           </Button>
         )}
       </div>
-      {!presets || !list ? (
+      {isError && !list ? (
+        <ErrorLine message={t("accounts.loadErr")} busy={isFetching} retry={() => void refetch()} />
+      ) : !presets || !list ? (
         <div role="status" aria-label={t("pre.loading")} className="-mx-3 flex flex-col gap-1">
           {[0, 1].map((i) => (
             <div
@@ -262,7 +265,7 @@ export function PresetsPage() {
           ))}
         </ul>
       )}
-      {clocked && (
+      {clocked && status && (
         <section aria-labelledby="pre-chk" className="mt-8">
           <h3 id="pre-chk" className="mb-1 text-14 font-semibold text-text-1">
             {t("pre.chk.title")}

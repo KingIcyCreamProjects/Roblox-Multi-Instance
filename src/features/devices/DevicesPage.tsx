@@ -5,6 +5,7 @@ import { Laptop, Monitor, MonitorSmartphone, RotateCw, Server, Smartphone } from
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Empty } from "@/components/ui/Empty";
+import { ErrorLine } from "@/features/discover/shared";
 import { Glider } from "@/components/ui/Glider";
 import { Sheet } from "@/components/ui/Sheet";
 import { openExternal } from "@/lib/events";
@@ -311,14 +312,7 @@ export function DevicesPage() {
         )}
       </div>
 
-      {isError && (
-        <div role="alert" className="flex items-center gap-3 py-4 text-13 text-error">
-          <p>{errMessage(error)}</p>
-          <Button sm onClick={() => void refetch()}>
-            {t("error.retry")}
-          </Button>
-        </div>
-      )}
+      {isError && <ErrorLine message={errMessage(error)} retry={() => void refetch()} />}
       {!data && !isError && (
         // skeleton rows shaped like the device rows (DESIGN: loading)
         <div role="status" aria-label={t("dev.loading")} className="-mx-3 flex flex-col gap-1">
