@@ -491,7 +491,7 @@ function Panel({ a }: { a: AutomationAccount }) {
     >
       <div className="fade-b flex h-full flex-col gap-3.5 overflow-y-auto p-[1.375rem]">
         <div>
-          <h2 data-pii className="truncate text-16 font-semibold text-text-1">
+          <h2 data-pii className="truncate text-20 leading-tight font-semibold text-text-1">
             {a.account}
           </h2>
           <p className="mt-0.5 flex items-center gap-1.5 text-12 text-text-3">
