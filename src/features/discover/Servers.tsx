@@ -218,6 +218,8 @@ export function Servers() {
   useEffect(() => {
     if (!refreshPending) return;
     useDiscover.setState({ refreshPending: false });
+    // the button that was pressed sits in a hidden tab now: the keyboard goes on in this list
+    scrollRef.current?.focus({ preventScroll: true });
     if (kind === "private" && !account) {
       setKind("public");
       refresh("public");

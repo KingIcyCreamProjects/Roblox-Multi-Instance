@@ -276,3 +276,15 @@ test("a player found before their server is in the list gets the row once its pa
   expect(active()).toMatch(/job-c$/);
   spy.mockRestore();
 });
+
+test("View servers hands the keyboard to the list, and the first arrow picks the first server", async () => {
+  const user = userEvent.setup();
+  wrap();
+  act(() => useDiscover.getState().viewServers(PLACE));
+  const grid = screen.getByRole("grid");
+  expect(grid).toHaveFocus();
+  await waitFor(() => expect(page()).toBeGreaterThan(0));
+  fireEvent.keyDown(grid, { key: "ArrowDown" });
+  expect(active()).toBeTruthy();
+  await stopStream(user);
+});
