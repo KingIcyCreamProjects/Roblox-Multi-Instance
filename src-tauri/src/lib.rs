@@ -279,6 +279,7 @@ pub fn run() {
                     commands::state_changed(tauri::Manager::app_handle(w), &["farm"]);
                 }
             }
+            tauri::WindowEvent::Resized(_) if w.label() == "main" => shell::on_resize(w),
             tauri::WindowEvent::CloseRequested { api, .. } if w.label() == "main" => {
                 shell::on_close(w, api)
             }

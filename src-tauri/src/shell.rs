@@ -299,6 +299,19 @@ pub fn page_visible(w: &tauri::WebviewWindow, on: bool) {
     }
 }
 
+/// Nor that it is minimized: every animation, the wall's question each second and the picture of
+/// another computer went on behind the taskbar. Only on a change, so a resize of the window while
+/// it sits in the tray can't wake its page.
+pub fn on_resize(w: &Window) {
+    static MINIMIZED: AtomicBool = AtomicBool::new(false);
+    let Ok(now) = w.is_minimized() else { return };
+    if MINIMIZED.swap(now, Ordering::SeqCst) != now {
+        if let Some(w) = w.get_webview_window(w.label()) {
+            page_visible(&w, !now);
+        }
+    }
+}
+
 /// Unhide, unminimize and focus the main window; shows the pending close-to-tray hint.
 pub fn show_main(app: &AppHandle) {
     let Some(w) = app.get_webview_window("main") else {
